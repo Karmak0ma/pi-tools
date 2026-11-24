@@ -17,11 +17,12 @@ export const MAX_CONCURRENT = 4;
  * bound, a self-dispatching agent could fork pi processes until the machine
  * grinds. Depth 0 is the top-level session; each child carries depth+1 via
  * the NESTING_DEPTH_ENV marker that runChild writes into the child env, so
- * runaway recursion self-terminates at the spawn boundary. Two levels allow
- * one orchestrator layer (wp-owner → specialists) while refusing deeper
- * self-dispatch chains.
+ * runaway recursion self-terminates at the spawn boundary. Three levels allow
+ * two orchestrator layers (phase orchestrator → wp-owner → specialists), which
+ * the project-orchestrator workflow needs when the top-level session delegates
+ * whole phases. Deeper self-dispatch chains are still refused.
  */
-export const MAX_NESTING_DEPTH = 2;
+export const MAX_NESTING_DEPTH = 3;
 
 // ─── Agent Types ─────────────────────────────────────────────────────────────
 

@@ -225,7 +225,7 @@ subagent only the tools in its own list. So if a reviewer needs `codemode`,
 the orchestrator that spawns the reviewer must list `codemode` too, even when
 the orchestrator does not use it.
 
-**Recursion is bounded.** An agent that declares `subagent` (like an orchestrator) can dispatch subagents of its own — including one named like itself, because every child discovers the same user/project agent files. runChild stamps each child with a generation counter (`PI_SUBAGENTS_VFLO_DEPTH` environment variable) and refuses to spawn at nesting level `MAX_NESTING_DEPTH` (2): one orchestrator layer with its specialists works, deeper self-dispatch chains return a child error instead of forking pi processes without bound.
+**Recursion is bounded.** An agent that declares `subagent` (like an orchestrator) can dispatch subagents of its own — including one named like itself, because every child discovers the same user/project agent files. runChild stamps each child with a generation counter (`PI_SUBAGENTS_VFLO_DEPTH` environment variable) and refuses to spawn at nesting level `MAX_NESTING_DEPTH` (3): two orchestrator layers (for example phase orchestrator → wp-owner → specialists) work, deeper self-dispatch chains return a child error instead of forking pi processes without bound.
 
 ## Child extension dialogs
 
