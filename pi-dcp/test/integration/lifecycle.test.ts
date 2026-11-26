@@ -85,6 +85,7 @@ describe("extension capability gate", () => {
     runtime.logger = { diagnostic: (diagnostic) => { diagnostics.push(diagnostic); } };
     registerLifecycle({
       on: (name: string, handler: (event: any, ctx: any) => unknown) => { handlers.set(name, handler); },
+      appendEntry: () => undefined,
     } as any, runtime);
 
     const message = { role: "user", content: "current request", timestamp: 1 } as any;
@@ -106,8 +107,8 @@ describe("extension capability gate", () => {
     expect(runtime.lastOutgoingContext).toEqual({ generation: 4, dcpEnabled: true });
     expect(await handlers.get("cache_warming_decision")?.(warmEvent, ctx)).toBeUndefined();
 
-    // A transient nudge only changes the request tail; it does not invalidate
-    // the stable prefix Pi is warming.
+    // A pending nudge is not sent yet, and once sent it is kept in history, so
+    // it never invalidates the prefix Pi is warming.
     runtime.pendingNudge = { band: "soft", kind: "context", nudgeKey: "nudge-1" };
     expect(await handlers.get("cache_warming_decision")?.(warmEvent, ctx)).toBeUndefined();
 
@@ -924,7 +925,7 @@ describe("extension capability gate", () => {
     expect(notices[0]).toContain("last join: missing session messages=1; pass-through extras=1 (another extension may have changed context)");
   });
 
-  it("does not inject transient nudges during context transformation", () => {
+  it("adds no nudge when none is pending", () => {
     const message = { role: "user", content: "A sufficiently established conversation", timestamp: 1 } as const;
     const entry = { type: "message", id: "message-1", parentId: null, timestamp: new Date(1).toISOString(), message };
     const config = structuredClone(defaults);

@@ -11,6 +11,7 @@ import type { EffectiveConfig } from "../config/defaults.ts";
 import { injectInlineLabels } from "./labels.ts";
 import { replaceBlocksWithOrigins } from "./blocks.ts";
 import { applyPersistedRedactions } from "./tools.ts";
+import { insertDeliveredNudges } from "./nudges.ts";
 import { validateProtocol } from "./protocol-check.ts";
 import { estimateTokens } from "../tokens/estimate.ts";
 import { adapterForModel } from "./adapters.ts";
@@ -48,8 +49,9 @@ export interface TransformResult {
 }
 
 /**
- * Transform only canonical history. A transient nudge is appended by the
- * lifecycle after this function so it never affects joining or baselines.
+ * Transform only canonical history. Delivered nudges are part of that history:
+ * the lifecycle records a `nudge.delivered` entry before calling this function,
+ * and insertDeliveredNudges places it (see transform/nudges.ts).
  *
  * Message ownership, which lets this path avoid deep copies:
  * - Pi structured-clones the `context` messages before any handler runs, so
@@ -116,6 +118,14 @@ export function transformOutgoingContext(input: readonly AgentMessage[], options
     // prefix stability.
     const labeled = injectInlineLabels(applyPersistedRedactions(canonicalMessages, availableState, snapshot.layout), indexResult.units, snapshot);
     const rendered = replaceBlocksWithOrigins(labeled, indexResult.units, snapshot, availableState);
+    // Nudges go in after labels and blocks: they wear no label, and a block that
+    // covers a nudge's anchor hides the nudge too.
+    insertDeliveredNudges(
+      rendered.byProjectedIndex,
+      projection.messages,
+      labeled.map((message, index) => incomingByFullIndex[index] >= 0 ? message : undefined),
+      options.ctx.sessionManager.getBranch(),
+    );
     const transformed = mergeProjectedOutput(input, incomingByFullIndex, rendered.byProjectedIndex);
     if (!validateProtocol(transformed)) return { ...failure(fallback, state, "protocol_invalid"), join };
     const wire = adapter.canonicalWire(transformed);

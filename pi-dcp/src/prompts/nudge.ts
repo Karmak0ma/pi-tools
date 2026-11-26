@@ -1,62 +1,44 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type DcpRuntime } from "../runtime.ts";
+import { createEnvelope, OPERATION_CUSTOM_TYPE } from "../state/operations.ts";
+import { reduceEnvelope } from "../state/reducer.ts";
+import { hashJson } from "../util/hash.ts";
 import { stableNudgeText, type NudgeKind, type NudgeType } from "../transform/metadata.ts";
 
-/** Marker every transient nudge message starts with; also identifies the block
- * carrying the request's tail cache breakpoint (see transform/cache-breakpoint.ts). */
+/** Marker every nudge message starts with. */
 export const NUDGE_PREFIX = "[pi-dcp nudge]";
 
 /**
- * Build the transient, model-visible request suffix. It exists only to deliver
- * a pending nudge, and therefore appears on almost no requests at all.
+ * Deliver the pending nudge, if any, by recording a `nudge.delivered` entry. The
+ * transform that runs next places the nudge after the last visible message, and
+ * every later request keeps it there (see transform/nudges.ts). Returns whether
+ * a nudge was recorded.
  *
- * Why nothing else is sent here. Pi's `convertToLlm`
- * (core/messages.js) maps pi-dcp's "custom" role to a plain "user" message, so
- * anything returned from this function lands as a brand-new user turn at the
- * tail of the request - the turn a model is statistically most likely to feel
- * compelled to answer. An earlier revision paid that cost on *every* request
- * to list which mNNNN units were compressible right now. That inventory was
- * pure derived data: the inline <pi-dcp-message-id> tags already say which
- * units exist and which are permanently BLOCKED, and the only missing fact -
- * which recent user turns are still live - is a fixed rule, now stated once in
- * the cached system prompt (see prompts/defaults.ts selectionRules). Sending
- * derived data as a fresh conversational turn, forever, to save the model one
- * subtraction was the wrong trade.
+ * Why the entry is appended before the transform. The transform's baseline
+ * records the session leaf, and the compress tool accepts a call only when the
+ * calling assistant message's parent is that leaf (compression/tool.ts). The
+ * entry must therefore already be the leaf when the baseline is taken, or a
+ * compress call made in answer to the nudge would fail.
  *
- * Position is not negotiable, which is why the nudge still goes here rather
- * than into the system prompt. Anthropic prompt caching is a prefix hierarchy
- * (tools, then system, then messages), so any per-request byte placed in the
- * system channel invalidates the conversation cache breakpoint that sits after
- * it - a full context re-read on every turn. Per-request content can only live
- * after the last cache breakpoint, i.e. at the message tail, where
- * transform/cache-breakpoint.ts already relocates the breakpoint off it.
+ * Why a nudge stays in history. See NudgeDelivered in state/operations.ts: the
+ * reply reasons with the nudge in its history, so removing the nudge later makes
+ * the provider drop that reasoning.
  *
- * Readiness is deliberately not reported. A model that tries to compress an
- * unavailable state gets an explanatory tool-call failure from
- * compression/errors.ts, which is both more accurate (it is computed at the
- * moment of use) and free on every turn the model does not call the tool.
+ * Why a nudge is a message and not system prompt text. Anthropic prompt caching
+ * is a prefix hierarchy (tools, then system, then messages), so a byte that
+ * changes in the system channel invalidates the cache for the whole
+ * conversation. A message appended at the tail only extends the prefix.
+ *
+ * Readiness gate. The nudge is recorded only when the previous transform was
+ * ready. A pending nudge never survives a failed or invalidated transform: it
+ * is cleared either way and re-derived from settled state.
  */
-export function buildNudgeMessage(runtime: DcpRuntime): AgentMessage | undefined {
-  const readiness = runtime.lastReadiness;
-  if (!readiness?.ready) {
-    // A nudge is tied to the successful request that published its aliases;
-    // never carry it across a failed or invalidated transform.
-    runtime.pendingNudge = undefined;
-    return undefined;
-  }
-
+export function deliverPendingNudge(runtime: DcpRuntime): boolean {
   const pending = runtime.pendingNudge;
-  if (!pending) return undefined;
   runtime.pendingNudge = undefined;
-  return nudgeMessage(`${NUDGE_PREFIX} ${stableNudgeText(pending.band as NudgeType, (pending.kind || "context") as NudgeKind)}`);
-}
-
-function nudgeMessage(content: string): AgentMessage {
-  return {
-    role: "custom",
-    customType: "pi-dcp.v2.nudge",
-    display: false,
-    timestamp: 0,
-    content,
-  } as AgentMessage;
+  if (!pending || !runtime.lastReadiness?.ready || !runtime.pi) return false;
+  const text = `${NUDGE_PREFIX} ${stableNudgeText(pending.band as NudgeType, (pending.kind || "context") as NudgeKind)}`;
+  const envelope = createEnvelope({ type: "nudge.delivered", nudgeKey: pending.nudgeKey, text }, runtime.sessionId, "0.2.0", hashJson(["nudge-delivered", pending.nudgeKey]));
+  runtime.pi.appendEntry(OPERATION_CUSTOM_TYPE, envelope);
+  runtime.reduced = reduceEnvelope(runtime.reduced, envelope);
+  return true;
 }

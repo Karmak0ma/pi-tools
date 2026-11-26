@@ -4,7 +4,8 @@ import { defaults } from "../../src/config/defaults.ts";
 import { emptyState } from "../../src/state/reducer.ts";
 import { transformOutgoingContext } from "../../src/transform/pipeline.ts";
 import { createRuntime, publishBaseline } from "../../src/runtime.ts";
-import { buildNudgeMessage } from "../../src/prompts/nudge.ts";
+import { deliverPendingNudge } from "../../src/prompts/nudge.ts";
+import type { DcpRuntime } from "../../src/runtime.ts";
 import { currentHostSessionManager } from "../helpers/current-host.ts";
 
 function fixture() {
@@ -23,7 +24,19 @@ function readyRuntimeWithBaseline() {
   return runtime;
 }
 
-describe("transient nudge message", () => {
+/** Deliver the pending nudge and return what was recorded, as the old builder returned the message. */
+function buildNudgeMessage(runtime: DcpRuntime): { customType: string; content: string } | undefined {
+  const appended: any[] = [];
+  runtime.pi = { appendEntry: (customType: string, data: any) => appended.push({ customType, data }) } as any;
+  if (!deliverPendingNudge(runtime)) return undefined;
+  expect(appended).toHaveLength(1);
+  expect(appended[0].customType).toBe("pi-dcp.v2.operation");
+  const operation = appended[0].data.operation;
+  expect(operation.type).toBe("nudge.delivered");
+  return { customType: "pi-dcp.v2.nudge", content: operation.text };
+}
+
+describe("nudge delivery", () => {
   it("delivers a pending nudge exactly once", () => {
     const runtime = readyRuntimeWithBaseline();
     runtime.pendingNudge = { band: "soft", nudgeKey: "nudge" };

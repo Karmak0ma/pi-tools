@@ -107,7 +107,35 @@ export interface NudgeRequested {
   configGeneration: number;
 }
 
-export type DcpOperation = CompressionCreated | BlockActivationChanged | ToolsPruned | ManualModeChanged | NudgeRequested;
+/**
+ * A nudge that went out on a request, with the exact text the model saw.
+ *
+ * Why the nudge is persisted. Anthropic binds each signed thinking block (and
+ * OpenAI each reasoning item) to the exact history before it. The reply to a
+ * nudged request reasoned with the nudge in its history, so removing the nudge
+ * on the next request changes that history and the provider drops the reply's
+ * reasoning (`prefix_binding_mismatch` / `prefix_mismatch`). A nudge is
+ * therefore sent once and then kept in history at the same place, byte for byte,
+ * until a compression covers it (see transform/nudges.ts).
+ *
+ * The entry's own position on the branch is the placement: the nudge follows the
+ * last provider-visible message before this entry. The entry is written just
+ * before the transform of the request that first carries the nudge. If that
+ * transform falls back to a raw request, the nudge first appears on the next
+ * transformed request, at the same place.
+ *
+ * Compatibility: an older pi-dcp does not know this operation and disables
+ * itself for a session that contains one (state_schema_unknown). The text is stored rather
+ * than derived from band and kind, so a later wording change in
+ * prompts/nudge.ts can never alter a nudge that was already sent.
+ */
+export interface NudgeDelivered {
+  type: "nudge.delivered";
+  nudgeKey: string;
+  text: string;
+}
+
+export type DcpOperation = CompressionCreated | BlockActivationChanged | ToolsPruned | ManualModeChanged | NudgeRequested | NudgeDelivered;
 
 export interface OpEnvelope {
   schema: 2;
@@ -185,13 +213,17 @@ export function isOperation(value: unknown): value is DcpOperation {
       && (operation.branchAnchor === null || typeof operation.branchAnchor === "string")
       && typeof operation.configGeneration === "number" && Number.isInteger(operation.configGeneration) && operation.configGeneration >= 0;
   }
+  if (operation.type === "nudge.delivered") {
+    return typeof operation.nudgeKey === "string" && operation.nudgeKey.length > 0
+      && typeof operation.text === "string" && operation.text.length > 0;
+  }
   return false;
 }
 
-function isLegacyOperation(value: unknown): value is Exclude<DcpOperation, NudgeRequested> {
+function isLegacyOperation(value: unknown): value is Exclude<DcpOperation, NudgeRequested | NudgeDelivered> {
   if (!value || typeof value !== "object") return false;
   const type = (value as { type?: unknown }).type;
-  return type !== "nudge.requested" && isOperation(value);
+  return type !== "nudge.requested" && type !== "nudge.delivered" && isOperation(value);
 }
 function isModel(value: unknown): value is { provider: string; id: string; api: string } {
   if (!value || typeof value !== "object") return false;

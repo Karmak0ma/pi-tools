@@ -42,7 +42,11 @@ class FakeHost {
     this.runtime.sessionId = "s";
     const pi = {
       on: (name: string, handler: (event: any, ctx: any) => unknown) => { this.handlers.set(name, handler); },
-      appendEntry: (customType: string, data: unknown) => { this.appended.push({ customType, data }); },
+      // Like Pi, an appended custom entry becomes the new branch leaf.
+      appendEntry: (customType: string, data: unknown) => {
+        this.appended.push({ customType, data });
+        this.entries.push({ type: "custom", customType, data, id: `entry-${this.entries.length + 1}`, parentId: this.entries.at(-1)?.id ?? null, timestamp: new Date(this.entries.length + 1).toISOString() } as any);
+      },
       getAllTools: () => [],
       registerTool: () => undefined,
       getActiveTools: () => [],
@@ -92,7 +96,8 @@ class FakeHost {
 
   async request() {
     const handler = this.handlers.get("context")!;
-    return (await handler({ type: "context", messages: structuredClone(this.entries.map((e) => e.message)) }, this.ctx())) as { messages: AgentMessage[] };
+    // Only message entries reach the model; custom state entries do not.
+    return (await handler({ type: "context", messages: structuredClone(this.entries.filter((e) => e.type === "message").map((e) => e.message)) }, this.ctx())) as { messages: AgentMessage[] };
   }
 
   async settle(usage?: { tokens: number; contextWindow: number }) {
@@ -116,7 +121,7 @@ function shellExchange(i: number): [AgentMessage, AgentMessage] {
 }
 
 describe("nudge/tag consistency", () => {
-  it("baseline: a pending nudge lands at the tail, after the newest labeled user turn, and carries no label tag", async () => {
+  it("baseline: a pending nudge is first sent at the tail, after the newest labeled user turn, and carries no label tag", async () => {
     const host = new FakeHost();
     host.push(filler("old analysis ".repeat(4000)));
     await host.startSession();
@@ -126,12 +131,44 @@ describe("nudge/tag consistency", () => {
     const result = await host.request();
     const last = result.messages.at(-1) as any;
     expect(last?.content).toContain(NUDGE_PREFIX);
-    // The nudge itself must not wear a protocol label: it is a transient
-    // request suffix, not a compressible conversation unit.
+    // The nudge itself must not wear a protocol label: it is not a
+    // compressible conversation unit.
     expect(last?.content).not.toContain(`<${LABEL_TAG_NAME}>`);
-    // Delivered exactly once: consumed by the transform that shipped it.
+    // Consumed by the transform that shipped it: no second nudge is added.
     expect(host.runtime.pendingNudge).toBeUndefined();
-    expect(host.nudgeMessages(await host.request())).toHaveLength(0);
+    expect(host.nudgeMessages(await host.request())).toHaveLength(1);
+  });
+
+  // Regression for the 2026-11-26 thinking drops: the nudge was sent on one
+  // request only, so the next request changed the history that the nudged
+  // reply's signed reasoning was bound to, and Anthropic dropped it
+  // (prefix_binding_mismatch). A sent nudge must stay, byte for byte, in place.
+  it("keeps a delivered nudge at the same place with the same bytes on later requests and after a reload", async () => {
+    const host = new FakeHost();
+    host.push(filler("old analysis ".repeat(4000)));
+    await host.startSession();
+    await host.request();
+    host.runtime.pendingNudge = { band: "soft", kind: "turn", nudgeKey: "k-persist" };
+    await host.userTurn("Investigate");
+    const nudged = await host.request();
+    expect(nudged.messages.at(-1)).toMatchObject({ customType: "pi-dcp.v2.nudge" });
+    // The delivery entry is the leaf the request's baseline records, so the
+    // reply (and a compress call in it) has that entry as its parent.
+    expect(host.entries.at(-1)).toMatchObject({ type: "custom", data: { operation: { type: "nudge.delivered", nudgeKey: "k-persist" } } });
+
+    // The model replies; the next request must extend the nudged request, not rewrite it.
+    host.push(filler("I will keep going"));
+    await host.userTurn("next");
+    const later = await host.request();
+    expect(JSON.stringify(later.messages.slice(0, nudged.messages.length))).toBe(JSON.stringify(nudged.messages));
+    expect(host.nudgeMessages(later)).toHaveLength(1);
+
+    // A reload replays the same entry into the same place.
+    const reloaded = new FakeHost();
+    reloaded.entries = host.entries;
+    await reloaded.startSession();
+    const replayed = await reloaded.request();
+    expect(JSON.stringify(replayed.messages)).toBe(JSON.stringify(later.messages));
   });
 
   it("skips soft and imperative context nudges when nothing is compressible", async () => {

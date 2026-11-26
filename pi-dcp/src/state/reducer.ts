@@ -226,6 +226,9 @@ function applyOperation(state: ReducedState, operation: DcpOperation, opId: stri
     if (!existing) state.nudges.set(operation.nudgeKey, { ...operation, requestedByOpId: opId });
     return true;
   }
+  // Placement depends on the entry's branch position, which the reducer does not
+  // see. transform/nudges.ts reads delivered nudges from the branch directly.
+  if (operation.type === "nudge.delivered") return true;
   return false;
 }
 

@@ -9,9 +9,8 @@ import { buildProtocolUnits } from "./identity/protocol.ts";
 import { hashJson } from "./util/hash.ts";
 import { transformOutgoingContext } from "./transform/pipeline.ts";
 import { evaluateNudge, gateContextNudgeOnEligibility } from "./transform/metadata.ts";
-import { buildNudgeMessage } from "./prompts/nudge.ts";
+import { deliverPendingNudge } from "./prompts/nudge.ts";
 import { stripEchoedLabels } from "./transform/echo.ts";
-import { relocateCacheBreakpoint } from "./transform/cache-breakpoint.ts";
 import { evaluateSettledStrategies } from "./strategies/settle.ts";
 import { createEnvelope, isOperationEnvelope, OPERATION_CUSTOM_TYPE, type OpEnvelope } from "./state/operations.ts";
 import { reduceEnvelope, markAvailability, requestLayout, type ReducedState } from "./state/reducer.ts";
@@ -66,9 +65,6 @@ export function registerLifecycle(pi: ExtensionAPI, runtime: DcpRuntime): void {
   });
   pi.on("before_agent_start", (event, ctx) => beforeAgentStart(event, ctx, runtime));
   pi.on("context", async (event: ContextEvent, ctx) => transformContext(event, ctx, runtime));
-  // The nudge suffix would otherwise carry the provider's rolling prompt-cache
-  // breakpoint, which no later request can ever read back.
-  pi.on("before_provider_request", (event, ctx) => isEnabledForModel(runtime.config, ctx.model) ? relocateCacheBreakpoint(event.payload) : undefined);
   pi.on("cache_warming_decision", (event, ctx) => decideCacheWarming(event, runtime, ctx));
   // Strip label tags the model wrote into its own reply, before that reply is
   // persisted and becomes context. An echoed tag is indistinguishable from a
@@ -220,10 +216,9 @@ function beforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext, r
     return undefined;
   }
 
-  // Nudges are operation-backed for replay/audit; their model-visible delivery
-  // stays transient and happens in the nudge suffix of context, because a
-  // per-request byte in the system channel would invalidate the whole
-  // conversation cache (see prompts/nudge.ts).
+  // Nudges are messages in context, never system prompt text: a byte that
+  // changes in the system channel would invalidate the whole conversation
+  // cache (see prompts/nudge.ts).
   return undefined;
 }
 
@@ -288,20 +283,24 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
     recordOutgoingContextState(runtime, ctx);
     return { messages: fallback };
   }
+  // A raw request carries no nudge: only the transform can place one so that
+  // later requests repeat it (see transform/nudges.ts).
   if (!runtime.valid) {
-    const nudge = buildNudgeMessage(runtime);
+    runtime.pendingNudge = undefined;
     recordContextOutcome(runtime, runtime.lastReadiness?.reason || "extension_disabled");
     recordOutgoingContextState(runtime, ctx);
-    return { messages: nudge ? [...fallback, nudge] : fallback };
+    return { messages: fallback };
   }
   if (runtime.mutationBlocked) {
     runtime.lastReadiness = { ready: false, reason: "state_invalidated", generation: runtime.generation };
-    const nudge = buildNudgeMessage(runtime);
+    runtime.pendingNudge = undefined;
     recordContextOutcome(runtime, "state_invalidated");
     recordOutgoingContextState(runtime, ctx);
-    return { messages: nudge ? [...fallback, nudge] : fallback };
+    return { messages: fallback };
   }
   return runtime.mutex.runExclusive(() => {
+    // Before the transform, so its baseline leaf is the new entry (see deliverPendingNudge).
+    deliverPendingNudge(runtime);
     const result = transformOutgoingContext(event.messages, {
       ctx,
       sessionId: runtime.sessionId,
@@ -350,10 +349,9 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
       confidence: result.confidence,
       reason: result.reason,
     };
-    const nudge = buildNudgeMessage(runtime);
     recordContextOutcome(runtime, result.reason, result.join);
     recordOutgoingContextState(runtime, ctx);
-    return { messages: nudge ? [...result.messages, nudge] : result.messages };
+    return { messages: result.messages };
   });
 }
 
@@ -393,7 +391,7 @@ function recordOutgoingContextState(runtime: DcpRuntime, ctx: ExtensionContext):
 
 function decideCacheWarming(event: CacheWarmingDecisionEvent, runtime: DcpRuntime, ctx: ExtensionContext): { action: "stop" } | undefined {
   // Pi owns cache economics. Never override its stop decision, and do not stop
-  // for transient nudges: they are request-tail additions, not stale DCP state.
+  // for nudges: a delivered nudge is history that the replay repeats unchanged.
   if (event.action !== "warm") return undefined;
   const previous = runtime.lastOutgoingContext;
   const dcpEnabled = runtime.valid && isEnabledForModel(runtime.config, ctx.model) && !runtime.mutationBlocked;

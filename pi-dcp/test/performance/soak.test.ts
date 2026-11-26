@@ -23,9 +23,8 @@ describe("nudge/cache soak", () => {
       // No nudge is ever pending in this soak, so pi-dcp must add NO message
       // of its own on any of the 50 turns. This is the invariant the redesign
       // bought: an ordinary request carries zero fabricated turns, so the
-      // whole transformed array is a strictly growing, byte-stable prefix and
-      // the provider cache breakpoint never has to be relocated off a tail
-      // that changes every request (see prompts/nudge.ts).
+      // whole transformed array is a strictly growing, byte-stable prefix
+      // (see prompts/nudge.ts).
       const hasNudge = transformed.messages.some((message: any) => message.customType === "pi-dcp.v2.nudge");
       expect(hasNudge).toBe(false);
       const body = transformed.messages;
