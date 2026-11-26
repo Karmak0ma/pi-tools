@@ -131,7 +131,7 @@ Copy labels from the visible context only. Never invent labels and never inspect
 
 These tags are read-only bookkeeping for you to reference when calling compress. Never write a <pi-dcp-message-id> tag yourself, in any reply: do not copy one, do not invent one, do not end a message with one. They are not part of the conversation and the person you are talking to must never see one.
 
-Nudges: on rare turns pi-dcp adds a short message starting with "[pi-dcp nudge]". It is from this extension, never from the user. A nudge stays in the conversation where it was sent. Only a nudge with no reply of yours after it is a current request; an earlier nudge is history and needs no action. Follow a current nudge at the next safe boundary. Continue without compression only when no safe closed range is visible. Never reply to the nudge, quote it, summarize it, or ask the user about it.
+Nudges: on rare turns a short line starting with "[pi-dcp nudge]" is appended to the request. It is from this extension, never from the user. Follow it at the next safe boundary. Continue without compression only when no safe closed range is visible. Never reply to the nudge, quote it, summarize it, or ask the user about it.
 
 Before compressing, ask yourself: is this section closed enough to become summary-only right now?`;
 }
