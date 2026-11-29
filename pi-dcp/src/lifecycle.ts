@@ -21,6 +21,7 @@ import { estimatePotentialSavings, evaluateSemanticNudge } from "./transform/sem
 import { persistMissingSavingsBestEffort, persistSavingsBestEffort } from "./stats.ts";
 import { bindCompressionProvenance } from "./compression/tool.ts";
 import { stripLeakedLabelTags } from "./ui/strip-labels.ts";
+import { estimateTokens } from "./tokens/estimate.ts";
 import type { ReasonCode } from "./observability/logger.ts";
 
 export const VERSION = "0.2.0";
@@ -63,7 +64,10 @@ export function registerLifecycle(pi: ExtensionAPI, runtime: DcpRuntime): void {
     runtime.semanticIterationsSinceNudge++;
     if (lastAssistantContainsCompress(ctx)) runtime.pendingNudge = undefined;
   });
-  pi.on("before_agent_start", (event, ctx) => beforeAgentStart(event, ctx, runtime));
+  pi.on("before_agent_start", async (event, ctx) => {
+    await clearStaleMutationBlock(ctx, runtime, pi);
+    return beforeAgentStart(event, ctx, runtime);
+  });
   pi.on("context", async (event: ContextEvent, ctx) => transformContext(event, ctx, runtime));
   pi.on("cache_warming_decision", (event, ctx) => decideCacheWarming(event, runtime, ctx));
   // Strip label tags the model wrote into its own reply, before that reply is
@@ -93,6 +97,10 @@ export function registerLifecycle(pi: ExtensionAPI, runtime: DcpRuntime): void {
 
 async function onSessionStart(event: SessionStartEvent, ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionAPI): Promise<void> {
   runtime.lastOutgoingContext = undefined;
+  // Raw-send notices describe one session. Without this reset a notice queued
+  // in the old session, or a "resumed" notice, would land in the new one.
+  runtime.fallbackReason = undefined;
+  runtime.pendingFallbackNotice = undefined;
   // Counters describe one session; a switch or reload starts a new count.
   runtime.contextStats = emptyContextStats();
   const capability = checkContextCapabilities(ctx);
@@ -170,6 +178,34 @@ async function rebase(ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionA
       setConfiguredCompressionTool(runtime, false);
     }
   });
+}
+
+/**
+ * Clear a mutation block that no session replacement will ever clear.
+ *
+ * `session_before_tree/fork/switch` set the block, and only the matching
+ * completion event (`session_start`, `session_tree`, `session_compact`)
+ * clears it. Pi emits the "before" event and can then fail without a
+ * completion event: in Pi 1.6.1 `fork()` emits `session_before_fork` before it
+ * opens the session file, and a failed open throws; a cancelled tree summary
+ * returns without `session_tree`. On 2026-11-29 a failed `/fork` left the
+ * block on, and every request went out uncompressed until a 1M-token request
+ * overflowed the model.
+ *
+ * A new agent run cannot start while a replacement is still running, so a
+ * block seen here is stale. A rebase rebuilds DCP state from the session
+ * manager Pi actually kept, which is correct whether or not the operation
+ * partly happened. An invalid runtime is left alone: shutdown also sets the
+ * block, and rebase refuses to revive an invalid runtime by design.
+ */
+async function clearStaleMutationBlock(ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionAPI): Promise<void> {
+  if (!runtime.mutationBlocked || !runtime.valid) return;
+  runtime.logger.diagnostic({ reason: "mutation_block_stale" });
+  try {
+    await rebase(ctx, runtime, pi);
+  } catch {
+    // Fail closed: the block stays and the next request is announced raw.
+  }
 }
 
 function beforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext, runtime: DcpRuntime): undefined {
@@ -274,12 +310,16 @@ function setConfiguredCompressionTool(runtime: DcpRuntime, active: boolean): voi
  */
 async function transformContext(event: ContextEvent, ctx: ExtensionContext, runtime: DcpRuntime): Promise<{ messages: AgentMessage[] }> {
   const fallback = [...event.messages];
+  // Each early return below sends the full history. All of them are announced
+  // through noteRawSend: on 2026-11-29 the mutation-block path sent a
+  // 1M-token request with no toast, no saved notice and no log.
   if (!isEnabledForModel(runtime.config, ctx.model)) {
     // No aliases, summaries, pruning, or pending nudge may leak into this model.
     clearBaselines(runtime);
     runtime.pendingNudge = undefined;
     runtime.lastReadiness = { ready: false, reason: "extension_disabled", generation: runtime.generation };
-    recordContextOutcome(runtime, "extension_disabled");
+    recordContextOutcome(runtime, "model_disabled");
+    noteRawSend(runtime, ctx, "model_disabled", `pi-dcp is off for model ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "(none)"} by configuration.`);
     recordOutgoingContextState(runtime, ctx);
     return { messages: fallback };
   }
@@ -287,16 +327,19 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
   // later requests repeat it (see transform/nudges.ts).
   if (!runtime.valid) {
     runtime.pendingNudge = undefined;
-    recordContextOutcome(runtime, runtime.lastReadiness?.reason || "extension_disabled");
+    const reason = runtime.lastReadiness?.reason || "extension_disabled";
+    recordContextOutcome(runtime, reason);
+    noteRawSend(runtime, ctx, reason, fallbackHint(undefined));
     recordOutgoingContextState(runtime, ctx);
-    return { messages: fallback };
+    return { messages: blockOversizedRawSend(runtime, ctx, fallback, reason) };
   }
   if (runtime.mutationBlocked) {
     runtime.lastReadiness = { ready: false, reason: "state_invalidated", generation: runtime.generation };
     runtime.pendingNudge = undefined;
-    recordContextOutcome(runtime, "state_invalidated");
+    recordContextOutcome(runtime, "mutation_blocked");
+    noteRawSend(runtime, ctx, "mutation_blocked", "A session tree, fork or switch started and did not finish. pi-dcp resumes at the next prompt.");
     recordOutgoingContextState(runtime, ctx);
-    return { messages: fallback };
+    return { messages: blockOversizedRawSend(runtime, ctx, fallback, "mutation_blocked") };
   }
   return runtime.mutex.runExclusive(() => {
     // Before the transform, so its baseline leaf is the new entry (see deliverPendingNudge).
@@ -328,18 +371,7 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
       clearBaselines(runtime);
       runtime.lastReadiness = { ready: false, reason: result.reason || "unknown", generation: runtime.generation };
       runtime.logger.diagnostic({ reason: result.reason || "unknown", confidence: result.confidence } as any);
-      const reason = result.reason || "unknown";
-      // Re-announce whenever the reason changes, not once per process. The
-      // 2026-08-18 incident stayed invisible because the single toast had
-      // already been consumed by an unrelated reason earlier in the run.
-      if (runtime.fallbackReason !== reason) {
-        runtime.fallbackReason = reason;
-        runtime.pendingFallbackNotice = `pi-dcp: context compression disabled: ${reason}. Every request is now sent uncompressed. ${fallbackHint(result.join)}`;
-        if (!runtime.warnedReasonCodes.has(reason)) {
-          runtime.warnedReasonCodes.add(reason);
-          ctx.ui?.notify?.(`pi-dcp: context transform disabled: ${reason}`);
-        }
-      }
+      noteRawSend(runtime, ctx, result.reason || "unknown", fallbackHint(result.join));
     }
     runtime.lastTransform = {
       changed: result.changed,
@@ -351,8 +383,84 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
     };
     recordContextOutcome(runtime, result.reason, result.join);
     recordOutgoingContextState(runtime, ctx);
+    // A failed transform returns the input unchanged, so it is a raw send too.
+    if (!result.snapshot) return { messages: blockOversizedRawSend(runtime, ctx, result.messages, result.reason || "unknown") };
     return { messages: result.messages };
   });
+}
+
+/**
+ * Announce an uncompressed request: a saved transcript notice (flushed at
+ * `agent_settled`), a toast once per reason per process, and a diagnostic.
+ *
+ * It re-announces whenever the reason changes, not once per process. The
+ * 2026-08-18 incident stayed invisible because the single toast had already
+ * been consumed by an unrelated reason earlier in the run. It stays quiet
+ * while the reason is unchanged so a long raw stretch does not flood the
+ * transcript; `/dcp debug` has the per-request counts.
+ */
+function noteRawSend(runtime: DcpRuntime, ctx: ExtensionContext, reason: string, hint: string): void {
+  if (runtime.fallbackReason === reason) return;
+  runtime.fallbackReason = reason;
+  runtime.pendingFallbackNotice = `pi-dcp: context compression disabled: ${reason}. Every request is now sent uncompressed. ${hint}`;
+  runtime.logger.diagnostic({ reason: "raw_context_sent", detail: reason });
+  if (!runtime.warnedReasonCodes.has(reason)) {
+    runtime.warnedReasonCodes.add(reason);
+    ctx.ui?.notify?.(`pi-dcp: context transform disabled: ${reason}`);
+  }
+}
+
+/**
+ * Stop a raw request that cannot fit the model's context window.
+ *
+ * Why: on 2026-11-29 pi-dcp could not compress, sent the full 1M-token
+ * history, and the provider rejected it. Pi then ran its overflow compaction,
+ * which replaces the history the model sees with one summary. The user wants
+ * DCP's own summaries kept, so pi-dcp stops that request instead and tells the
+ * user how to recover. An aborted request is not an overflow, so Pi starts no
+ * compaction and no retry (agent-session.js overflow and retry checks), and
+ * the session settles and accepts the next prompt.
+ *
+ * - Only DCP failure paths call this. A model excluded by configuration keeps
+ *   Pi's native overflow recovery, as the README promises.
+ * - The estimate counts message text only, not the system prompt and tool
+ *   definitions, so it is low rather than high. A request is blocked only
+ *   when even this low estimate does not fit: a false block is unlikely, and
+ *   a request near the limit still goes to Pi as before.
+ * - `ctx.abort()` is not awaited: Pi's abort waits for the run to go idle,
+ *   and the run waits for this handler, so awaiting it would deadlock.
+ * - Pi still calls the provider after this handler returns, with an aborted
+ *   signal. Returning only the last message makes sure the oversized history
+ *   is never sent, even by a provider that ignores the signal.
+ * - Without a working `ctx.abort()` the request cannot be stopped, so it goes
+ *   out raw: a truncated request would answer the user without their history.
+ *
+ * The notice repeats on every blocked request (unlike noteRawSend), because
+ * each one is a prompt the user sent and saw fail.
+ */
+function blockOversizedRawSend(runtime: DcpRuntime, ctx: ExtensionContext, messages: AgentMessage[], reason: string): AgentMessage[] {
+  const contextWindow = ctx.model?.contextWindow || ctx.getContextUsage?.()?.contextWindow || 0;
+  if (!contextWindow || typeof ctx.abort !== "function") return messages;
+  const estimatedTokens = estimateTokens(messages).total;
+  if (estimatedTokens < contextWindow) return messages;
+
+  // Abort first: if it fails, nothing is stopped, and a truncated list would
+  // make the model answer without its history. The raw send then goes out
+  // as before and Pi's overflow recovery handles it.
+  try { ctx.abort(); } catch { return messages; }
+  runtime.logger.diagnostic({ reason: "raw_context_blocked", detail: reason, counts: { estimatedTokens, contextWindow } });
+  const notice = [
+    `pi-dcp stopped this request. pi-dcp could not compress the context (reason: ${reason}),`,
+    `and the uncompressed request is about ${estimatedTokens.toLocaleString("en-US")} tokens,`,
+    `larger than the model's context window (${contextWindow.toLocaleString("en-US")} tokens).`,
+    "Sending it would fail and start Pi's automatic compaction.",
+    "To recover: 1. Run /reload, then send your message again. pi-dcp rebuilds its state and usually compresses again.",
+    "2. If the request is stopped again, run /compact. Pi's own compaction replaces older history with one summary;",
+    "the older entries stay in the session file and in /tree.",
+  ].join(" ");
+  runtime.pendingFallbackNotice = notice;
+  try { ctx.ui?.notify?.(notice, "error"); } catch { /* the saved notice still reports it */ }
+  return messages.slice(-1);
 }
 
 /** Count one `context` request; a defined reason means it was sent raw. */
@@ -489,14 +597,27 @@ function lastAssistantContainsCompress(ctx: ExtensionContext | undefined): boole
   return last.message.content.some((part) => part.type === "toolCall" && part.name === "compress");
 }
 
+/**
+ * Stop DCP when persisted state no longer reduces. This used to set only
+ * `runtime.valid = false`, so the readiness reason stayed a neutral
+ * `state_invalidated` and the raw sends that followed could not say why.
+ * disableRuntime records the real reason; the next raw send announces it.
+ */
+function invalidateOnCorruption(runtime: DcpRuntime, reason: string): void {
+  disableRuntime(runtime, reason);
+  setConfiguredCompressionTool(runtime, false);
+}
+
 async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionAPI): Promise<void> {
-  if (!isEnabledForModel(runtime.config, ctx.model)) return;
+  // Flush before the model check: a raw send to a model DCP does not serve
+  // must be announced as well.
   flushFallbackNotice(runtime, pi);
+  if (!isEnabledForModel(runtime.config, ctx.model)) return;
   if (!runtime.valid) return;
   await runtime.mutex.runExclusive(async () => {
     try {
       const rebuilt = reconstructFromBranch(ctx.sessionManager.getBranch());
-      if (rebuilt.state.corruptReason) { runtime.valid = false; return; }
+      if (rebuilt.state.corruptReason) { invalidateOnCorruption(runtime, rebuilt.state.corruptReason); return; }
       const projection = projectSessionManager(ctx.sessionManager);
       if (!projection.ok) return;
       const index = buildProtocolUnits(projection.messages);
@@ -529,7 +650,7 @@ async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: Extensi
           pi.appendEntry(OPERATION_CUSTOM_TYPE, envelope);
           await persistSavingsBestEffort(envelope, runtime.logger);
           runtime.reduced = reduceEnvelope(runtime.reduced, envelope);
-          if (runtime.reduced.corruptReason) { runtime.valid = false; return; }
+          if (runtime.reduced.corruptReason) { invalidateOnCorruption(runtime, runtime.reduced.corruptReason); return; }
           clearBaselines(runtime);
         }
         runtime.lastSettledSuffixHash = suffixHash;

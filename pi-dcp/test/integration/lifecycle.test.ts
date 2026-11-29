@@ -873,8 +873,10 @@ describe("extension capability gate", () => {
     await handlers.get("context")?.({ messages: [] }, ctx);
     await handlers.get("context")?.({ messages: [] }, ctx);
     expect(runtime.lastReadiness).toMatchObject({ ready: false, reason: "projection_unsupported" });
-    expect(diagnostics).toHaveLength(2);
-    expect(diagnostics[0]).toMatchObject({ reason: "projection_unsupported" });
+    // One diagnostic per failed transform, plus one raw-send record for the
+    // reason change (repeats of the same reason are not re-recorded).
+    expect(diagnostics.filter((d) => d.reason === "projection_unsupported")).toHaveLength(2);
+    expect(diagnostics.filter((d) => d.reason === "raw_context_sent")).toEqual([expect.objectContaining({ detail: "projection_unsupported" })]);
     expect(notices).toEqual(["pi-dcp: context transform disabled: projection_unsupported"]);
   });
 
