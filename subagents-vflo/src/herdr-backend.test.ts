@@ -108,6 +108,14 @@ class FakeHerdr implements HerdrClient {
     this.layoutForPane = paneId;
     return [{ paneId, width: this.layoutWidth, height: 58 }];
   }
+
+  async paneList() {
+    return [];
+  }
+
+  async paneIsZoomed() {
+    return false;
+  }
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

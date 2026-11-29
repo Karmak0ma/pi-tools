@@ -250,6 +250,15 @@ classification.
   to zoom that pane to full-screen. The `--on` mode is idempotent, and zoom
   focuses the target pane; this focus change is intentional so the newly
   spawned subagent becomes the live view.
+- Closing a zoomed pane clears the tab's zoom (live-verified on 0.9.5: layout
+  `zoomed` becomes false and focus moves to the tab's first pane). The
+  `ZoomHandoff` watcher (`src/zoom-handoff.ts`) re-zooms the next tracked
+  subagent. It uses `herdr pane list` (one call per tick; `focused` marks the
+  only pane that can be zoomed) and `herdr pane layout --pane <id>` (`zoomed`
+  plus `focused_pane_id`). It is separate from the child monitor because the
+  monitor stops at task completion while the pane stays open. Polling was
+  chosen over the socket event stream (`pane.closed`) for simplicity; the cost
+  is up to one interval of split-view flash.
 - `herdr agent start <name> --kind pi --pane <id> -- <pi args...>` waits until
   the pi TUI is detected (`interactive_ready`). Name rules:
   `[a-z][a-z0-9_-]{0,31}`, unique among live agents. On `agent_not_ready` the

@@ -60,6 +60,8 @@ class CountingFake implements HerdrClient {
   };
   paneClose = async () => {};
   paneLayout = async () => [];
+  paneList = async () => [];
+  paneIsZoomed = async () => false;
 }
 
 function makeFake(): CountingFake {

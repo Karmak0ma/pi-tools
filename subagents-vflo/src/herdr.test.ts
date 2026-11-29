@@ -343,6 +343,29 @@ describe("HerdrCli", () => {
     ]);
   });
 
+  it("reads the pane list and the zoom state", async () => {
+    const outputs: Record<string, unknown> = {
+      list: { result: { panes: [
+        { pane_id: "wJ:p1", tab_id: "wJ:t1", focused: true },
+        { pane_id: "wJ:p2", tab_id: "wJ:t1" },
+        { pane_id: 7 },
+      ] } },
+      layout: { result: { layout: { zoomed: true, focused_pane_id: "wJ:p1", panes: [] } } },
+    };
+    const runner = async (args: string[]): Promise<HerdrCommandResult> => ({
+      exitCode: 0, stdout: JSON.stringify(outputs[args[1]]), stderr: "",
+    });
+    const cli = new HerdrCli(runner as any);
+
+    await expect(cli.paneList()).resolves.toEqual([
+      { paneId: "wJ:p1", tabId: "wJ:t1", focused: true },
+      { paneId: "wJ:p2", tabId: "wJ:t1", focused: false },
+    ]);
+    await expect(cli.paneIsZoomed("wJ:p1")).resolves.toBe(true);
+    // The tab is zoomed, but on a different pane.
+    await expect(cli.paneIsZoomed("wJ:p2")).resolves.toBe(false);
+  });
+
   it("surfaces non-JSON usage errors with the CLI message", async () => {
     const runner = async (): Promise<HerdrCommandResult> => ({
       exitCode: 2,

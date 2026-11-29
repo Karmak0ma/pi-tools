@@ -318,6 +318,13 @@ export interface HerdrClient {
   paneClose(paneId: string): Promise<void>;
   /** Pane rectangles for the tab containing paneId, used to pick a split direction. */
   paneLayout(paneId: string): Promise<Array<{ paneId: string; width?: number; height?: number }>>;
+  /**
+   * Every pane in the Herdr session, in Herdr's own order, in ONE call.
+   * `focused` is true for the single pane the user is looking at.
+   */
+  paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>>;
+  /** True when paneId is the zoomed (full-screen) pane of its tab right now. */
+  paneIsZoomed(paneId: string): Promise<boolean>;
 }
 
 export class HerdrCli implements HerdrClient {
@@ -435,5 +442,20 @@ export class HerdrCli implements HerdrClient {
         width: typeof pane.rect?.width === "number" ? pane.rect.width : undefined,
         height: typeof pane.rect?.height === "number" ? pane.rect.height : undefined,
       }));
+  }
+
+  async paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>> {
+    const result = parseCliResult("pane list", await this.run(["pane", "list"], DEFAULT_COMMAND_TIMEOUT_MS));
+    const panes = result?.panes;
+    if (!Array.isArray(panes)) return [];
+    return panes
+      .filter((pane: any) => typeof pane?.pane_id === "string" && typeof pane?.tab_id === "string")
+      .map((pane: any) => ({ paneId: pane.pane_id as string, tabId: pane.tab_id as string, focused: pane.focused === true }));
+  }
+
+  async paneIsZoomed(paneId: string): Promise<boolean> {
+    const result = parseCliResult("pane layout", await this.run(["pane", "layout", "--pane", paneId], DEFAULT_COMMAND_TIMEOUT_MS));
+    // `zoomed` is a tab-wide flag; the zoomed pane is the tab's focused pane.
+    return result?.layout?.zoomed === true && result.layout.focused_pane_id === paneId;
   }
 }

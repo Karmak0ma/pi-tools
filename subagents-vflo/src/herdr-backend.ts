@@ -64,6 +64,7 @@ import { HERDR_PANE_ID_VAR, isHerdrNotFound, resolveHerdrAgentStateExtension, ty
 import { canonicalEntryPath } from "./path-utils.js";
 import { discoverSessionFiles, SessionWatcher } from "./session-watcher.js";
 import { forkChildHistory } from "./continuation.js";
+import { zoomHandoffFor } from "./zoom-handoff.js";
 import type { SubagentBackend, SubagentHandle, SubagentSpec } from "./backends.js";
 import type { SubagentProcessControl } from "./tracker.js";
 import {
@@ -1050,6 +1051,11 @@ async function spawnSubagentInHerdr(
     // and focuses this pane; retaining paneId first lets the catch block close
     // it if zoom fails.
     await cli.paneZoom(paneId);
+    // From here on Herdr would drop to the split view if this pane closes.
+    // The watcher keeps the user full-screen on another subagent instead. It
+    // outlives this child's monitor on purpose: the pane stays open after the
+    // task settles, and the user closes it later.
+    zoomHandoffFor(cli).track(paneId);
     if (spec.signal?.aborted) throw new Error("Subagent aborted during startup");
 
     const agentName = await startHerdrAgent(cli, spec, paneId, agentArgs, timings, herdrIntegration !== null);

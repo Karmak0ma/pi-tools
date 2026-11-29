@@ -176,6 +176,8 @@ describe("createBackend selection", () => {
       paneGet: async () => ({ state: "exists" as const, agentStatus: "working" }),
       paneClose: async () => {},
       paneLayout: async () => [{ paneId: "wJ:pH", width: 216 }],
+      paneList: async () => [],
+      paneIsZoomed: async () => false,
     };
     const backend = createBackend({ herdrCli: fake });
     const handle = await backend.spawn({

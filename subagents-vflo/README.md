@@ -280,6 +280,11 @@ interactive Pi sessions instead of headless RPC children:
   `herdr pane zoom <pane> --on` to show the child full-screen. Zoom focuses
   the new child. The first task of a batch splits right; later tasks split down
   (and a narrow parent always splits down).
+- When you close the zoomed subagent pane, Herdr would drop back to the split
+  view. A small watcher (`src/zoom-handoff.ts`, polls every 500ms) zooms the
+  next subagent of the same tab instead. It only acts if the closed pane was
+  zoomed, so a split view you chose on purpose stays. With no other subagent
+  left, Herdr's default layout applies.
 - The child is launched with `herdr agent start <name> --kind pi`. Herdr says
   "ready" and `idle` from a guess before Pi can take input, so the backend
   sends the first task prompt only when Pi's lifecycle hook reports `idle`
