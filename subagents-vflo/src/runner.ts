@@ -144,6 +144,11 @@ export interface ChildRunResult {
   finalOutput: string;
   stopReason?: string;
   errorMessage?: string;
+  /**
+   * Set when a cancel could not confirm that the child (tree) is gone. The
+   * task must then not be presented as cleanly aborted.
+   */
+  terminationError?: string;
   model?: string;
   toolCalls: Array<{ name: string; argsPreview: string }>;
 }

@@ -530,7 +530,7 @@ describe("HerdrBackend interruption semantics", () => {
     expect(result.finalOutput).toBe("completed after guidance");
   });
 
-  it("keeps an interrupted pane open when the parent explicitly cancels it", async () => {
+  it("closes an interrupted pane when the parent explicitly cancels it", async () => {
     const fake = new FakeHerdr();
     const events: any[] = [];
     const handle = await makeBackend(fake).spawn(makeSpec({
@@ -545,10 +545,10 @@ describe("HerdrBackend interruption semantics", () => {
 
     expect(result.lifecycle).toBe("closed");
     expect(result.stopReason).toBe("aborted");
-    expect(fake.closedPanes).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
   });
 
-  it("leaves an interrupted pane open when the parent tool signal is cancelled", async () => {
+  it("closes an interrupted pane when the parent tool signal is cancelled", async () => {
     const fake = new FakeHerdr();
     const controller = new AbortController();
     const events: any[] = [];
@@ -565,10 +565,65 @@ describe("HerdrBackend interruption semantics", () => {
 
     expect(result.lifecycle).toBe("closed");
     expect(result.stopReason).toBe("aborted");
-    expect(fake.closedPanes).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
 
-    // A second abort is also a detach, not a hidden pane-close command.
+    // A second abort after settling is a no-op, not another close command.
     handle.control!.abort();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
+  });
+
+  it("cancel closes the whole descendant pane tree, not only the child pane", async () => {
+    const fake = new FakeHerdr();
+    const controller = new AbortController();
+    const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "", signal: controller.signal }));
+    // Nested subagents spawned by the child pi register below its session dir.
+    const nested = path.join(sessionDirOf(fake), "--repo--", "pi-subagent-a");
+    const deeper = path.join(nested, "--repo--", "pi-subagent-b");
+    fs.mkdirSync(deeper, { recursive: true });
+    fs.writeFileSync(path.join(nested, ".herdr-pane"), "wJ:p20");
+    fs.writeFileSync(path.join(deeper, ".herdr-pane"), "wJ:p21");
+    fake.paneExists.set("wJ:p20", true);
+    fake.paneExists.set("wJ:p21", true);
+
+    controller.abort();
+    const result = await handle.result;
+
+    expect(fake.closedPanes).toEqual(["wJ:p1", "wJ:p21", "wJ:p20"]);
+    expect(result.lifecycle).toBe("closed");
+    expect(result.terminationError).toBeUndefined();
+  });
+
+  it("cancel reports termination failure instead of a clean abort when a pane survives", async () => {
+    const fake = new FakeHerdr();
+    const stderr: string[] = [];
+    const handle = await createHerdrBackend({
+      cli: fake,
+      pollIntervalMs: 10,
+      agentStartTimeoutMs: 500,
+      startupActivityTimeoutMs: 500,
+      terminationTimeoutMs: 60,
+    }).spawn(makeSpec({ agentPrompt: "", onStderr: (d) => stderr.push(d) }));
+    // The pane ignores close: it keeps reporting itself alive.
+    fake.paneClose = async () => {};
+
+    handle.control!.abort();
+    const result = await handle.result;
+
+    expect(result.terminationError).toContain("wJ:p1");
+    expect(stderr.join("")).toContain("Could not confirm termination");
+  });
+
+  it("a completed request is not touched by a later abort (idle pane stays reusable)", async () => {
+    const fake = new FakeHerdr();
+    fake.defaultAgentStatus = "idle";
+    const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+    appendAssistant(sessionDirOf(fake), { content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    await handle.result;
+
+    handle.control!.abort();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
     expect(fake.closedPanes).toEqual([]);
   });
 
@@ -595,7 +650,7 @@ describe("HerdrBackend interruption semantics", () => {
     expect(result.lifecycle).toBe("closed");
     expect(result.stopReason).toBe("aborted");
     expect(result.exitCode).toBe(0);
-    expect(fake.closedPanes).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
     // Watcher stopped: no pane polling after settle.
     const calls = fake.paneGetCalls;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -812,7 +867,7 @@ describe("HerdrBackend failure handling", () => {
     expect(fake.prompts).toEqual([]);
   });
 
-  it("leaves the pane open when the tool signal fires while agent start is in flight", async () => {
+  it("closes the pane when the tool signal fires while agent start is in flight", async () => {
     const fake = new FakeHerdr();
     const controller = new AbortController();
     fake.onAgentStart = () => controller.abort();
@@ -820,11 +875,11 @@ describe("HerdrBackend failure handling", () => {
     await expect(makeBackend(fake).spawn(makeSpec({ agentPrompt: "", signal: controller.signal })))
       .rejects.toThrow("aborted during startup");
 
-    // The pane was created before the abort landed; cancellation is not a
-    // startup failure, so the always-open policy leaves it available.
+    // The pane was created before the abort landed. A cancel must stop the
+    // child that may already be starting, so the pane is closed.
     expect(fake.splits).toHaveLength(1);
     expect(fake.started).toHaveLength(1);
-    expect(fake.closedPanes).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
     expect(fake.prompts).toEqual([]);
   });
 
@@ -842,7 +897,7 @@ describe("HerdrBackend failure handling", () => {
     expect(result.model).toBe("provider/only-model");
   });
 
-  it("leaves a pane open when already aborted during startup", async () => {
+  it("closes the pane when already aborted during startup", async () => {
     const fake = new FakeHerdr();
     const controller = new AbortController();
     controller.abort(); // tool call aborted while spawn is in flight
@@ -851,7 +906,7 @@ describe("HerdrBackend failure handling", () => {
       .rejects.toThrow("aborted during startup");
     expect(fake.splits).toHaveLength(1); // the split raced the abort
     expect(fake.started).toEqual([]);
-    expect(fake.closedPanes).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
   });
 
   it("uses a down split for narrow parents and the first-task hint for wide ones", async () => {

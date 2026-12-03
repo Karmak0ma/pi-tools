@@ -262,4 +262,58 @@ describe("SubagentTaskManager", () => {
     await settle();
     expect(children.map((c) => c.spec.taskText)).toEqual(["a"]);
   });
+
+  /** Backend whose cancel takes a while, like closing a pane tree. */
+  function slowCancelBackend(terminationError?: string) {
+    let terminated = false;
+    const backend: SubagentBackend = {
+      async spawn(spec) {
+        const result = new Promise<ChildRunResult>((resolve) => {
+          spec.signal?.addEventListener("abort", () => setTimeout(() => {
+            terminated = true;
+            resolve({ exitCode: 0, usage: emptyUsage(), toolCalls: [], lifecycle: "closed", finalOutput: "", stopReason: "aborted", terminationError });
+          }, 30));
+        });
+        return { result, control: { sendMessage: async () => {}, abort: () => {} } };
+      },
+    };
+    return { backend, isTerminated: () => terminated };
+  }
+
+  function managerWith(backend: SubagentBackend) {
+    const tracker = new SubagentTracker();
+    const manager = new SubagentTaskManager({
+      tracker,
+      backend,
+      maxConcurrent: 2,
+      createBroker: () => new ChildExtensionUIBroker(),
+      createPresenter: () => ({ present: async () => ({ kind: "cancelled" }) }),
+    });
+    return { tracker, manager };
+  }
+
+  it("resetSession waits until running children are confirmed terminated", async () => {
+    const { backend, isTerminated } = slowCancelBackend();
+    const { manager } = managerWith(backend);
+    manager.start([task("a")], context());
+    await settle();
+
+    await manager.resetSession();
+
+    // Shutdown returning early would let the process exit with children alive.
+    expect(isTerminated()).toBe(true);
+  });
+
+  it("reports a failed termination instead of a clean cancel", async () => {
+    const { backend } = slowCancelBackend("Could not confirm termination of pane(s): p1 (pane still exists)");
+    const { manager } = managerWith(backend);
+    const [id] = manager.start([task("a")], context());
+    await settle();
+
+    manager.cancel([id]);
+    const [summary] = await manager.wait([id]);
+
+    expect(summary.errorMessage).toContain("termination FAILED");
+    expect(summary.errorMessage).toContain("p1");
+  });
 });

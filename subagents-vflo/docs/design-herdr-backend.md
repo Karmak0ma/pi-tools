@@ -69,11 +69,11 @@ through that capability rather than calling `spawn` unconditionally:
 
 A rejected reuse prompt does not run new-pane startup cleanup: the existing
 pane may contain user work. Once accepted, the ordinary monitor rules still
-apply. Parent cancellation detaches the active monitor and leaves the pane
-open, whether or not its current turn was interrupted with Escape. Normal
-completion, direct abort, and session shutdown also leave an already-started
-pane open. Fallback settlement still closes a child whose idle state could not
-be confirmed. A later continuation can then restore the saved successful
+apply. Parent cancellation, direct abort and session shutdown of a *running* request
+stop the child and all its descendant subagents (see "Cancel terminates the
+pane tree" below) and close their panes. Normal completion leaves an
+already-completed pane open. Fallback settlement also closes a child whose
+idle state could not be confirmed. A later continuation can then restore the saved successful
 history in a replacement.
 Herdr does not offer an atomic reservation against human terminal input, so
 the user must not submit manual work while the parent submits a follow-up.
@@ -516,3 +516,30 @@ constraints.
 - The golden fixture `src/fixtures/real-pi-session.jsonl` (real entries,
   strings truncated) pins the JSONL contract; regenerate it from live sessions
   if pi's on-disk format changes.
+
+## Cancel terminates the pane tree
+
+A Herdr child is a separate `pi` process in its own pane; its parent process
+is the pane shell, and nested subagents are spawned by the child pi into more
+panes. Detaching (the former abort) or signalling a process parent therefore
+never stopped the tree, and cancelled work kept editing the shared worktree.
+
+- Every Herdr spawn writes `.herdr-pane` (its pane id) into its private
+  session dir right after the split. A child pi stores its session below the
+  `--session-dir` it was given, and its own subagents create `pi-subagent-*`
+  dirs below that, so the panes owned by a task are exactly the markers in
+  its directory subtree (symlinks are not followed). Nothing else is closed.
+- `terminatePaneTree` closes the root pane first (so it cannot spawn more),
+  rescans until no unseen descendant appears, then closes descendants deepest
+  first. Each close is repeated and verified with `pane get` until the pane
+  is gone or the budget (`terminationTimeoutMs`, 20s) runs out. Herdr's pane
+  close hangs up the pane process, which lets pi shut down gracefully.
+- The task settles only after this finishes. Failures set
+  `ChildRunResult.terminationError`; the manager then reports that
+  termination FAILED rather than a clean cancel.
+- `resetSession` (session shutdown/switch) awaits all task results after
+  aborting, so the parent does not exit before panes are closed.
+- Limits: the Herdr CLI exposes no pid to signal, so there is no
+  SIGTERM/SIGKILL step; a descendant is unreachable if its session dir is not
+  under its ancestor's (parent session dir unavailable, `/tmp` fallback) or
+  its pane id was reused.

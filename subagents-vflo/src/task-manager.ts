@@ -245,8 +245,8 @@ export class SubagentTaskManager {
 
   /**
    * Abort queued or running tasks. A queued task never spawns; a running
-   * task's backend detaches the request and settles it as aborted. The Herdr
-   * backend keeps an already-started pane open for the user. Unknown or
+   * task's backend stops it and settles it as aborted, after the child (and,
+   * for Herdr, its whole descendant pane tree) is confirmed gone. Unknown or
    * already finished ids are ignored.
    */
   cancel(ids: string[]): void {
@@ -279,6 +279,11 @@ export class SubagentTaskManager {
       // Abort queued tasks first so none spawns while live ones are killed.
       for (const record of this.records.values()) record.controller.abort();
       await this.deps.tracker.killAll();
+      // Herdr cancel is asynchronous (it closes the pane tree and verifies).
+      // Shutdown must wait for it, otherwise the parent exits while children
+      // and their descendants keep working unsupervised. Each backend bounds
+      // its own termination time, so this wait is bounded too.
+      await Promise.allSettled(Array.from(this.records.values(), (record) => record.result));
       this.deps.tracker.clear();
       this.records.clear();
       this._broker = this.deps.createBroker();
@@ -497,7 +502,7 @@ export class SubagentTaskManager {
     // stopReason "aborted" also means a user interrupted a turn, so it must
     // not be used alone to label the whole task as parent-cancelled.
     if (signal.aborted && childResult.lifecycle !== "completed") {
-      return this.makeCancelledSummary(instance);
+      return this.makeCancelledSummary(instance, childResult.terminationError);
     }
 
     instance.summary.lifecycle = childResult.lifecycle;
@@ -535,11 +540,15 @@ export class SubagentTaskManager {
    * Lifecycle "closed" and stopReason "aborted" alone also cover child-side
    * interruptions and pane death, which must remain failures.
    */
-  private makeCancelledSummary(instance: RuntimeSubagentInstance): PersistedTaskSummary {
+  private makeCancelledSummary(instance: RuntimeSubagentInstance, terminationError?: string): PersistedTaskSummary {
     this.transition(instance, "aborted", {
       lifecycle: "closed",
       stopReason: "aborted",
-      errorMessage: "Cancelled by the parent",
+      // A cancel whose processes could not be confirmed dead must say so:
+      // the child may still be editing files.
+      errorMessage: terminationError
+        ? `Cancel requested, but termination FAILED (the subagent may still be running): ${terminationError}`
+        : "Cancelled by the parent",
     });
     // Keep failed:true from the existing terminal-failure accounting; this
     // marker changes only how the result explains the task to the parent.
