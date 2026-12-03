@@ -191,7 +191,7 @@ export class SubagentTaskManager {
     const previous = this.records.get(id);
     if (!previous) throw new Error(`Unknown subagent task id: ${id}`);
     if (!taskText.trim()) throw new Error("The follow-up request must not be empty");
-    if (!previous.continuation) throw new Error(`Task ${id} must be completed or paused with saved history before continuation`);
+    if (!previous.continuation) throw new Error(`Task ${id} must be completed, paused or killed (termination confirmed) with saved history before continuation`);
     const conversation = previous.conversation;
     if (conversation.activeTaskId) throw new Error(`Subagent conversation is busy (${conversation.activeTaskId})`);
     if (conversation.latestTaskId !== id) throw new Error(`Use the latest completed task id: ${conversation.latestTaskId}`);
@@ -517,7 +517,24 @@ export class SubagentTaskManager {
       if (this.records.get(id) === record) record.close = handle.close;
       // A clean pause is continuable like a completion: the child stopped at
       // a turn boundary and its history is complete (see CancelMode).
-      const continuable = childResult.paused || (childResult.lifecycle === "completed" && !isTaskFailed(childResult));
+      //
+      // A confirmed kill is continuable too. Its history may stop in the
+      // middle of a turn, but Pi repairs that when the history is sent to a
+      // model again: an assistant message that ended "aborted"/"error" is
+      // skipped, and a tool call without a result gets a synthetic "No result
+      // provided" result (pi-ai transformMessages). Only a partly written
+      // last JSONL line could break the replay, so the snapshot is cut at the
+      // last complete line. The old process is gone, so the continuation
+      // always starts a new child from the snapshot.
+      // A kill whose termination FAILED is not continuable: the old child may
+      // still be running, and a second child on the same work would race it.
+      const killed = signal.aborted
+        && !childResult.paused
+        && childResult.lifecycle !== "completed"
+        && !childResult.terminationError;
+      const continuable = childResult.paused
+        || killed
+        || (childResult.lifecycle === "completed" && !isTaskFailed(childResult));
       let continuationSaved = false;
       if (continuable && childResult.sessionFile) {
         try {
@@ -527,7 +544,12 @@ export class SubagentTaskManager {
           // The non-JSONL suffix keeps snapshots out of the session watcher.
           const snapshot = path.join(path.dirname(childResult.sessionFile), `${id}.continuation`);
           const history = await fs.readFile(childResult.sessionFile);
-          const boundary = childResult.sessionBytes ?? history.length;
+          // A kill has no clean stop boundary: keep everything up to the last
+          // complete line (see above). Otherwise use the monitor's boundary.
+          const boundary = killed
+            ? history.lastIndexOf(0x0a) + 1
+            : childResult.sessionBytes ?? history.length;
+          if (boundary === 0) throw new Error("No complete history entry to continue from");
           if (history.length < boundary) throw new Error("Completed history was truncated");
           // Preserve the monitor's exact stop boundary, not later input from
           // the still-live pane. A late abort cannot revoke a completed reply.
@@ -568,7 +590,7 @@ export class SubagentTaskManager {
     // not be used alone to label the whole task as parent-cancelled.
     if (signal.aborted && childResult.lifecycle !== "completed") {
       if (childResult.paused) return this.makePausedSummary(instance, continuationSaved);
-      return this.makeCancelledSummary(instance, childResult.terminationError);
+      return this.makeCancelledSummary(instance, childResult.terminationError, continuationSaved);
     }
 
     instance.summary.lifecycle = childResult.lifecycle;
@@ -606,15 +628,25 @@ export class SubagentTaskManager {
    * Lifecycle "closed" and stopReason "aborted" alone also cover child-side
    * interruptions and pane death, which must remain failures.
    */
-  private makeCancelledSummary(instance: RuntimeSubagentInstance, terminationError?: string): PersistedTaskSummary {
+  private makeCancelledSummary(
+    instance: RuntimeSubagentInstance,
+    terminationError?: string,
+    continuationSaved = false,
+  ): PersistedTaskSummary {
     this.transition(instance, "aborted", {
       lifecycle: "closed",
       stopReason: "aborted",
       // A cancel whose processes could not be confirmed dead must say so:
       // the child may still be editing files.
+      // A saved kill history must also say what a resume loses, so the
+      // parent model can choose between resuming and starting again.
       errorMessage: terminationError
         ? `Cancel requested, but termination FAILED (the subagent may still be running): ${terminationError}`
-        : "Cancelled by the parent",
+        : continuationSaved
+          ? `Cancelled by the parent (killed). Its process and nested subagents are stopped; files it wrote and its history are kept. `
+            + `subagent_continue({ taskId: "${instance.id}", task: "..." }) starts a new process from that history. `
+            + `The interrupted tool call has no result, and the ids of its own nested subagents are lost (their work must be started again).`
+          : "Cancelled by the parent",
     });
     // Keep failed:true from the existing terminal-failure accounting; this
     // marker changes only how the result explains the task to the parent.

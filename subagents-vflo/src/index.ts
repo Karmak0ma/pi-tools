@@ -113,7 +113,7 @@ const SubagentCancelParams = Type.Object({
     Type.Boolean({
       description:
         "Default false = pause: the subagent stops its current turn and keeps its work, and you can resume it with subagent_continue. " +
-        "true = kill: end the subagent and all its nested subagents; also closes an idle (completed or paused) subagent that is still open. Killed work cannot be resumed in the same process.",
+        "true = kill: end the subagent and all its nested subagents; also closes an idle (completed or paused) subagent that is still open. A killed task can still be continued: a new process starts from its saved history, without its interrupted tool call and nested subagents.",
     }),
   ),
 });

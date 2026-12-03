@@ -70,7 +70,12 @@ There are two ways to stop a running subagent:
 - **Kill.** The subagent and every nested subagent it started are ended
   (Herdr: their panes are closed). Files already written and the history on
   disk stay, but the processes and their in-memory state (for example the
-  ids of their own subagents) are gone.
+  ids of their own subagents) are gone. A killed task can still be
+  continued: `subagent_continue` starts a new process from its saved
+  history. The interrupted tool call has no result in that history, and its
+  nested subagents cannot be continued (their work must be started again).
+  A kill whose termination failed cannot be continued, because the old
+  process may still be running.
 
 | Action | Effect |
 |---|---|
@@ -92,10 +97,10 @@ subagent call, give the parent new instructions, then tell it to resume the
 paused child with `subagent_continue({ taskId, task: "continue", async: true })`
 while you keep working with the parent.
 
-### Continue a completed or paused subagent
+### Continue a completed, paused or killed subagent
 
 Both blocking and async calls return task IDs. Once a task completes successfully,
-or is paused by its parent, the parent can send another request to its saved
+or is paused or killed by its parent, the parent can send another request to its saved
 conversation:
 
 ```json
@@ -116,7 +121,8 @@ Rules and limits:
 
 - Wait for successful completion (or a pause) first. A queued or running
   child cannot be continued, and only one request in a conversation can be
-  active at a time. A killed task cannot be continued.
+  active at a time. A killed task can be continued only in a new process
+  (see [Stopping subagents](#stopping-subagents-pause-or-kill)).
 - Use the latest successfully completed or paused ID in the conversation. Older ancestors
   cannot create competing branches. A failed or cancelled follow-up does not
   replace the latest successful ID, so you can retry from that ID.

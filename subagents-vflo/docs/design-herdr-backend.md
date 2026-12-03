@@ -573,6 +573,15 @@ never stopped the tree, and cancelled work kept editing the shared worktree.
 - The task settles only after this finishes. Failures set
   `ChildRunResult.terminationError`; the manager then reports that
   termination FAILED rather than a clean cancel.
+- A confirmed kill is continuable. The manager saves the history up to the
+  last complete JSONL line (the kill can land mid-write); the cut turn is
+  safe to replay because pi-ai `transformMessages` skips assistant messages
+  that ended `aborted`/`error` and gives orphaned tool calls a synthetic
+  "No result provided" result. The pane is gone, so `subagent_continue`
+  takes the existing "pane gone" path and spawns a replacement from the
+  snapshot. The terminate step therefore reports the session file even when
+  no assistant entry was seen yet. A kill with `terminationError` is not
+  continuable: the old child may still run, and a second one would race it.
 - `resetSession` (session shutdown/switch) awaits all task results after
   aborting, so the parent does not exit before panes are closed.
 - Limits: the Herdr CLI exposes no pid to signal, so there is no

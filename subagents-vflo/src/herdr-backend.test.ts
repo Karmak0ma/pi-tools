@@ -782,6 +782,19 @@ describe("HerdrBackend interruption semantics", () => {
     expect(result.paused).toBeUndefined();
   });
 
+  it("a kill reports the history file even before the child's first reply, so it can be continued", async () => {
+    const fake = new FakeHerdr();
+    const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+    // Only the session header exists: no assistant entry was seen yet.
+    appendEntry(sessionDirOf(fake), { type: "session", id: "s1" });
+
+    handle.control!.abort("kill");
+    const result = await handle.result;
+
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
+    expect(result.sessionFile).toBe(path.join(sessionDirOf(fake), "session.jsonl"));
+  });
+
   it("close() kills an idle completed child and its nested panes on request", async () => {
     const fake = new FakeHerdr();
     fake.defaultAgentStatus = "idle";

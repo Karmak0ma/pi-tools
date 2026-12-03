@@ -749,6 +749,10 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     killProcess();
     await initialResult;
     await processClosed;
+    // A parent kill can land here (the pending prompt command is rejected).
+    // A killed task is continuable from its history, so report the file.
+    const files = await discoverSessionFiles(sessionDir).catch(() => []);
+    if (files.length === 1) result.sessionFile = files[0];
     return result;
   } finally {
     // Keep the session directory and its JSONL history in /tmp. Only the

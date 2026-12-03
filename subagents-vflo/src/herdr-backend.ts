@@ -581,12 +581,7 @@ class HerdrChildMonitor {
    */
   private async buildPausedResult(): Promise<ChildRunResult> {
     const result = this.buildResult("closed", 0, { stopReason: "aborted" });
-    let sessionFile = this.sessionFile;
-    if (!sessionFile) {
-      // Paused before its first assistant entry: the file still exists.
-      const files = await discoverSessionFiles(this.sessionDir).catch(() => []);
-      if (files.length === 1) sessionFile = files[0];
-    }
+    const sessionFile = await this.findSessionFile();
     if (sessionFile) {
       try {
         result.sessionFile = sessionFile;
@@ -597,12 +592,26 @@ class HerdrChildMonitor {
     return result;
   }
 
+  /**
+   * The child's session file, also when no assistant entry was seen yet
+   * (stopped before its first reply: the file still exists). Pause and kill
+   * both need it, because both results can be continued.
+   */
+  private async findSessionFile(): Promise<string | undefined> {
+    if (this.sessionFile) return this.sessionFile;
+    const files = await discoverSessionFiles(this.sessionDir).catch(() => []);
+    return files.length === 1 ? files[0] : undefined;
+  }
+
   private async terminateThenSettle(): Promise<void> {
     const outcome = await terminatePaneTree(this.cli, this.paneId, this.sessionDir, {
       timeoutMs: this.timings.terminationTimeoutMs,
       probeIntervalMs: Math.min(this.timings.pollIntervalMs, 250),
     });
     const result = this.buildDeathResult();
+    // A killed task is continuable from its history (the manager cuts it at
+    // the last complete line), so report the file even before a first reply.
+    result.sessionFile = await this.findSessionFile();
     if (outcome.failed.length > 0) {
       const detail = outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ");
       result.terminationError = `Could not confirm termination of pane(s): ${detail}`;
