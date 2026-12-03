@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHerdrBackend } from "./herdr-backend.js";
 import { NESTING_DEPTH_ENV, currentNestingDepth } from "./runner.js";
-import { MAX_NESTING_DEPTH } from "./types.js";
+import { MAX_NESTING_DEPTH, SubagentCancelReason } from "./types.js";
 import { PI_CODING_AGENT_DIR_VAR } from "./herdr.js";
 import type { HerdrClient } from "./herdr.js";
 import type { SubagentSpec } from "./backends.js";
@@ -48,6 +48,15 @@ class FakeHerdr implements HerdrClient {
   /** `agentGetCalls` at the moment each prompt was typed, to prove ordering. */
   agentGetCallsAtPrompt: number[] = [];
   failPaneClose = false;
+  /** Every `pane send-keys` call, in order. */
+  sentKeys: Array<{ paneId: string; keys: string[] }> = [];
+  /**
+   * How the simulated Pi reacts to Escape. Default: the status becomes idle
+   * but no aborted entry is written (the fake knows no session dir). Tests
+   * replace it to write the aborted entry like a real Pi, or to ignore Escape.
+   */
+  onEscape: ((paneId: string) => void) | undefined = () => { this.defaultAgentStatus = "idle"; };
+  sendKeysError: Error | undefined;
 
   async paneSplit(options: { direction: "right" | "down"; cwd: string; env: Record<string, string> }) {
     this.splits.push(options);
@@ -102,6 +111,12 @@ class FakeHerdr implements HerdrClient {
     }
     this.closedPanes.push(paneId);
     this.paneExists.set(paneId, false);
+  }
+
+  async paneSendKeys(paneId: string, keys: string[]) {
+    if (this.sendKeysError) throw this.sendKeysError;
+    this.sentKeys.push({ paneId, keys });
+    if (keys.includes("esc")) this.onEscape?.(paneId);
   }
 
   async paneLayout(paneId: string) {
@@ -625,6 +640,162 @@ describe("HerdrBackend interruption semantics", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(fake.closedPanes).toEqual([]);
+  });
+
+  // ─── Parent pause (the default stop) ─────────────────────────────────────
+
+  /** A backend whose pause gives up quickly, so escalation tests stay fast. */
+  function pauseBackend(fake: FakeHerdr, pauseTimeoutMs = 2_000) {
+    return createHerdrBackend({
+      cli: fake,
+      pollIntervalMs: 10,
+      agentStartTimeoutMs: 500,
+      startupActivityTimeoutMs: 500,
+      terminationTimeoutMs: 200,
+      pauseTimeoutMs,
+    });
+  }
+
+  it("pause presses Escape, keeps the pane open, and resolves a continuable paused result", async () => {
+    const fake = new FakeHerdr();
+    const controller = new AbortController();
+    const handle = await pauseBackend(fake).spawn(makeSpec({ agentPrompt: "", signal: controller.signal }));
+    const sessionDir = sessionDirOf(fake);
+    appendAssistant(sessionDir, { content: [{ type: "toolCall", name: "bash", arguments: {} }], stopReason: "toolUse" });
+    // The child is working (default fake status): the poll marks activity.
+    await until(() => fake.paneGetCalls > 0);
+    fake.onEscape = (paneId) => {
+      // A real Pi writes the aborted turn, then reports idle.
+      appendAssistant(sessionDir, { content: [], stopReason: "aborted" });
+      fake.defaultAgentStatus = "idle";
+      expect(paneId).toBe("wJ:p1");
+    };
+
+    controller.abort(new SubagentCancelReason("pause"));
+    const result = await handle.result;
+
+    expect(fake.sentKeys).toEqual([{ paneId: "wJ:p1", keys: ["esc"] }]);
+    expect(fake.closedPanes).toEqual([]);
+    expect(result.paused).toBe(true);
+    expect(result.lifecycle).toBe("closed");
+    expect(result.stopReason).toBe("aborted");
+    // The whole history, including the aborted turn, is the resume boundary.
+    const file = path.join(sessionDir, "session.jsonl");
+    expect(result.sessionFile).toBe(file);
+    expect(result.sessionBytes).toBe(fs.statSync(file).size);
+  });
+
+  it("pause of a child the user already interrupted needs no key press", async () => {
+    const fake = new FakeHerdr();
+    const events: any[] = [];
+    const handle = await pauseBackend(fake).spawn(makeSpec({ agentPrompt: "", onEvent: (e) => events.push(e) }));
+    appendAssistant(sessionDirOf(fake), { content: [], stopReason: "aborted" });
+    await until(() => events.some((event) => event.type === "subagent_turn_aborted"));
+    fake.defaultAgentStatus = "idle";
+
+    handle.control!.abort("pause");
+    const result = await handle.result;
+
+    expect(result.paused).toBe(true);
+    expect(fake.sentKeys).toEqual([]);
+    expect(fake.closedPanes).toEqual([]);
+  });
+
+  it("pause delivers the real result when the child had already finished its answer", async () => {
+    const fake = new FakeHerdr();
+    // Long fallback: only the pause loop can settle this task in time.
+    const handle = await pauseBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+    appendAssistant(sessionDirOf(fake), { content: [{ type: "text", text: "the answer" }], stopReason: "stop" });
+    await until(() => fake.paneGetCalls > 0);
+    fake.defaultAgentStatus = "idle";
+
+    handle.control!.abort("pause");
+    const result = await handle.result;
+
+    expect(result.lifecycle).toBe("completed");
+    expect(result.finalOutput).toBe("the answer");
+    expect(fake.closedPanes).toEqual([]);
+    expect(fake.sentKeys).toEqual([]);
+  });
+
+  it("a child that ignores Escape is killed with its pane tree when the pause budget runs out", async () => {
+    const fake = new FakeHerdr();
+    const stderr: string[] = [];
+    const handle = await pauseBackend(fake, 120).spawn(makeSpec({ agentPrompt: "", onStderr: (d) => stderr.push(d) }));
+    const nested = path.join(sessionDirOf(fake), "--repo--", "pi-subagent-a");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, ".herdr-pane"), "wJ:p20");
+    fake.paneExists.set("wJ:p20", true);
+    await until(() => fake.paneGetCalls > 0);
+    fake.onEscape = undefined; // stays "working"
+
+    handle.control!.abort("pause");
+    const result = await handle.result;
+
+    expect(fake.sentKeys.length).toBeGreaterThanOrEqual(1);
+    expect(fake.closedPanes).toEqual(["wJ:p1", "wJ:p20"]);
+    expect(result.paused).toBeUndefined();
+    expect(result.lifecycle).toBe("closed");
+    expect(stderr.join("")).toContain("not idle within");
+  });
+
+  it("idle status without an aborted turn is not proof of a pause: it escalates to kill", async () => {
+    // Without Pi's lifecycle hook, "idle" is only Herdr's guess. A child
+    // reported paused on a guess could keep working unobserved.
+    const fake = new FakeHerdr();
+    const handle = await pauseBackend(fake, 120).spawn(makeSpec({ agentPrompt: "" }));
+    await until(() => fake.paneGetCalls > 0);
+    // Default onEscape: status becomes idle, but no aborted entry is written.
+
+    handle.control!.abort("pause");
+    const result = await handle.result;
+
+    expect(result.paused).toBeUndefined();
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
+  });
+
+  it("a kill during a pause escalates at once", async () => {
+    const fake = new FakeHerdr();
+    const handle = await pauseBackend(fake, 10_000).spawn(makeSpec({ agentPrompt: "" }));
+    await until(() => fake.paneGetCalls > 0);
+    fake.onEscape = undefined;
+
+    handle.control!.abort("pause");
+    await until(() => fake.sentKeys.length > 0);
+    handle.control!.abort("kill");
+    const result = await handle.result;
+
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
+    expect(result.paused).toBeUndefined();
+  });
+
+  it("pause before the child showed any activity kills: Escape could miss a prompt not yet started", async () => {
+    const fake = new FakeHerdr();
+    fake.defaultAgentStatus = "idle";
+    const handle = await pauseBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+
+    handle.control!.abort("pause");
+    const result = await handle.result;
+
+    expect(fake.sentKeys).toEqual([]);
+    expect(fake.closedPanes).toEqual(["wJ:p1"]);
+    expect(result.paused).toBeUndefined();
+  });
+
+  it("close() kills an idle completed child and its nested panes on request", async () => {
+    const fake = new FakeHerdr();
+    fake.defaultAgentStatus = "idle";
+    const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+    const sessionDir = sessionDirOf(fake);
+    appendAssistant(sessionDir, { content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    await handle.result;
+    const nested = path.join(sessionDir, "--repo--", "pi-subagent-a");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, ".herdr-pane"), "wJ:p20");
+    fake.paneExists.set("wJ:p20", true);
+
+    expect(await handle.close!()).toBeUndefined();
+    expect(fake.closedPanes).toEqual(["wJ:p1", "wJ:p20"]);
   });
 
   it("does not leave the parent pending forever when a steering command fails", async () => {

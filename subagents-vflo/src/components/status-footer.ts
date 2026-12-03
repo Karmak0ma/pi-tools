@@ -99,7 +99,8 @@ export class StatusFooterComponent implements Component {
       hints.push("Esc cancel input");
     } else {
       hints.push("t talk");
-      hints.push(this.metrics.selectedRunning ? "x abort" : "x close");
+      hints.push(this.metrics.selectedRunning ? "x pause" : "x close");
+      hints.push("X kill");
     }
     hints.push("↑/↓ scroll");
     hints.push("PgUp/PgDn page");

@@ -9,6 +9,7 @@ import type { ChildProcess } from "node:child_process";
 import type { ActiveChildToolCall } from "./rpc-extension-ui.js";
 import {
   type AgentSource,
+  type CancelMode,
   type LiveTaskSummary,
   type TaskStatus,
   type TaskUsage,
@@ -20,7 +21,12 @@ export type ChildMessageDelivery = "prompt" | "steer";
 
 export interface SubagentProcessControl {
   sendMessage(message: string, delivery: ChildMessageDelivery): Promise<void>;
-  abort(): void;
+  /**
+   * Stop the running request. Without a mode this means kill: callers that
+   * do not choose (session cleanup) must stop everything. A kill after a
+   * pause that is still in progress escalates that pause.
+   */
+  abort(mode?: CancelMode): void;
 }
 
 // ─── Subagent Tracker ────────────────────────────────────────────────────────
@@ -31,7 +37,8 @@ export interface SubagentProcessControl {
  * Abort flows through control (which cancels pending dialogs first); a child
  * without control is signalled directly. SIGTERM escalates to SIGKILL after
  * 5s so shutdown always terminates, and `done` fires exactly once.
- * Herdr controls detach observation without closing their user-owned pane.
+ * Session cleanup always kills (see CancelMode): nothing may keep running
+ * after its parent session ends.
  */
 function killChildProcess(proc: ChildProcess, control: SubagentProcessControl | undefined, done: () => void): void {
   let exited = false;
@@ -48,7 +55,7 @@ function killChildProcess(proc: ChildProcess, control: SubagentProcessControl | 
   proc.once("close", onExit);
   proc.once("error", onExit);
 
-  control?.abort();
+  control?.abort("kill");
   if (!control) proc.kill("SIGTERM");
   setTimeout(() => {
     if (!exited) {
@@ -143,7 +150,7 @@ export class SubagentTracker {
         if (!proc) {
           // Pane-hosted child (Herdr): abort starts pane-tree termination.
           // Not awaited here; the task manager awaits the task results.
-          instance.control?.abort();
+          instance.control?.abort("kill");
           done();
           continue;
         }

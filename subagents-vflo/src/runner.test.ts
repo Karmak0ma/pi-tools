@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { NESTING_DEPTH_ENV, createSubagentSessionDir, currentNestingDepth, runChild, nestingDepthRefusal } from "./runner.js";
 import { FakeRpcChild as FakeChild } from "./fake-rpc-child.js";
-import { MAX_NESTING_DEPTH } from "./types.js";
+import { MAX_NESTING_DEPTH, SubagentCancelReason } from "./types.js";
 
 function findInstalledPackageDir(packageName: string): string {
   let directory = path.dirname(fileURLToPath(import.meta.url));
@@ -366,6 +366,62 @@ describe("runChild extension UI transport", () => {
     expect(result.lifecycle).toBe("closed");
     expect(result.errorMessage).toContain("interrupted");
     expect(result.finalOutput).toBe("");
+  });
+
+  /** Run a child that stays busy until the test stops it. */
+  function startBusyChild(child: FakeChild, controller: AbortController, pauseTimeoutMs = 2_000) {
+    let sessionDir = "";
+    const result = runChild({
+      resolvedTools: ["bash"],
+      resolvedCwd: "/tmp",
+      agentName: "worker",
+      agentPrompt: "",
+      taskText: "task",
+      signal: controller.signal,
+      pauseTimeoutMs,
+      spawnProcess: ((_command: string, args: string[]) => {
+        sessionDir = args[args.indexOf("--session-dir") + 1];
+        return child;
+      }) as any,
+    });
+    return { result, sessionDir: () => sessionDir };
+  }
+
+  it("pause sends RPC abort (Escape) and reports a paused result instead of killing", async () => {
+    const child = new FakeChild([], {
+      stayOpen: true,
+      abortEvents: [
+        { type: "message_end", message: { role: "assistant", stopReason: "aborted", content: [] } },
+        { type: "agent_settled" },
+      ],
+    });
+    const controller = new AbortController();
+    const run = startBusyChild(child, controller);
+    await new Promise((resolve) => setTimeout(resolve, 10)); // prompt acknowledged
+
+    controller.abort(new SubagentCancelReason("pause"));
+    const result = await run.result;
+    fs.rmSync(run.sessionDir(), { recursive: true, force: true });
+
+    expect(child.aborts).toBe(1);
+    expect(child.killed).toBe(false);
+    expect(result.paused).toBe(true);
+    expect(result.lifecycle).toBe("closed");
+  });
+
+  it("a child that ignores the RPC abort is killed when the pause budget runs out", async () => {
+    const child = new FakeChild([], { stayOpen: true });
+    const controller = new AbortController();
+    const run = startBusyChild(child, controller, 50);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    controller.abort(new SubagentCancelReason("pause"));
+    const result = await run.result;
+    fs.rmSync(run.sessionDir(), { recursive: true, force: true });
+
+    expect(child.aborts).toBe(1);
+    expect(child.killed).toBe(true);
+    expect(result.paused).toBeUndefined();
   });
 
   it("reports an unexpected child process exit as a terminal failure", async () => {

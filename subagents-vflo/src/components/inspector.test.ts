@@ -97,6 +97,26 @@ describe("InspectorComponent live tool rendering", () => {
     expect(updatedElapsed).not.toBe(initialElapsed);
   });
 
+  it("x pauses a running subagent and X kills it, also when it is no longer running", () => {
+    initTheme();
+    const tracker = new SubagentTracker();
+    const instance = createInstance({ id: "subagent-x", agent: "worker", source: "builtin", task: "t", cwd: "/tmp" });
+    instance.status = "running";
+    tracker.add(instance);
+    const onAbort = vi.fn();
+    const onClose = vi.fn();
+    const inspector = new InspectorComponent(tracker, createFakeTui(), theme, { onClose, onAbort, onMessage: async () => {} });
+    inspector.render(80);
+
+    inspector.handleInput("x");
+    inspector.handleInput("X");
+    instance.status = "aborted"; // paused: idle pane may still be open
+    inspector.handleInput("X");
+
+    expect(onAbort.mock.calls.map((call) => call[1])).toEqual(["pause", "kill", "kill"]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("applies Ctrl+O to completed tool components owned by the inspector", () => {
     initTheme();
 

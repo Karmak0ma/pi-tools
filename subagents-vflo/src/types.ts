@@ -128,6 +128,46 @@ export function contextTokensFromUsage(usage: {
 
 export type TaskStatus = "queued" | "running" | "completed" | "error" | "aborted";
 
+// ─── Cancel modes ────────────────────────────────────────────────────────────
+
+/**
+ * How a parent stops a subagent.
+ *
+ * pause  Interrupt the current turn, as a user pressing Escape in the child
+ *        would. The child stays alive and idle (Herdr: its pane stays open)
+ *        with its whole history, and the task can be resumed with
+ *        subagent_continue. A nested subagent that the child was waiting on
+ *        is paused the same way, one level at a time (the child's own
+ *        blocking tool call is aborted by the Escape). This is the default,
+ *        because a stopped parent must not lose its children's work.
+ * kill   End the child process and every descendant subagent (Herdr: close
+ *        the whole pane tree). Nothing stays alive; only the files already
+ *        written and the session history on disk remain.
+ *
+ * A pause that does not take effect in time escalates to kill: a cancelled
+ * child must never keep working unobserved (the original incident).
+ */
+export type CancelMode = "pause" | "kill";
+
+/**
+ * The reason object a parent passes to AbortController.abort(). The mode
+ * travels with the abort signal because every backend already listens to
+ * that signal; a separate channel could race with it.
+ */
+export class SubagentCancelReason {
+  constructor(readonly mode: CancelMode) {}
+}
+
+/**
+ * Mode of an aborted signal. An abort without our reason (a plain
+ * controller.abort() from code that predates pause) means kill: when the
+ * intent is unknown, stopping everything is the safe choice.
+ */
+export function cancelModeOf(signal: AbortSignal | undefined): CancelMode {
+  const reason = signal?.reason;
+  return reason instanceof SubagentCancelReason ? reason.mode : "kill";
+}
+
 /**
  * Logical lifecycle of one delegated task.
  *
@@ -240,6 +280,12 @@ export interface PersistedTaskSummary {
    * assistant turn with stopReason "aborted" is not enough to prove that.
    */
   cancelledByParent?: boolean;
+  /**
+   * True when the parent PAUSED this task (see CancelMode) and the child
+   * stopped cleanly: its history is kept and subagent_continue accepts this
+   * task id. Always set together with cancelledByParent.
+   */
+  pausedByParent?: boolean;
 }
 
 export interface LiveSubagentToolDetails {

@@ -12,13 +12,15 @@
  * - Left/Right: cycle between tabs
  * - Up/Down/PgUp/PgDn/Home/End: scroll transcript
  * - t: enter message mode; Enter steers the active subagent
- * - x: abort selected running subagent, or exit if completed
+ * - x: pause selected running subagent (work kept, continuable), or exit if completed
+ * - X: kill selected subagent and its nested subagents (running or idle)
  * - Escape: cancel message entry only
  */
 
 import { isKeyRelease } from "@earendil-works/pi-tui";
 import { closeOverlayCustomUi } from "./overlay-close.js";
 import type { SubagentTracker, RuntimeSubagentInstance } from "./tracker.js";
+import type { CancelMode } from "./types.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -77,11 +79,11 @@ export class SubagentTuiManager {
   private inspectorComponent: InstanceType<typeof import("./components/inspector.js").InspectorComponent> | null = null;
   private removePageNavigationListener: (() => void) | null = null;
   private exitScheduled: boolean = false;
-  private readonly abortHandler?: (instance: RuntimeSubagentInstance) => void;
+  private readonly abortHandler?: (instance: RuntimeSubagentInstance, mode: CancelMode) => void;
 
   constructor(
     tracker: SubagentTracker,
-    abortHandler?: (instance: RuntimeSubagentInstance) => void,
+    abortHandler?: (instance: RuntimeSubagentInstance, mode: CancelMode) => void,
   ) {
     this.tracker = tracker;
     this.abortHandler = abortHandler;
@@ -177,8 +179,8 @@ export class SubagentTuiManager {
    * Route abort through the extension-level helper so a waiting child dialog
    * is cancelled before the child process receives SIGTERM.
    */
-  abort(instance: RuntimeSubagentInstance): void {
-    this.abortInstance(instance);
+  abort(instance: RuntimeSubagentInstance, mode: CancelMode = "pause"): void {
+    this.abortInstance(instance, mode);
   }
 
   /**
@@ -232,7 +234,7 @@ export class SubagentTuiManager {
           theme,
           {
             onClose: () => this.exit(),
-            onAbort: (instance) => this.abortInstance(instance),
+            onAbort: (instance, mode) => this.abortInstance(instance, mode),
             onMessage: (instance, text) => this.sendMessage(instance, text),
           },
           _keybindings,
@@ -395,14 +397,17 @@ export class SubagentTuiManager {
     }
   }
 
-  /** Abort a specific subagent instance. */
-  private abortInstance(instance: RuntimeSubagentInstance): void {
-    if (instance.status !== "running" || !instance.control) return;
+  /**
+   * Pause or kill a subagent. A kill also applies to a settled task whose
+   * child is still open (the handler decides whether anything is alive).
+   */
+  private abortInstance(instance: RuntimeSubagentInstance, mode: CancelMode): void {
     if (this.abortHandler) {
-      this.abortHandler(instance);
+      this.abortHandler(instance, mode);
       return;
     }
-    instance.control.abort();
+    if (instance.status !== "running" || !instance.control) return;
+    instance.control.abort(mode);
     instance.status = "aborted";
     instance.summary.status = "aborted";
     instance.summary.lifecycle = "closed";

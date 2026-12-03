@@ -24,7 +24,7 @@ import { ChildExtensionUIBroker } from "./extension-ui-broker.js";
 import { ExtensionUIDialogPresenter } from "./extension-ui-presenter.js";
 import { SubagentTaskManager } from "./task-manager.js";
 import { Throttle } from "./throttle.js";
-import { type RuntimeSubagentInstance, SubagentTracker, setInstanceStatus } from "./tracker.js";
+import { type RuntimeSubagentInstance, SubagentTracker } from "./tracker.js";
 import {
   type LiveSubagentToolDetails,
   type LiveTaskSummary,
@@ -78,7 +78,7 @@ const SubagentParams = Type.Object({
 });
 
 const SubagentContinueParams = Type.Object({
-  taskId: Type.String({ description: "Latest successfully completed task id from this conversation (for example task-3)." }),
+  taskId: Type.String({ description: "Latest successfully completed or paused task id from this conversation (for example task-3)." }),
   task: Type.String({ description: "New request. The child retains its completed conversation and original configuration.", minLength: 1 }),
   async: SubagentParams.properties.async,
 });
@@ -109,6 +109,13 @@ const SubagentWaitParams = Type.Object({
 
 const SubagentCancelParams = Type.Object({
   ids: Type.Array(Type.String(), { description: 'Task ids to cancel (for example "task-3").', minItems: 1 }),
+  kill: Type.Optional(
+    Type.Boolean({
+      description:
+        "Default false = pause: the subagent stops its current turn and keeps its work, and you can resume it with subagent_continue. " +
+        "true = kill: end the subagent and all its nested subagents; also closes an idle (completed or paused) subagent that is still open. Killed work cannot be resumed in the same process.",
+    }),
+  ),
 });
 
 /** customType of the message that pushes background results to the parent. */
@@ -199,16 +206,25 @@ export default function (pi: ExtensionAPI) {
       }),
   });
 
-  // Inspector abort (x key). It aborts through the child's control and marks
-  // the task aborted at once, so the inspector reacts before the backend
-  // result arrives. The backend result later overwrites these fields.
-  tuiManager = new SubagentTuiManager(tracker, (instance) => {
-    if (instance.status !== "running") return;
-    // Through the manager, not control.abort() directly: the manager's
-    // signal is what marks the result "cancelled by the parent" instead of
-    // "failed". manager.cancel also cancels the child's pending dialogs.
-    manager.cancel([instance.id]);
-    setInstanceStatus(instance, "aborted", { lifecycle: "closed", isPartial: false });
+  // Inspector x (pause) and X (kill). Through the manager, not
+  // control.abort() directly: the manager's signal is what marks the result
+  // "cancelled by the parent" instead of "failed", and manager.cancel also
+  // cancels the child's pending dialogs. The status is NOT set to aborted
+  // here: the task is still working until the backend confirms that it
+  // paused or died, and the inspector must not claim otherwise.
+  tuiManager = new SubagentTuiManager(tracker, (instance, mode) => {
+    if (instance.status === "running" || instance.status === "queued") {
+      manager.cancel([instance.id], mode);
+    } else if (mode === "kill") {
+      // A settled task may still have an idle pane open (completed or
+      // paused): X closes it and its nested subagents.
+      void manager.closeIdle(instance.id).then((outcome) => {
+        if (outcome.kind === "failed") instance.warnings.push(`Kill failed: ${outcome.error}`);
+        if (outcome.kind === "busy") instance.warnings.push(`Not killed: ${outcome.activeTaskId} of the same conversation is running`);
+        instance.summary.warnings = [...instance.warnings];
+        tuiManager.requestRender();
+      });
+    }
     tuiManager.requestRender();
   });
 
@@ -399,8 +415,12 @@ export default function (pi: ExtensionAPI) {
     const spinner = setInterval(() => rowRefresh.immediate(), SPINNER_MS);
     spinner.unref?.();
 
-    // Blocking call: aborting the tool call (Escape) cancels its tasks.
-    const cancelInvocation = () => manager.cancel(taskIds);
+    // Blocking call: aborting the tool call (Escape) PAUSES its tasks. They
+    // stop their turns (and, through the same path inside each child, their
+    // own nested subagents), keep their work, and can be resumed with
+    // subagent_continue. Killing would lose that work; leaving them running
+    // would let them edit files while the parent changes direction.
+    const cancelInvocation = () => manager.cancel(taskIds, "pause");
     signal?.addEventListener("abort", cancelInvocation, { once: true });
     if (signal?.aborted) cancelInvocation();
 
@@ -416,7 +436,7 @@ export default function (pi: ExtensionAPI) {
 
     const result = buildToolResult(results, toolCallId, sessionFile);
     result.details.taskIds = taskIds;
-    result.content[0].text += `\n\nTask ids: ${taskIds.join(", ")}. Use subagent_continue with the latest completed id for a follow-up.`;
+    result.content[0].text += `\n\nTask ids: ${taskIds.join(", ")}. Use subagent_continue with the latest completed or paused id for a follow-up.`;
     if (asyncRequested) {
       // The model asked for async; tell it why it got results instead.
       result.content[0].text =
@@ -432,13 +452,13 @@ export default function (pi: ExtensionAPI) {
     name: "subagent",
     label: "Subagent",
     description:
-      "Delegate tasks to specialized subagents with isolated context windows. Returns task IDs. After successful completion, use subagent_continue({ taskId, task, async? }) for follow-up requests to the same conversation only if it's beneficial to keep the subagent previous context. Use the latest successfully completed ID. Initial and follow-up requests support blocking or async delivery.",
+      "Delegate tasks to specialized subagents with isolated context windows. Returns task IDs. After successful completion, use subagent_continue({ taskId, task, async? }) for follow-up requests to the same conversation only if it's beneficial to keep the subagent previous context. Use the latest successfully completed (or paused) ID. A paused task keeps its work: continue it instead of starting the same work again. Initial and follow-up requests support blocking or async delivery.",
     promptSnippet:
       "Delegate tasks to specialized subagents (explore, build, or custom) with isolated context",
     promptGuidelines: [
       `Use subagent proactively for: independent read-only research, broad codebase reconnaissance, high-volume command output that would clutter the main context, parallel multi-domain investigation where each branch can return a concise summary, and independent review or verification after implementation with the read-only explore agent.`,
       `Do not use subagent for: simple answers, quick targeted edits, latency-sensitive one-step work, tasks needing frequent user back-and-forth, or parallel implementation editing the same files (serialize write-heavy work instead). Do not spawn a build agent just to rename one symbol in a known file; edit it directly.`,
-      `For follow-up work with the same agent, call subagent_continue with the latest successfully completed task ID and the new request. The child keeps its conversation context, so do not reconstruct its earlier work in a fresh subagent prompt and only use this option when prior work might still be useful. Wait for completion before continuing; only one request per conversation can be active. Each follow-up returns a new task ID. Busy or uncertain live state reports an error. Set async on the continuation independently under the same async rules as the initial call.`,
+      `For follow-up work with the same agent, call subagent_continue with the latest successfully completed (or paused) task ID and the new request. The child keeps its conversation context, so do not reconstruct its earlier work in a fresh subagent prompt and only use this option when prior work might still be useful. Wait for completion before continuing; only one request per conversation can be active. Each follow-up returns a new task ID. Busy or uncertain live state reports an error. Set async on the continuation independently under the same async rules as the initial call.`,
       `Only set tasks[i].model when the user explicitly asks for a different model. If omitted, built-in agents use their configured default (or the bundled default), custom agents may use a model from their frontmatter, and the parent model is the final fallback.`,
       `Only set tasks[i].thinking when the user explicitly asks for a different thinking effort level. Values: "off", "minimal", "low", "medium", "high", "xhigh", "max". If omitted, built-in agents use their configured or bundled level; custom agents use the model's default.`,
       `subagent is BLOCKING by default (async omitted or false): the call waits and returns the results. Keep this default unless there is a clear reason for background work.`,
@@ -512,7 +532,7 @@ export default function (pi: ExtensionAPI) {
     description: "Send a follow-up to a completed subagent without losing its conversation. Reuses its idle open Herdr pane; otherwise restores saved context in a new child. Returns a new task id. Supports blocking and async delivery like subagent.",
     promptSnippet: "Send a follow-up to a completed subagent without losing its context",
     promptGuidelines: [
-      "Use subagent_continue for follow-up work with a completed child, not a fresh subagent with a summary of its earlier answer. Use the latest successfully completed task id from that conversation.",
+      "Use subagent_continue for follow-up work with a completed or paused child, not a fresh subagent with a summary of its earlier answer. Use the latest successfully completed or paused task id from that conversation.",
       "Do not continue a queued or running conversation. Wait for completion first. Async continuation follows the same availability and usage rules as async subagent calls.",
     ],
     parameters: SubagentContinueParams,
@@ -649,20 +669,37 @@ export default function (pi: ExtensionAPI) {
     name: "subagent_cancel",
     label: "Subagent cancel",
     description:
-      "Cancel queued or running subagent tasks. Their (aborted) results are reported the usual way: in the pushed message of their async call, or by subagent_wait.",
-    promptSnippet: "Cancel background subagent tasks that are no longer needed",
+      "Stop queued or running subagent tasks. Default: pause (the subagent stops its turn, keeps its work, and can be resumed with subagent_continue). With kill: true, end it and its nested subagents; kill also closes an idle subagent that is still open. Results are reported the usual way: in the pushed message of their async call, or by subagent_wait.",
+    promptSnippet: "Pause (default) or kill subagent tasks",
     parameters: SubagentCancelParams,
     async execute(_toolCallId, params) {
       const { known, unknown } = partitionIds(params.ids);
+      const mode = params.kill === true ? "kill" : "pause";
       const active = known.filter((id) => {
         const status = tracker.get(id)?.status;
         return status === "queued" || status === "running";
       });
-      manager.cancel(active);
+      manager.cancel(active, mode);
       const alreadyDone = known.filter((id) => !active.includes(id));
       const lines: string[] = [];
-      if (active.length > 0) lines.push(`Cancel requested: ${active.join(", ")}`);
-      if (alreadyDone.length > 0) lines.push(`Already finished (nothing to cancel): ${alreadyDone.join(", ")}`);
+      if (active.length > 0) {
+        lines.push(mode === "kill"
+          ? `Kill requested: ${active.join(", ")}`
+          : `Pause requested: ${active.join(", ")}. Their results say whether they paused; resume a paused task with subagent_continue.`);
+      }
+      if (mode === "kill" && alreadyDone.length > 0) {
+        // Settled tasks: the child may still be open and idle. Wait for the
+        // close, so the answer says whether it is really gone.
+        const outcomes = await Promise.all(alreadyDone.map(async (id) => ({ id, outcome: await manager.closeIdle(id) })));
+        for (const { id, outcome } of outcomes) {
+          if (outcome.kind === "closed") lines.push(`${id}: killed (its idle subagent and nested subagents are closed)`);
+          else if (outcome.kind === "failed") lines.push(`${id}: kill FAILED, it may still be open: ${outcome.error}`);
+          else if (outcome.kind === "busy") lines.push(`${id}: not killed, ${outcome.activeTaskId} of the same conversation is running (cancel that one)`);
+          else lines.push(`${id}: already finished, nothing alive to kill`);
+        }
+      } else if (alreadyDone.length > 0) {
+        lines.push(`Already finished (nothing to cancel): ${alreadyDone.join(", ")}`);
+      }
       const text = (lines.length > 0 ? lines.join("\n") : "Nothing to cancel.") + unknownIdsNote(unknown);
       return { content: [{ type: "text" as const, text }], details: undefined };
     },

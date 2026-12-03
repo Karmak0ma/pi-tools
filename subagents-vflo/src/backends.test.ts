@@ -177,6 +177,7 @@ describe("createBackend selection", () => {
       agentPrompt: async () => {},
       paneGet: async () => (closed ? { state: "gone" as const } : { state: "exists" as const, agentStatus: "working" }),
       paneClose: async () => { closed = true; },
+      paneSendKeys: async () => {},
       paneLayout: async () => [{ paneId: "wJ:pH", width: 216 }],
       paneList: async () => [],
       paneIsZoomed: async () => false,

@@ -316,6 +316,11 @@ export interface HerdrClient {
   paneGet(paneId: string): Promise<{ state: "exists" | "gone"; agentStatus?: string }>;
   /** Close a pane (kills its process). Tolerates an already-closed pane. */
   paneClose(paneId: string): Promise<void>;
+  /**
+   * Press keys in a pane, as a user would (`esc` is Escape). Used to pause a
+   * subagent: Escape interrupts Pi's current turn without ending Pi.
+   */
+  paneSendKeys(paneId: string, keys: string[]): Promise<void>;
   /** Pane rectangles for the tab containing paneId, used to pick a split direction. */
   paneLayout(paneId: string): Promise<Array<{ paneId: string; width?: number; height?: number }>>;
   /**
@@ -428,6 +433,19 @@ export class HerdrCli implements HerdrClient {
       // An already-closed pane is the normal outcome when the child exited on
       // its own first; anything else is a real failure.
       if (!isHerdrNotFound(error)) throw error;
+    }
+  }
+
+  async paneSendKeys(paneId: string, keys: string[]): Promise<void> {
+    const res = await this.run(["pane", "send-keys", paneId, ...keys], DEFAULT_COMMAND_TIMEOUT_MS);
+    // Not parseCliResult: that requires a JSON success payload, and this
+    // command's success output was not verified against a live server (doing
+    // so would press keys in a real pane). An error envelope or a non-zero
+    // exit is still a failure; a zero exit without JSON counts as success.
+    const errorEnvelope = findEnvelope(res.stdout, hasErrorPayload) ?? findEnvelope(res.stderr, hasErrorPayload);
+    if (errorEnvelope) throw envelopeError("pane send-keys", errorEnvelope.error);
+    if (res.exitCode !== 0) {
+      throw new Error(`herdr pane send-keys failed (exit ${res.exitCode}): ${firstLine(res.stderr || res.stdout) || "no output"}`);
     }
   }
 

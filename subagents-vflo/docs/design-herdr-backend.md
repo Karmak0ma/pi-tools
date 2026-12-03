@@ -69,10 +69,11 @@ through that capability rather than calling `spawn` unconditionally:
 
 A rejected reuse prompt does not run new-pane startup cleanup: the existing
 pane may contain user work. Once accepted, the ordinary monitor rules still
-apply. Parent cancellation, direct abort and session shutdown of a *running* request
-stop the child and all its descendant subagents (see "Cancel terminates the
-pane tree" below) and close their panes. Normal completion leaves an
-already-completed pane open. Fallback settlement also closes a child whose
+apply. A parent pause of a *running* request leaves the pane open and idle
+(see "Pause is the default stop" below); a kill (explicit, escalated, or
+session shutdown) stops the child and all its descendant subagents (see
+"Kill terminates the pane tree" below) and closes their panes. Normal
+completion leaves an already-completed pane open. Fallback settlement also closes a child whose
 idle state could not be confirmed. A later continuation can then restore the saved successful
 history in a replacement.
 Herdr does not offer an atomic reservation against human terminal input, so
@@ -212,8 +213,10 @@ classification.
 | Parent API        | Default backend              | Herdr backend                          |
 | ----------------- | ---------------------------- | -------------------------------------- |
 | `sendMessage`     | RPC `prompt` over stdin      | `herdr agent prompt <name> <text>`     |
-| `abort`           | RPC `abort` / SIGTERM        | Detach the monitor; keep the already-started pane open |
-| killAll           | SIGTERM → SIGKILL            | Detach Herdr monitors; keep panes open |
+| `abort("pause")`  | RPC `abort`; kill on timeout | `pane send-keys <pane> esc`; wait for idle; kill on timeout |
+| `abort("kill")`   | SIGTERM → SIGKILL            | Close the pane tree and verify (`pane-tree.ts`) |
+| killAll           | SIGTERM → SIGKILL            | `abort("kill")` of running children; idle panes stay |
+| handle `close`    | (nothing outlives the run)   | Close an idle (completed/paused) pane tree on request |
 
 ## Verifying against reality
 
@@ -517,7 +520,40 @@ constraints.
   strings truncated) pins the JSONL contract; regenerate it from live sessions
   if pi's on-disk format changes.
 
-## Cancel terminates the pane tree
+## Pause is the default stop
+
+Killing a cancelled child lost its work: the pane, the pi process and its
+in-memory state (its own subagent task ids, background jobs) were gone, and a
+cancelled task could not be continued. The user wanted to stop a parent (for
+example with Escape on a blocking subagent call), keep working with it, and
+later resume the children. So every parent stop now has a mode
+(`CancelMode` in `src/types.ts`), carried as the abort reason
+(`SubagentCancelReason`) on the task's own signal. An abort without that
+reason means kill (unknown intent = stop everything).
+
+- Pause = press Escape in the child (Herdr: `pane send-keys <pane> esc`; RPC:
+  the `abort` command). Pi aborts the turn, and a blocking subagent tool call
+  inside it is aborted too, which pauses that child's children through the
+  same code path, one level at a time. Pi awaits the tool call before it ends
+  the turn, so a level becomes idle only after the levels below it stopped.
+- The Herdr monitor waits for Herdr's `idle`/`done` status (Pi's lifecycle
+  hook reports it on `agent_settled`, which Pi also emits after an aborted
+  run). Escape is pressed again every 2s while the child stays busy (one
+  press may only close a dialog); never twice inside Pi's double-Escape
+  window, so the tree view cannot open.
+- Outcomes: a "stop" that was already pending is delivered as the real
+  result; a pending error as the failure; otherwise a paused result whose
+  continuation boundary is the full session file. The manager saves the
+  snapshot and the task becomes the conversation's latest id, so
+  `subagent_continue` reuses the idle pane (or a replacement from the
+  snapshot if the pane is gone).
+- A pause before any activity is a kill: Escape could reach a prompt that Pi
+  has not started yet, and nothing of value exists then.
+- Escalation: the pause budget is `pauseTimeoutForChild()` =
+  `15s + levelsBelow × (15s + kill time)`; a later kill request escalates at
+  once. Both end in the pane-tree kill below.
+
+## Kill terminates the pane tree
 
 A Herdr child is a separate `pi` process in its own pane; its parent process
 is the pane shell, and nested subagents are spawned by the child pi into more
@@ -543,3 +579,8 @@ never stopped the tree, and cancelled work kept editing the shared worktree.
   SIGTERM/SIGKILL step; a descendant is unreachable if its session dir is not
   under its ancestor's (parent session dir unavailable, `/tmp` fallback) or
   its pane id was reused.
+- `herdr pane send-keys` (used by pause) was not verified against a live
+  server for its success output: pressing keys in a real pane was not safe
+  while live sessions ran. The client therefore treats exit 0 as success and
+  an error envelope or non-zero exit as failure; a failed press escalates the
+  pause to a kill.

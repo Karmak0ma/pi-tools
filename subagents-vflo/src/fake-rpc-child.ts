@@ -16,6 +16,8 @@ export class FakeRpcChild extends EventEmitter {
   stderr = new PassThrough();
   exitCode: number | null = null;
   responses: any[] = [];
+  aborts = 0;
+  killed = false;
 
   constructor(
     private readonly promptEvents: any[] = [
@@ -29,7 +31,17 @@ export class FakeRpcChild extends EventEmitter {
       { type: "agent_settled" },
     ],
     /** Behavior knobs: crash on close, emit stderr, or keep running. */
-    private readonly behavior: { closeCode?: number; stderr?: string; stayOpen?: boolean } = {},
+    private readonly behavior: {
+      closeCode?: number;
+      stderr?: string;
+      stayOpen?: boolean;
+      /**
+       * Events a real Pi emits after an RPC `abort` (the aborted turn and
+       * agent_settled); the child then exits cleanly, as on stdin end.
+       * Absent = the child ignores abort.
+       */
+      abortEvents?: any[];
+    } = {},
   ) {
     super();
     this.stdin.on("data", (data: Buffer) => {
@@ -47,6 +59,15 @@ export class FakeRpcChild extends EventEmitter {
             this.exitCode = this.behavior.closeCode ?? 0;
             this.emit("close", this.exitCode);
           });
+        } else if (message.type === "abort") {
+          this.aborts++;
+          this.stdout.write(JSON.stringify({ type: "response", id: message.id, success: true }) + "\n");
+          if (!this.behavior.abortEvents) continue;
+          for (const event of this.behavior.abortEvents) this.stdout.write(JSON.stringify(event) + "\n");
+          setTimeout(() => {
+            this.exitCode = 0;
+            this.emit("close", 0);
+          }, 5);
         } else if (message.type === "extension_ui_response") {
           this.responses.push(message);
         }
@@ -55,6 +76,8 @@ export class FakeRpcChild extends EventEmitter {
   }
 
   kill(): boolean {
+    if (this.exitCode !== null) return false;
+    this.killed = true;
     this.exitCode = 143;
     this.emit("close", this.exitCode);
     return true;

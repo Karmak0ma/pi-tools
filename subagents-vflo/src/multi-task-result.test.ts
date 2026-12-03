@@ -121,6 +121,24 @@ describe("multi-task subagent result formatting", () => {
     expect(single.details.overallFailed).toBe(true);
   });
 
+  it("labels a paused task as paused and passes on how to resume it", () => {
+    const paused: PersistedTaskSummary = {
+      ...task("worker", ""),
+      lifecycle: "closed",
+      stopReason: "aborted",
+      errorMessage: 'Paused by the parent. ... Resume it with subagent_continue({ taskId: "task-4", task: "..." })',
+      failed: true,
+      cancelledByParent: true,
+      pausedByParent: true,
+    };
+    const text = buildMultiTaskToolResult([paused], { toolCallId: "toolu-paused", taskIds: ["task-4"] }).content[0].text;
+
+    expect(text).toContain("Tasks: 0/1 succeeded, 1 paused");
+    expect(text).toContain('[task-4 · worker] paused\n\nPaused by the parent');
+    expect(text).toContain('subagent_continue({ taskId: "task-4"');
+    expect(buildSingleTaskToolResult(paused, true).content[0].text).toContain("[worker] paused\n\nPaused by the parent");
+  });
+
   it("keeps complete output in persisted details for completed and failed tasks", () => {
     const completedOutput = "z".repeat(MULTI_TASK_OUTPUT_LIMIT + 1);
     const failedOutput = "f".repeat(MULTI_TASK_OUTPUT_LIMIT + 1);

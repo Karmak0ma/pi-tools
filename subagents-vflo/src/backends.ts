@@ -67,6 +67,14 @@ export interface SubagentHandle {
    */
   resume?: (spec: SubagentSpec) => Promise<SubagentHandle>;
   /**
+   * Kill a child that is still alive after its request settled (Herdr: a
+   * completed or paused pane stays open for reuse). Closes it and every
+   * descendant; resolves with an error text when that could not be
+   * confirmed. Absent when nothing outlives the request (RPC backend).
+   * Same rule as resume: only for the latest request of an idle conversation.
+   */
+  close?: () => Promise<string | undefined>;
+  /**
    * Steering control. Undefined only for refused spawns (nesting depth guard).
    */
   control?: SubagentProcessControl;

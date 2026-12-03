@@ -11,6 +11,7 @@
  */
 
 import { Input, Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import type { CancelMode } from "../types.js";
 import {
   AssistantMessageComponent,
   ToolExecutionComponent,
@@ -443,7 +444,8 @@ class PlaceholderComponent implements Component {
 
 export interface InspectorCallbacks {
   onClose: () => void;
-  onAbort: (instance: RuntimeSubagentInstance) => void;
+  /** pause: stop the turn, keep the child (x). kill: end it and its subtree (X). */
+  onAbort: (instance: RuntimeSubagentInstance, mode: CancelMode) => void;
   onMessage: (
     instance: RuntimeSubagentInstance,
     text: string,
@@ -713,11 +715,20 @@ export class InspectorComponent {
       return;
     }
 
-    // x aborts the selected active subagent, or closes the inspector once the
-    // selected subagent is no longer running.
+    // X (Shift+x) kills the selected subagent and its nested subagents,
+    // running or idle. Checked before x so the shifted key can not fall
+    // through to the pause/close action.
+    if (data === "X" || matchesKey(data, "shift+x")) {
+      const selected = instances[this.selectedIndex];
+      if (selected) this.callbacks.onAbort(selected, "kill");
+      return;
+    }
+
+    // x pauses the selected active subagent (its work is kept and it can be
+    // continued), or closes the inspector once it is no longer running.
     if (matchesKey(data, "x")) {
       const selected = instances[this.selectedIndex];
-      if (selected?.status === "running") this.callbacks.onAbort(selected);
+      if (selected?.status === "running") this.callbacks.onAbort(selected, "pause");
       else this.callbacks.onClose();
       return;
     }
