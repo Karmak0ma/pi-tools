@@ -269,6 +269,11 @@ needed. If the parent is running with `--no-session` or its session directory
 is unavailable, the extension falls back to a unique `/tmp/pi-subagent-*`
 directory.
 
+Each child directory also gets a `parent-session` file with the path of the
+session that spawned it. Pi does not record this link anywhere else.
+[session-manager](../session-manager/README.md) reads it to group a subagent
+under its parent session.
+
 ## Herdr execution backend
 
 When the parent Pi session runs inside a [Herdr](https://herdr.dev/)

@@ -53,4 +53,4 @@ A worker thread scans the files, so the UI does not freeze. The first scan of ~3
 
 ## Subagent sessions
 
-They are in nested `pi-subagent-*` directories, which Pi's own list does not read. Nested subagents link to the session one level up. A top-level subagent directory links to its parent only if it contains a `parent-session` file with the parent session path.
+They are in nested `pi-subagent-*` directories, which Pi's own list does not read. Nested subagents link to the session one level up. subagents-vflo writes a `parent-session` file with the parent session path into each subagent directory; it links the subagent to its parent. Older top-level subagent directories do not have this file and show without a parent.

@@ -1016,7 +1016,7 @@ async function spawnSubagentInHerdr(
   const refusal = nestingDepthRefusal(spec.agentName);
   if (refusal) return { result: Promise.resolve(refusal) };
 
-  const sessionDir = await createSubagentSessionDir(spec.parentSessionDir);
+  const sessionDir = await createSubagentSessionDir(spec.parentSessionDir, spec.parentSessionFile);
   const continued = spec.continueFrom
     ? await forkChildHistory(spec.continueFrom, spec.resolvedCwd, sessionDir)
     : undefined;

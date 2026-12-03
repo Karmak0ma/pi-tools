@@ -101,19 +101,51 @@ export function getPiInvocation(args: string[]): { command: string; args: string
  * this child. In-memory parents have no usable session directory, so they
  * retain the old temporary-storage behavior.
  */
-export async function createSubagentSessionDir(parentSessionDir?: string): Promise<string> {
+export async function createSubagentSessionDir(
+  parentSessionDir?: string,
+  parentSessionFile?: string,
+): Promise<string> {
   if (parentSessionDir) {
+    let dir: string;
     try {
       await fs.promises.mkdir(parentSessionDir, { recursive: true });
-      return await fs.promises.mkdtemp(path.join(parentSessionDir, "pi-subagent-"));
+      dir = await fs.promises.mkdtemp(path.join(parentSessionDir, "pi-subagent-"));
     } catch {
       // A custom parent session directory may be unavailable. Do not prevent
       // the delegated task from running when Pi itself can still persist a
       // child session in the process temporary directory.
+      return fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
     }
+    await writeParentSessionMarker(dir, parentSessionFile);
+    return dir;
   }
 
   return fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
+}
+
+/**
+ * Name of the file that records which session spawned a child.
+ *
+ * Why: a child directory below the project session directory has no other
+ * link to the session that started it (Pi stores no parent in the child's
+ * header). Session browsers such as session-manager read this file to group
+ * a subagent under its parent. It has no `.jsonl` extension, so Pi's session
+ * list and the JSONL watcher ignore it.
+ */
+export const PARENT_SESSION_MARKER = "parent-session";
+
+/**
+ * Write the parent session path into the child directory. Best effort: the
+ * marker only improves display in other tools, so a write failure must never
+ * stop the delegated task.
+ */
+async function writeParentSessionMarker(dir: string, parentSessionFile?: string): Promise<void> {
+  if (!parentSessionFile) return;
+  try {
+    await fs.promises.writeFile(path.join(dir, PARENT_SESSION_MARKER), parentSessionFile + "\n");
+  } catch {
+    // Ignore: see the function comment.
+  }
 }
 
 export async function writePromptToTempFile(
@@ -190,6 +222,8 @@ export interface RunChildOptions {
   childExtensionPaths?: string[];
   /** Parent Pi session directory where this child's isolated directory is created. */
   parentSessionDir?: string;
+  /** Parent session file, recorded in the child directory (PARENT_SESSION_MARKER). */
+  parentSessionFile?: string;
   /** Frozen history from a completed request, forked before prompting. */
   continueFrom?: string;
   /** Test seam for deterministic JSONL transport tests; production uses spawn. */
@@ -263,6 +297,7 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     thinking,
     childExtensionPaths,
     parentSessionDir,
+    parentSessionFile,
     spawnProcess,
     signal,
     onEvent,
@@ -286,7 +321,7 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
   // Do not use --no-session: the resulting JSONL file is useful for post-run
   // inspection, while the unique directory keeps it separate from the
   // parent's history.
-  const sessionDir = await createSubagentSessionDir(parentSessionDir);
+  const sessionDir = await createSubagentSessionDir(parentSessionDir, parentSessionFile);
   const args: string[] = ["--mode", "rpc", "--session-dir", sessionDir, "--no-extensions"];
   const continued = options.continueFrom
     ? await forkChildHistory(options.continueFrom, resolvedCwd, sessionDir)

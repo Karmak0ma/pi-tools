@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { NESTING_DEPTH_ENV, createSubagentSessionDir, currentNestingDepth, runChild, nestingDepthRefusal } from "./runner.js";
+import { NESTING_DEPTH_ENV, createSubagentSessionDir, currentNestingDepth, runChild, nestingDepthRefusal, PARENT_SESSION_MARKER } from "./runner.js";
 import { FakeRpcChild as FakeChild } from "./fake-rpc-child.js";
 import { MAX_NESTING_DEPTH } from "./types.js";
 
@@ -165,6 +165,7 @@ describe("runChild session storage", () => {
         agentPrompt: "",
         taskText: "task",
         parentSessionDir,
+        parentSessionFile: path.join(parentSessionDir, "parent.jsonl"),
         spawnProcess: ((_command: string, args: string[]) => {
           const sessionDirFlag = args.indexOf("--session-dir");
           childSessionDir = args[sessionDirFlag + 1];
@@ -177,6 +178,9 @@ describe("runChild session storage", () => {
       expect(path.basename(childSessionDir)).toMatch(/^pi-subagent-/);
       expect(fs.existsSync(childSessionDir)).toBe(true);
       expect(fs.readdirSync(parentSessionDir).filter((entry) => entry.endsWith(".jsonl"))).toEqual([]);
+      // session-manager reads this marker to group the child under its parent.
+      expect(fs.readFileSync(path.join(childSessionDir, PARENT_SESSION_MARKER), "utf8").trim())
+        .toBe(path.join(parentSessionDir, "parent.jsonl"));
     } finally {
       fs.rmSync(parentSessionDir, { recursive: true, force: true });
     }

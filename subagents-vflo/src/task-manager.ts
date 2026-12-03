@@ -72,6 +72,8 @@ export interface TaskStartContext {
   toolResolutionOptions: ToolResolutionOptions;
   cwd: string;
   parentSessionDir?: string;
+  /** Session file of this process; children record it as their parent. */
+  parentSessionFile?: string;
   /**
    * Host context used to present child extension dialogs in the parent UI.
    * Opaque to the manager; handed to the presenter factory.
@@ -398,6 +400,7 @@ export class SubagentTaskManager {
       // Exactly the `packages` list: the child loads nothing else.
       childExtensionPaths: context.toolResolutionOptions.childExtensionPaths,
       parentSessionDir: context.parentSessionDir,
+      parentSessionFile: context.parentSessionFile,
       splitDirection: index === 0 ? "right" : "down",
     }, broker, signal, context.uiContext);
   }

@@ -483,6 +483,7 @@ export default function (pi: ExtensionAPI) {
         toolResolutionOptions: buildToolResolutionOptions(pi),
         cwd: ctx.cwd,
         parentSessionDir: getParentSessionPath(ctx, "getSessionDir"),
+        parentSessionFile: getParentSessionPath(ctx, "getSessionFile"),
         uiContext: ctx,
       });
 

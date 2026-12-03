@@ -42,6 +42,8 @@ export interface SubagentSpec {
   childExtensionPaths?: string[];
   /** Parent Pi session directory where this child stores its isolated history. */
   parentSessionDir?: string;
+  /** Parent session file, recorded in the child directory so other tools can link them. */
+  parentSessionFile?: string;
   /** Frozen history for a replacement child; live continuation keeps its own writer. */
   continueFrom?: string;
   /** Tool-call abort signal for the parent's subagent tool invocation. */
