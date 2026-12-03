@@ -35,6 +35,7 @@ import {
   type Folder,
   type Row,
 } from "./view-model.ts";
+import type { DeleteResult } from "./delete.ts";
 
 export type PickerResult = { action: "open"; path: string } | { action: "new" } | undefined;
 
@@ -45,6 +46,8 @@ export interface PickerDeps {
   currentSessionFile?: string;
   /** Write the new name to the session; the UI already updated the index. */
   renameSession(meta: SessionMeta, name: string): Promise<void>;
+  /** Remove the session file (trash first). The UI updates catalog and index. */
+  deleteSession(meta: SessionMeta): Promise<DeleteResult>;
 }
 
 type Focus = "folders" | "list";
@@ -97,6 +100,11 @@ export function createSessionsComponent(
   /** Lines scrolled up from the bottom of the preview. 0 = show the end. */
   let previewScroll = 0;
   let notice: { text: string; level: "info" | "error" } | undefined;
+  /**
+   * Path of the session waiting for a second `d`. A path and not a row
+   * index: a background scan can reorder rows between the two presses.
+   */
+  let confirmingDelete: string | undefined;
 
   let rows: Row[] = [];
   let folders: Folder[] = [];
@@ -216,6 +224,36 @@ export function createSessionsComponent(
     builtFor = ""; // Store changes are not part of the catalog version.
   }
 
+  function startDelete(): void {
+    const row = selected();
+    if (!row) return;
+    // Same rule as Pi's picker: the open session's file is still in use.
+    if (row.meta.path === deps.currentSessionFile) {
+      notice = { text: "Cannot delete the current session", level: "error" };
+      return;
+    }
+    confirmingDelete = row.meta.path;
+  }
+
+  async function commitDelete(path: string): Promise<void> {
+    const meta = catalog.metas.get(path);
+    if (!meta) return;
+    const title = rows.find((r) => r.meta.path === path)?.title ?? oneLine(meta.firstPrompt);
+    const result = await deps.deleteSession(meta);
+    if (result.ok) {
+      catalog.remove(path);
+      store.remove(meta.id);
+      previews.delete(path);
+      markdownCache.delete(path);
+      builtFor = "";
+      const how = result.method === "trash" ? "Moved to trash" : "Deleted";
+      notice = { text: `${how}: ${title}`, level: "info" };
+    } else {
+      notice = { text: `Delete failed: ${result.error}`, level: "error" };
+    }
+    render();
+  }
+
   function toggleFold(): void {
     const row = selected();
     if (!row || row.childCount === 0) return;
@@ -261,6 +299,15 @@ export function createSessionsComponent(
 
   function handleInput(data: string): void {
     notice = undefined;
+    if (confirmingDelete) {
+      // Second `d` deletes. Any other key cancels and does nothing else, so
+      // a stray key cannot open or change another session by accident.
+      const path = confirmingDelete;
+      confirmingDelete = undefined;
+      if (data === "d") void commitDelete(path);
+      else notice = { text: "Delete cancelled", level: "info" };
+      return render();
+    }
     if (mode === "search") return handleSearchInput(data);
     if (mode === "rename") return handleRenameInput(data);
 
@@ -300,6 +347,7 @@ export function createSessionsComponent(
       input.focused = true;
     } else if (data === "a") toggleArchive();
     else if (data === "r") startRename();
+    else if (data === "d") startDelete();
     else if (data === " ") toggleFold();
     else if (data === "n") return done({ action: "new" });
     else if (data === "s") filters.sort = filters.sort === "activity" ? "created" : "activity";
@@ -405,7 +453,8 @@ export function createSessionsComponent(
       const right = ` ${when}`;
       const titleWidth = width - visibleWidth(prefix) - visibleWidth(right);
       let title = r.title + kids + current;
-      if (r.archived) title = theme.fg("dim", `⊘ ${r.title}`) + kids + current;
+      if (r.meta.path === confirmingDelete) title = theme.fg("error", `✗ ${r.title}`) + kids;
+      else if (r.archived) title = theme.fg("dim", `⊘ ${r.title}`) + kids + current;
       else if (r.meta.isSubagent) title = theme.fg("muted", r.title) + kids + current;
       const isSel = i === listIndex;
       const head = `${prefix}${fit(title, titleWidth)}`;
@@ -465,13 +514,16 @@ export function createSessionsComponent(
       [`/`, "search"],
       [`a`, "archive"],
       [`r`, "rename"],
+      [`d`, "delete"],
       [`Space`, "fold"],
       [`⇧↑↓`, "scroll preview"],
       [`Esc`, "close"],
     ]
       .map(([k, d]) => `${key(k)} ${theme.fg("muted", d)}`)
       .join("  ");
-    const info = notice
+    const info = confirmingDelete
+      ? theme.fg("error", "Delete this session? Press d again to delete, any other key cancels")
+      : notice
       ? theme.fg(notice.level === "error" ? "error" : "success", notice.text)
       : theme.fg("dim", "▸ has subagents (Space) · ⊘ archived · subagents in grey");
     return [fit(keys, width), fit(info, width)];

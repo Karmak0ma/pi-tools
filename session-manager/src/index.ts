@@ -16,6 +16,7 @@
 import { utimesSync, statSync } from "node:fs";
 import { getAgentDir, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Catalog } from "./catalog.ts";
+import { deleteSessionFile } from "./delete.ts";
 import { getPaths, loadConfig } from "./config.ts";
 import type { SessionMeta } from "./scan.ts";
 import { SessionStore } from "./store.ts";
@@ -68,7 +69,7 @@ export default function sessionManager(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("sessions", {
-    description: "Browse, search, archive and rename sessions in all folders",
+    description: "Browse, search, archive, rename and delete sessions in all folders",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("/sessions needs the interactive TUI", "error");
@@ -103,6 +104,7 @@ export default function sessionManager(pi: ExtensionAPI): void {
               currentCwd: ctx.cwd,
               currentSessionFile,
               renameSession,
+              deleteSession: (meta) => deleteSessionFile(meta.path),
             });
           },
           { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%" } },

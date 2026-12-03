@@ -53,6 +53,11 @@ export class Catalog {
     }
   }
 
+  /** Drop a deleted session at once; the worker also drops it on its next scan. */
+  remove(path: string): void {
+    if (this.metas.delete(path)) this.changed();
+  }
+
   close(): void {
     // Let a running scan finish and save its cache; unref so Pi can still exit.
     this.worker.postMessage({ type: "close" });

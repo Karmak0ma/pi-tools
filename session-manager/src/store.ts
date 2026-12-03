@@ -56,6 +56,14 @@ export class SessionStore {
     this.write();
   }
 
+  /** Forget a deleted session, so the index does not keep dead records. */
+  remove(id: string): void {
+    this.data = this.read();
+    if (!(id in this.data.sessions)) return;
+    delete this.data.sessions[id];
+    this.write();
+  }
+
   private read(): IndexFile {
     try {
       const raw = JSON.parse(readFileSync(this.file, "utf8"));

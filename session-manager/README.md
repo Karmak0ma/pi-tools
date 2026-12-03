@@ -4,7 +4,7 @@
 
 - folders pane (`All` plus each session folder), session list with last activity, and a preview of the last assistant reply with metadata;
 - fuzzy search on titles ([uFuzzy](https://github.com/leeoniya/uFuzzy)) and word search in the session text;
-- archive, rename, sort by activity/created, "this folder", subagent sessions (folded under their parent when the link is known).
+- archive, rename, delete, sort by activity/created, "this folder", subagent sessions (folded under their parent when the link is known).
 
 It also gives each new session a short title made by a small model from the first prompt.
 
@@ -18,6 +18,7 @@ It also gives each new session a short title made by a small model from the firs
 | `/` | search (Enter keeps the filter, Esc clears) |
 | `a` | archive / unarchive |
 | `r` | rename (writes the index and a `session_info` name) |
+| `d` `d` | delete: press `d` twice; any other key cancels. Uses the `trash` CLI if installed, else deletes for good (same as `/resume`). The current session cannot be deleted. Subagent histories of the session stay. |
 | `Space` | fold / unfold subagents |
 | `n` | new session |
 | `s` `.` `c` `t` | sort, show archived, this folder, show subagents |
