@@ -31,7 +31,7 @@ export const MAX_NESTED_DEPTH = 64;
  * whole session corrupt. Raise these bounds if needed, but never lower them.
  */
 export const MAX_RECALL_CUES = 6;
-export const MAX_RECALL_CUE_CHARS = 160;
+export const MAX_RECALL_CUE_CHARS = 250;
 
 export interface CanonicalCoverage {
   directEntryIds: EntryId[];
