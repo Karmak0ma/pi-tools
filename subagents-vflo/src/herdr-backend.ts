@@ -28,10 +28,22 @@
  *   an interrupted task becomes `closed` (with cancellation text), an
  *   errored task becomes `failed`, and an otherwise active task becomes
  *   `closed`. A dead pane is never a successful completion.
- * - Parent abort, direct control abort, and session cleanup detach the parent
- *   from an already-started child and resolve as `closed`; they never close the
- *   user-visible pane. Only startup failures and startup/fallback timeout
- *   safety cleanup close a pane.
+ * - A parent stop of a RUNNING child has two modes (CancelMode in types.ts):
+ *   - pause (the default for ESC on the parent, subagent_cancel, inspector
+ *     `x`): press Escape in the child's pane, wait until the child is idle,
+ *     and resolve as a paused `closed` result. The pane, the pi process and
+ *     the history stay, so subagent_continue can resume the same child.
+ *     Nested subagents pause too, because Escape aborts the child's own
+ *     blocking subagent call, which pauses ITS children the same way. A
+ *     pause that does not take effect in time escalates to kill.
+ *   - kill (session cleanup, subagent_cancel kill:true, inspector `X`):
+ *     close the child's pane and every descendant subagent pane
+ *     (pane-tree.ts), then resolve as `closed` once Herdr confirms they are
+ *     gone (or with a terminationError).
+ *   Either way the task resolves only after the child stopped working. A
+ *   request that already completed is untouched by abort, so its idle pane
+ *   stays reusable; the handle's `close` can still close it on request.
+ *   Startup failures and fallback timeout safety cleanup also close panes.
  * - An errored turn (stopReason "error") works like "stop": it only makes
  *   FAILURE pending. Pi retries transient provider errors inside the same
  *   run (it writes a `context_edit` entry, waits with backoff, then asks the
@@ -57,6 +69,8 @@ import {
   currentNestingDepth,
   nestingDepthRefusal,
   NESTING_DEPTH_ENV,
+  PAUSE_STEP_TIMEOUT_MS,
+  pauseTimeoutForChild,
   writePromptToTempFile,
   type ChildRunResult,
 } from "./runner.js";
@@ -65,10 +79,13 @@ import { canonicalEntryPath } from "./path-utils.js";
 import { discoverSessionFiles, SessionWatcher } from "./session-watcher.js";
 import { forkChildHistory } from "./continuation.js";
 import { zoomHandoffFor } from "./zoom-handoff.js";
+import { terminatePaneTree, writePaneMarker } from "./pane-tree.js";
 import type { SubagentBackend, SubagentHandle, SubagentSpec } from "./backends.js";
 import type { SubagentProcessControl } from "./tracker.js";
 import {
+  cancelModeOf,
   clearPendingTimer,
+  type CancelMode,
   contextTokensFromUsage,
   emptyUsage,
   type SubagentLifecycleState,
@@ -105,6 +122,10 @@ export interface HerdrBackendOptions {
    * completes even though Herdr never reported idle/done. Safety net only.
    */
   completionFallbackMs?: number;
+  /** Budget for closing a cancelled child's whole pane tree and confirming it is gone. */
+  terminationTimeoutMs?: number;
+  /** Budget for a pause before it escalates to kill; default pauseTimeoutForChild(). */
+  pauseTimeoutMs?: number;
 }
 
 interface ResolvedTimings {
@@ -113,9 +134,24 @@ interface ResolvedTimings {
   agentStartTimeoutMs: number;
   startupActivityTimeoutMs: number;
   completionFallbackMs: number;
+  terminationTimeoutMs: number;
+  pauseTimeoutMs: number;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
+/**
+ * Cancel must not hang the parent forever on a pane Herdr cannot close, but
+ * pi needs a moment to shut down on SIGHUP, and a deep tree closes pane by pane.
+ */
+const DEFAULT_TERMINATION_TIMEOUT_MS = 20_000;
+/**
+ * While a paused child is still busy, Escape is pressed again at this
+ * interval. One press can be used up by an open dialog (Escape closes the
+ * dialog, and the turn goes on). The interval is far longer than Pi's
+ * double-Escape window, so two presses can never open Pi's tree view; and a
+ * press is only sent while Herdr reports the child busy, never when idle.
+ */
+const PAUSE_ESCAPE_REPEAT_MS = 2_000;
 /**
  * Long on purpose. The normal completion path is the idle/done status, which
  * arrives within one poll interval of the child settling. This timer only
@@ -334,7 +370,17 @@ class HerdrChildMonitor {
   private lifecycle: SubagentLifecycleState = "starting";
   private turnGeneration = 0;
   private settled = false;
+  /** Set once the parent stops this request; never reset. */
   private abortedByParent = false;
+  /** How the parent stops it; a kill during a pause escalates (killRequested). */
+  private stopMode: CancelMode | undefined;
+  private killRequested = false;
+  /**
+   * The child has visibly started this request (an assistant entry or a
+   * working/blocked status). Before that, the typed prompt may still be
+   * pending in the editor, and Escape could not reliably stop it.
+   */
+  private activitySeen = false;
   private resolveResult!: (value: ChildRunResult) => void;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   /**
@@ -402,16 +448,16 @@ class HerdrChildMonitor {
           throw error;
         }
       },
-      // Every post-startup abort detaches this request without destroying the
-      // interactive pane. Pane closure is reserved for startup/fallback safety.
-      abort: () => this.abort(),
+      // No mode = kill: a caller that does not choose (session cleanup) must
+      // stop everything. The manager passes "pause" explicitly.
+      abort: (mode?: CancelMode) => this.abort(mode ?? "kill"),
     };
   }
 
   /** Begin observing: wire the tool signal and start the poll loop. */
   start(): void {
     if (this.spec.signal?.aborted) {
-      this.abort();
+      this.abort(cancelModeOf(this.spec.signal));
       return;
     }
     this.transitionLifecycle("running");
@@ -424,24 +470,164 @@ class HerdrChildMonitor {
     this.pollTimer.unref?.();
   }
 
-  private readonly onAbort = () => this.abort();
+  private readonly onAbort = () => this.abort(cancelModeOf(this.spec.signal));
 
   /**
-   * Detach the parent from the child without closing an already-started pane.
+   * Parent stop: pause or kill the child (see the header and CancelMode).
    *
-   * Herdr panes are interactive user surfaces. A parent signal, inspector
-   * abort, or session cleanup ends this request's observation, but it must not
-   * destroy the pane. Startup cleanup and fallback safety cleanup are the only
-   * normal paths that call paneClose.
+   * Stop used to only detach ("panes are user surfaces"), which left a
+   * cancelled child and its nested subagents running and editing the shared
+   * worktree, unobserved. Now the task settles only after the child stopped
+   * working: idle for a pause, gone for a kill (or with an explicit
+   * termination error). A kill only closes the panes recorded in this task's
+   * own session-dir tree (pane-tree.ts); siblings and the parent are never
+   * touched.
    */
-  private abort(): void {
-    if (this.settled || this.abortedByParent) return;
+  private abort(mode: CancelMode): void {
+    if (this.settled) return;
+    if (this.abortedByParent) {
+      // A kill while a pause is in progress escalates it; the pause loop
+      // sees the flag on its next probe. Anything else is a repeat.
+      if (mode === "kill" && this.stopMode === "pause") this.killRequested = true;
+      return;
+    }
     this.abortedByParent = true;
-    this.settle(this.buildDeathResult());
+    // Before activity, Escape may hit a prompt that Pi has not started yet
+    // and stop nothing. Nothing of value exists yet, so kill instead.
+    this.stopMode = mode === "pause" && this.activitySeen ? "pause" : "kill";
+    // Stop the normal observation: while the child stops, the regular poll
+    // or a fallback timer must not settle the task (or close the pane) by
+    // itself. The stop loop below polls the session on its own.
+    this.stopPolling();
+    this.cancelSettleFallback();
+    this.startupActivityDeadline.cancel();
+    void (this.stopMode === "pause" ? this.pauseThenSettle() : this.terminateThenSettle());
   }
 
-  private settle(value: ChildRunResult): void {
+  /**
+   * Press Escape in the child's pane and wait until it is idle.
+   *
+   * Idle is Herdr's status, which Pi's lifecycle hook reports on
+   * `agent_settled`; Pi emits it after an aborted run too. Outcomes:
+   * - the run had already ended normally ("stop" pending): deliver that
+   *   real result, nothing was lost;
+   * - an errored run is pending: deliver the failure;
+   * - otherwise: a paused result, continuable with subagent_continue;
+   * - pane gone: closed, like any death;
+   * - not idle in time, or a kill request arrived: escalate to kill.
+   */
+  private async pauseThenSettle(): Promise<void> {
+    const deadline = Date.now() + this.timings.pauseTimeoutMs;
+    const probeMs = Math.min(this.timings.pollIntervalMs, 250);
+    let lastEscapeAt: number | undefined;
+    while (!this.killRequested) {
+      try { await this.watcher.poll(); } catch { /* the pane probe decides */ }
+      let pane: { state: "exists" | "gone"; agentStatus?: string } | undefined;
+      try { pane = await this.cli.paneGet(this.paneId); } catch { pane = undefined; }
+      if (this.killRequested) break;
+      if (pane?.state === "gone") {
+        this.settle(this.buildDeathResult(), true);
+        return;
+      }
+      const idle = SETTLED_AGENT_STATUSES.has(pane?.agentStatus ?? "");
+      // Idle alone is not proof: without Pi's lifecycle hook it is only
+      // Herdr's guess, and a guess must never let a working child be
+      // reported paused (it would then work unobserved, the original bug).
+      // So idle must come with session evidence that the run ended: the
+      // aborted turn Pi writes on Escape (lifecycle `interrupted`, also when
+      // the user pressed Escape earlier), or a pending stop/error. Without
+      // that evidence the pause times out and escalates to kill: the safe side.
+      if (idle && (this.lifecycle === "interrupted" || this.pendingOutcome)) {
+        if (this.pendingOutcome === "completed") {
+          this.spec.onEvent?.({ type: "agent_end" });
+          this.settle(this.buildSuccessResult(), true);
+        } else if (this.pendingOutcome === "failed") {
+          this.settle(this.buildErrorGraceResult(), true);
+        } else {
+          this.settle(await this.buildPausedResult(), true);
+        }
+        return;
+      }
+      if (Date.now() >= deadline) break;
+      // The first press goes out even when Herdr already says idle: without
+      // the lifecycle hook that status is only Herdr's guess, and one Escape
+      // on a really idle Pi does nothing. Repeats only while busy.
+      const repeatDue = lastEscapeAt !== undefined && !idle && Date.now() - lastEscapeAt >= PAUSE_ESCAPE_REPEAT_MS;
+      if (lastEscapeAt === undefined || repeatDue) {
+        lastEscapeAt = Date.now();
+        try {
+          await this.cli.paneSendKeys(this.paneId, ["esc"]);
+        } catch (error) {
+          // Without the key there is no pause; kill rather than leave the
+          // child running.
+          const detail = error instanceof Error ? error.message : String(error);
+          this.spec.onStderr?.(`Herdr pause: could not press Escape (${detail}); killing\n`);
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, probeMs).unref?.());
+    }
+    if (!this.killRequested) {
+      this.spec.onStderr?.(`Herdr pause: subagent not idle within ${this.timings.pauseTimeoutMs}ms; killing its pane tree\n`);
+    }
+    this.stopMode = "kill";
+    await this.terminateThenSettle();
+  }
+
+  /**
+   * A clean pause. The child is idle, so its session file is complete; the
+   * whole file is the continuation boundary (including the interrupted turn
+   * and any tool results, which the resumed model must see).
+   */
+  private async buildPausedResult(): Promise<ChildRunResult> {
+    const result = this.buildResult("closed", 0, { stopReason: "aborted" });
+    const sessionFile = await this.findSessionFile();
+    if (sessionFile) {
+      try {
+        result.sessionFile = sessionFile;
+        result.sessionBytes = fs.statSync(sessionFile).size;
+      } catch { /* no history: the manager reports it as not continuable */ }
+    }
+    result.paused = true;
+    return result;
+  }
+
+  /**
+   * The child's session file, also when no assistant entry was seen yet
+   * (stopped before its first reply: the file still exists). Pause and kill
+   * both need it, because both results can be continued.
+   */
+  private async findSessionFile(): Promise<string | undefined> {
+    if (this.sessionFile) return this.sessionFile;
+    const files = await discoverSessionFiles(this.sessionDir).catch(() => []);
+    return files.length === 1 ? files[0] : undefined;
+  }
+
+  private async terminateThenSettle(): Promise<void> {
+    const outcome = await terminatePaneTree(this.cli, this.paneId, this.sessionDir, {
+      timeoutMs: this.timings.terminationTimeoutMs,
+      probeIntervalMs: Math.min(this.timings.pollIntervalMs, 250),
+    });
+    const result = this.buildDeathResult();
+    // A killed task is continuable from its history (the manager cuts it at
+    // the last complete line), so report the file even before a first reply.
+    result.sessionFile = await this.findSessionFile();
+    if (outcome.failed.length > 0) {
+      const detail = outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ");
+      result.terminationError = `Could not confirm termination of pane(s): ${detail}`;
+      this.spec.onStderr?.(`Herdr cancel: ${result.terminationError}\n`);
+    }
+    this.settle(result, true);
+  }
+
+  /**
+   * `fromAbort` marks the single settle that ends a cancel. Once a cancel has
+   * started, any other path (late session entry, in-flight poll) is ignored:
+   * a cancelled task must not be reported completed while its panes are dying.
+   */
+  private settle(value: ChildRunResult, fromAbort = false): void {
     if (this.settled) return;
+    if (this.abortedByParent && !fromAbort) return;
     this.transitionLifecycle(value.lifecycle);
     this.settled = true;
     this.stopPolling();
@@ -533,10 +719,15 @@ class HerdrChildMonitor {
    * build after the pane disappears.
    */
   private settleByFallback(): void {
-    if (this.settled) return;
+    // A parent stop owns the pane now; this timer must not close it.
+    if (this.settled || this.abortedByParent) return;
     this.settlePending();
-    void this.cli.paneClose(this.paneId).catch((error) => {
-      const detail = error instanceof Error ? error.message : String(error);
+    void terminatePaneTree(this.cli, this.paneId, this.sessionDir, {
+      timeoutMs: this.timings.terminationTimeoutMs,
+      probeIntervalMs: Math.min(this.timings.pollIntervalMs, 250),
+    }).then((outcome) => {
+      if (outcome.failed.length === 0) return;
+      const detail = outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ");
       this.spec.onStderr?.(`Herdr fallback pane cleanup failed: ${detail}\n`);
     });
   }
@@ -546,6 +737,7 @@ class HerdrChildMonitor {
    * completion signal; the session JSONL still decides the final result.
    */
   private markStartupActivity(): void {
+    this.activitySeen = true;
     if (this.settled) return;
     this.startupActivityDeadline.observe();
   }
@@ -837,10 +1029,15 @@ class HerdrChildMonitor {
 export function createHerdrBackend(options: HerdrBackendOptions): SubagentBackend {
   const timings: ResolvedTimings = {
     pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    pauseTimeoutMs: options.pauseTimeoutMs ?? pauseTimeoutForChild(
+      PAUSE_STEP_TIMEOUT_MS,
+      options.terminationTimeoutMs ?? DEFAULT_TERMINATION_TIMEOUT_MS,
+    ),
     errorSettleGraceMs: options.errorSettleGraceMs ?? DEFAULT_ERROR_SETTLE_GRACE_MS,
     agentStartTimeoutMs: options.agentStartTimeoutMs ?? DEFAULT_AGENT_START_TIMEOUT_MS,
     startupActivityTimeoutMs: options.startupActivityTimeoutMs ?? DEFAULT_STARTUP_ACTIVITY_TIMEOUT_MS,
     completionFallbackMs: options.completionFallbackMs ?? DEFAULT_COMPLETION_FALLBACK_MS,
+    terminationTimeoutMs: options.terminationTimeoutMs ?? DEFAULT_TERMINATION_TIMEOUT_MS,
   };
   return {
     spawn: (spec) => spawnSubagentInHerdr(spec, options.cli, timings),
@@ -951,7 +1148,23 @@ function monitorHerdrTurn(child: MonitoredChild): SubagentHandle {
     result: monitor.result,
     control: monitor.control,
     resume: (spec) => resumeHerdrTurn(conversation, spec),
+    close: () => closeHerdrConversation(conversation),
   };
+}
+
+/**
+ * Kill an idle (completed or paused) conversation on request: close its pane
+ * and every descendant pane. The manager calls this only for the latest
+ * request of a conversation that is not busy, so the pane is not in use.
+ */
+async function closeHerdrConversation(conversation: HerdrConversation): Promise<string | undefined> {
+  const { cli, timings, paneId, sessionDir } = conversation;
+  const outcome = await terminatePaneTree(cli, paneId, sessionDir, {
+    timeoutMs: timings.terminationTimeoutMs,
+    probeIntervalMs: Math.min(timings.pollIntervalMs, 250),
+  });
+  if (outcome.failed.length === 0) return undefined;
+  return `Could not confirm termination of pane(s): ${outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ")}`;
 }
 
 /**
@@ -1045,6 +1258,9 @@ async function spawnSubagentInHerdr(
   try {
     const pane = await splitPaneForSubagent(cli, spec);
     paneId = pane.paneId;
+    // Record ownership before anything can run in the pane, so a cancel at any
+    // later point (and any descendant's own lookup) can find it.
+    writePaneMarker(sessionDir, paneId);
     if (spec.signal?.aborted) throw new Error("Subagent aborted during startup");
 
     // Make the child the live full-screen view before starting Pi. Herdr zooms
@@ -1077,14 +1293,16 @@ async function spawnSubagentInHerdr(
   } catch (error) {
     // Startup failures close the pane (which may not exist yet) and drop the
     // prompt file, then surface the real error. A parent cancellation during
-    // startup is not a startup failure: preserve the pane under the same
-    // always-open policy used after startup.
-    const parentCancelledDuringStartup =
-      spec.signal?.aborted
-      && error instanceof Error
-      && error.message === "Subagent aborted during startup";
-    if (paneId && !parentCancelledDuringStartup) {
-      try { await cli.paneClose(paneId); } catch { /* best effort */ }
+    // startup is also a cancel: the child may already be running, so the same
+    // tree termination applies (a child that started its own subagents before
+    // we noticed must not outlive the cancel).
+    if (paneId) {
+      try {
+        await terminatePaneTree(cli, paneId, sessionDir, {
+          timeoutMs: timings.terminationTimeoutMs,
+          probeIntervalMs: Math.min(timings.pollIntervalMs, 250),
+        });
+      } catch { /* best effort */ }
     }
     if (promptFilePath) {
       try { fs.unlinkSync(promptFilePath); } catch { /* ignore */ }

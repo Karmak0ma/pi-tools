@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { HerdrClient } from "./herdr.js";
 import { ZoomHandoff } from "./zoom-handoff.js";
 
+const SUB = "/sessions/pi-subagent-a/pi-subagent-b/s.jsonl";
+
 /** Minimal Herdr: a pane list in order plus which pane is zoomed. */
 class FakeTabs {
-  panes: Array<{ paneId: string; tabId: string }> = [];
+  panes: Array<{ paneId: string; tabId: string; sessionFile?: string }> = [];
   focused = "";
   zoomed = "";
   zoomCalls: string[] = [];
@@ -29,21 +31,25 @@ class FakeTabs {
       this.focused = this.panes[0]?.paneId ?? "";
     }
   }
+  /** The first ctrl+d: Pi exits, the pane stays as a shell without a session. */
+  exitPi(paneId: string) {
+    const pane = this.panes.find((p) => p.paneId === paneId)!;
+    delete pane.sessionFile;
+  }
 }
 
+/** p0 is the main (non-subagent) pane; the rest are subagents of any process. */
 function setup(ids: string[], zoomed: string) {
   const tabs = new FakeTabs();
-  tabs.panes = ids.map((paneId) => ({ paneId, tabId: "t1" }));
+  tabs.panes = ids.map((paneId) => ({ paneId, tabId: "t1", ...(paneId === "p0" ? {} : { sessionFile: SUB }) }));
   tabs.zoomed = zoomed;
   tabs.focused = zoomed;
   const handoff = new ZoomHandoff(tabs as unknown as HerdrClient, 60_000);
-  for (const id of ids.slice(1)) handoff.track(id, id === zoomed);
   return { tabs, handoff };
 }
 
 describe("ZoomHandoff", () => {
   it("zooms the next subagent when the zoomed one closes", async () => {
-    // p0 is the parent (not tracked); p1..p3 are subagents; p2 is zoomed.
     const { tabs, handoff } = setup(["p0", "p1", "p2", "p3"], "p2");
     await handoff.tick();
     tabs.close("p2");
@@ -51,7 +57,28 @@ describe("ZoomHandoff", () => {
     expect(tabs.zoomed).toBe("p3");
   });
 
-  it("wraps to the first subagent and never picks the parent", async () => {
+  it("hands off for panes this process never spawned", async () => {
+    // Regression: nested agents are spawned by other Pi processes, and the
+    // handoff must not depend on this process having called track().
+    const { tabs, handoff } = setup(["p0", "p1", "p2"], "p1");
+    handoff.track("p-unrelated");
+    await handoff.tick();
+    tabs.close("p1");
+    await handoff.tick();
+    expect(tabs.zoomed).toBe("p2");
+  });
+
+  it("still hands off after Pi exited in the zoomed pane (shell only)", async () => {
+    const { tabs, handoff } = setup(["p0", "p1", "p2"], "p1");
+    await handoff.tick();
+    tabs.exitPi("p1");
+    await handoff.tick();
+    tabs.close("p1");
+    await handoff.tick();
+    expect(tabs.zoomed).toBe("p2");
+  });
+
+  it("wraps to the first subagent and never picks the main pane", async () => {
     const { tabs, handoff } = setup(["p0", "p1", "p2"], "p2");
     await handoff.tick();
     tabs.close("p2");
@@ -102,11 +129,11 @@ describe("ZoomHandoff", () => {
 
   it("survives a failing poll", async () => {
     const { tabs, handoff } = setup(["p0", "p1", "p2"], "p1");
+    await handoff.tick();
     const list = tabs.paneList.bind(tabs);
     tabs.paneList = async () => { throw new Error("server_unavailable"); };
     await expect(handoff.tick()).resolves.toBeUndefined();
     tabs.paneList = list;
-    await handoff.tick();
     tabs.close("p1");
     await handoff.tick();
     expect(tabs.zoomed).toBe("p2");

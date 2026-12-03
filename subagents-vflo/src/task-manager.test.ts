@@ -13,7 +13,7 @@ import { ChildExtensionUIBroker } from "./extension-ui-broker.js";
 import type { ChildRunResult } from "./runner.js";
 import { SubagentTaskManager, type TaskChange, type TaskStartContext } from "./task-manager.js";
 import { SubagentTracker } from "./tracker.js";
-import { type AgentConfig, emptyUsage } from "./types.js";
+import { type AgentConfig, type CancelMode, cancelModeOf, emptyUsage } from "./types.js";
 
 interface FakeChild {
   spec: SubagentSpec;
@@ -261,5 +261,227 @@ describe("SubagentTaskManager", () => {
     await expect(manager.wait(ids)).rejects.toThrow(/Unknown subagent task id/);
     await settle();
     expect(children.map((c) => c.spec.taskText)).toEqual(["a"]);
+  });
+
+  /** Backend whose cancel takes a while, like closing a pane tree. */
+  function slowCancelBackend(terminationError?: string, sessionFile?: string) {
+    let terminated = false;
+    const backend: SubagentBackend = {
+      async spawn(spec) {
+        const result = new Promise<ChildRunResult>((resolve) => {
+          spec.signal?.addEventListener("abort", () => setTimeout(() => {
+            terminated = true;
+            resolve({ exitCode: 0, usage: emptyUsage(), toolCalls: [], lifecycle: "closed", finalOutput: "", stopReason: "aborted", terminationError, sessionFile });
+          }, 30));
+        });
+        return { result, control: { sendMessage: async () => {}, abort: () => {} } };
+      },
+    };
+    return { backend, isTerminated: () => terminated };
+  }
+
+  function managerWith(backend: SubagentBackend) {
+    const tracker = new SubagentTracker();
+    const manager = new SubagentTaskManager({
+      tracker,
+      backend,
+      maxConcurrent: 2,
+      createBroker: () => new ChildExtensionUIBroker(),
+      createPresenter: () => ({ present: async () => ({ kind: "cancelled" }) }),
+    });
+    return { tracker, manager };
+  }
+
+  it("resetSession waits until running children are confirmed terminated", async () => {
+    const { backend, isTerminated } = slowCancelBackend();
+    const { manager } = managerWith(backend);
+    manager.start([task("a")], context());
+    await settle();
+
+    await manager.resetSession();
+
+    // Shutdown returning early would let the process exit with children alive.
+    expect(isTerminated()).toBe(true);
+  });
+
+  it("reports a failed termination instead of a clean cancel", async () => {
+    const { backend } = slowCancelBackend("Could not confirm termination of pane(s): p1 (pane still exists)");
+    const { manager } = managerWith(backend);
+    const [id] = manager.start([task("a")], context());
+    await settle();
+
+    manager.cancel([id]);
+    const [summary] = await manager.wait([id]);
+
+    expect(summary.errorMessage).toContain("termination FAILED");
+    expect(summary.errorMessage).toContain("p1");
+  });
+
+  it("does not offer to continue a kill whose termination failed", async () => {
+    // The old child may still be running: a second child on the same
+    // history would race it on the same files.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kill-failed-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    fs.writeFileSync(sessionFile, "history\n");
+    const { backend } = slowCancelBackend("Could not confirm termination of pane(s): p1 (pane still exists)", sessionFile);
+    const { manager } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("a")], context());
+      await settle();
+      manager.cancel([id], "kill");
+      await manager.wait([id]);
+
+      expect(() => manager.continue(id, "go on", undefined)).toThrow(/must be completed, paused or killed/);
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Backend that records how each child was stopped. A pause resolves like
+   * the real backends: a paused result with the child's history file.
+   */
+  function modeRecordingBackend(sessionFile: string) {
+    const modes: CancelMode[] = [];
+    const controlAborts: Array<CancelMode | undefined> = [];
+    const closes: string[] = [];
+    const specs: SubagentSpec[] = [];
+    const backend: SubagentBackend = {
+      async spawn(spec) {
+        specs.push(spec);
+        const result = new Promise<ChildRunResult>((resolve) => {
+          spec.signal?.addEventListener("abort", () => {
+            const mode = cancelModeOf(spec.signal);
+            modes.push(mode);
+            const base = { exitCode: 0, usage: emptyUsage(), toolCalls: [], finalOutput: "", stopReason: "aborted" };
+            resolve(mode === "pause"
+              ? { ...base, lifecycle: "closed", paused: true, sessionFile, sessionBytes: fs.statSync(sessionFile).size }
+              // Like the real backends, a kill still reports the history file.
+              : { ...base, lifecycle: "closed", sessionFile });
+          });
+        });
+        return {
+          result,
+          control: { sendMessage: async () => {}, abort: (mode?: CancelMode) => { controlAborts.push(mode); } },
+          close: async () => { closes.push(spec.taskText); return undefined; },
+        };
+      },
+    };
+    return { backend, modes, controlAborts, closes, specs };
+  }
+
+  it("a killed task can be continued from its history, cut at the last complete line", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kill-continue-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    // The kill landed while the child was writing its last entry.
+    fs.writeFileSync(sessionFile, '{"entry":1}\n{"entry":2}\n{"entry":');
+    const { backend, modes, specs } = modeRecordingBackend(sessionFile);
+    const { manager } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("long job")], context());
+      await settle();
+
+      manager.cancel([id], "kill");
+      const [summary] = await manager.wait([id]);
+
+      expect(modes).toEqual(["kill"]);
+      expect(summary).toMatchObject({ cancelledByParent: true, lifecycle: "closed" });
+      expect(summary.pausedByParent).toBeFalsy();
+      // The parent model must learn that it can resume, and what is lost.
+      expect(summary.errorMessage).toContain("killed");
+      expect(summary.errorMessage).toContain(`subagent_continue({ taskId: "${id}"`);
+
+      manager.continue(id, "go on", undefined);
+      await settle();
+      const continueFrom = specs[1]?.continueFrom;
+      expect(continueFrom).toBeDefined();
+      // A broken last JSONL line would break the replay of the history.
+      expect(fs.readFileSync(continueFrom!, "utf8")).toBe('{"entry":1}\n{"entry":2}\n');
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cancel pauses by default; a paused task keeps its history and can be continued", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pause-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    fs.writeFileSync(sessionFile, "history up to the interrupted turn\n");
+    const { backend, modes } = modeRecordingBackend(sessionFile);
+    const { manager } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("long job")], context());
+      await settle();
+
+      manager.cancel([id]);
+      const [summary] = await manager.wait([id]);
+
+      expect(modes).toEqual(["pause"]);
+      expect(summary).toMatchObject({ cancelledByParent: true, pausedByParent: true, lifecycle: "closed" });
+      // The parent model must learn how to resume instead of redoing the work.
+      expect(summary.errorMessage).toContain(`subagent_continue({ taskId: "${id}"`);
+      const next = manager.continue(id, "go on", undefined);
+      expect(next).not.toBe(id);
+      // Session cleanup always kills, never pauses.
+      await settle();
+      await manager.resetSession();
+      expect(modes).toEqual(["pause", "kill"]);
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a kill for a task that is still pausing escalates through its control", async () => {
+    // This backend never settles on abort: the pause is "in progress".
+    const controlAborts: Array<CancelMode | undefined> = [];
+    const backend: SubagentBackend = {
+      async spawn() {
+        return {
+          result: new Promise<ChildRunResult>(() => {}),
+          control: { sendMessage: async () => {}, abort: (mode?: CancelMode) => { controlAborts.push(mode); } },
+        };
+      },
+    };
+    const { manager } = managerWith(backend);
+    const [id] = manager.start([task("a")], context());
+    await settle();
+
+    manager.cancel([id]);
+    manager.cancel([id]); // a repeated pause is a no-op
+    manager.cancel([id], "kill");
+
+    expect(controlAborts).toEqual(["kill"]);
+  });
+
+  it("closeIdle kills a settled task's open child, but never under a running follow-up", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "close-idle-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    fs.writeFileSync(sessionFile, "history\n");
+    const { backend, closes } = modeRecordingBackend(sessionFile);
+    const { manager } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("first")], context());
+      await settle();
+      expect(await manager.closeIdle(id)).toEqual({ kind: "nothing" }); // still running
+      manager.cancel([id]);
+      await manager.wait([id]);
+
+      const follow = manager.continue(id, "follow-up", undefined);
+      await settle();
+      // The follow-up shares the conversation's pane: closing it would kill
+      // the running request behind the manager's back.
+      expect(await manager.closeIdle(id)).toEqual({ kind: "busy", activeTaskId: follow });
+      expect(closes).toEqual([]);
+
+      manager.cancel([follow]);
+      await manager.wait([follow]);
+      expect(await manager.closeIdle(follow)).toEqual({ kind: "closed" });
+      expect(closes).toEqual(["follow-up"]);
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

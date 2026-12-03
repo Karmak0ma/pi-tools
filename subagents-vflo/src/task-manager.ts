@@ -9,14 +9,16 @@
  *
  *   start(tasks, context) -> ids   resolve + spawn under a global limit
  *   wait(ids)                      terminal summaries, in id order
- *   cancel(ids)                    abort queued or running tasks
+ *   cancel(ids, mode)              pause (default) or kill queued/running tasks
+ *   closeIdle(id)                  kill a settled task whose child stays alive
  *   onChange(listener)             one notification source for every UI
  *   resetSession()                 kill children, drop state, new broker
  *
  * A task's lifetime is owned here, not by a caller: each task has its own
- * AbortController. A blocking caller that wants "abort my call = kill my
+ * AbortController. A blocking caller that wants "abort my call = stop my
  * tasks" connects its own signal to cancel(). This is what allows a task to
- * outlive the call that started it.
+ * outlive the call that started it. The cancel mode rides on the abort
+ * reason (SubagentCancelReason) to the backend.
  *
  * Concurrency is limited globally (across all calls), not per call. Per-call
  * limiting was effectively global only while calls blocked; with overlapping
@@ -44,6 +46,8 @@ import {
   type PersistedTaskSummary,
   type TaskItem,
   type TaskStatus,
+  type CancelMode,
+  SubagentCancelReason,
   emptyUsage,
   isTaskFailed,
 } from "./types.js";
@@ -111,7 +115,19 @@ interface TaskRecord {
   /** One owner across the whole chain; queued follow-ups also hold the lock. */
   conversation: { latestTaskId: string; activeTaskId?: string };
   continuation?: { spec: SubagentSpec; sessionFile: string; resume?: SubagentHandle["resume"] };
+  /** Kills the child that outlives this settled request (see closeIdle). */
+  close?: SubagentHandle["close"];
+  settled?: boolean;
 }
+
+/** Outcome of closeIdle for one task id. */
+export type CloseIdleOutcome =
+  | { kind: "closed" }
+  | { kind: "failed"; error: string }
+  /** Nothing alive to close: RPC child, or the request is still running/queued. */
+  | { kind: "nothing" }
+  /** Another request of the same conversation is running; closing would kill it. */
+  | { kind: "busy"; activeTaskId: string };
 
 export class SubagentTaskManager {
   private readonly records = new Map<string, TaskRecord>();
@@ -161,7 +177,7 @@ export class SubagentTaskManager {
       this.deps.tracker.add(instance);
       const controller = new AbortController();
       const result = this.runTask(instance, task, index, context, broker, controller.signal);
-      this.records.set(id, { controller, result, conversation: { latestTaskId: id } });
+      this.addRecord(id, { controller, result, conversation: { latestTaskId: id } });
       ids.push(id);
     });
     return ids;
@@ -177,7 +193,7 @@ export class SubagentTaskManager {
     const previous = this.records.get(id);
     if (!previous) throw new Error(`Unknown subagent task id: ${id}`);
     if (!taskText.trim()) throw new Error("The follow-up request must not be empty");
-    if (!previous.continuation) throw new Error(`Task ${id} must be completed with saved history before continuation`);
+    if (!previous.continuation) throw new Error(`Task ${id} must be completed, paused or killed (termination confirmed) with saved history before continuation`);
     const conversation = previous.conversation;
     if (conversation.activeTaskId) throw new Error(`Subagent conversation is busy (${conversation.activeTaskId})`);
     if (conversation.latestTaskId !== id) throw new Error(`Use the latest completed task id: ${conversation.latestTaskId}`);
@@ -204,7 +220,7 @@ export class SubagentTaskManager {
     const result = this.runContinuation(instance, spec, broker, controller.signal, uiContext, previous.continuation.resume).finally(() => {
       if (conversation.activeTaskId === nextId) conversation.activeTaskId = undefined;
     });
-    this.records.set(nextId, { controller, result, conversation });
+    this.addRecord(nextId, { controller, result, conversation });
     return nextId;
   }
 
@@ -227,6 +243,12 @@ export class SubagentTaskManager {
     }
   }
 
+  /** Register a record and mark it settled when its summary is final. */
+  private addRecord(id: string, record: TaskRecord): void {
+    this.records.set(id, record);
+    record.result.then(() => { record.settled = true; }, () => { record.settled = true; });
+  }
+
   /** Whether the id names a task of the current session. */
   has(id: string): boolean {
     return this.records.has(id);
@@ -246,17 +268,50 @@ export class SubagentTaskManager {
   }
 
   /**
-   * Abort queued or running tasks. A queued task never spawns; a running
-   * task's backend detaches the request and settles it as aborted. The Herdr
-   * backend keeps an already-started pane open for the user. Unknown or
-   * already finished ids are ignored.
+   * Stop queued or running tasks. A queued task never spawns (both modes:
+   * it has no work to keep). A running task is paused or killed by its
+   * backend (see CancelMode) and settles only after the child stopped
+   * working. A kill for a task whose pause is still in progress escalates
+   * that pause. Unknown or already settled ids are ignored; use closeIdle
+   * for a settled task whose child is still open.
    */
-  cancel(ids: string[]): void {
+  cancel(ids: string[], mode: CancelMode = "pause"): void {
     for (const id of ids) {
       const record = this.records.get(id);
-      if (!record || record.controller.signal.aborted) continue;
+      if (!record || record.settled) continue;
+      if (record.controller.signal.aborted) {
+        if (mode === "kill") this.deps.tracker.get(id)?.control?.abort("kill");
+        continue;
+      }
       this._broker.cancelOwner(id, "abort");
-      record.controller.abort();
+      record.controller.abort(new SubagentCancelReason(mode));
+    }
+  }
+
+  /**
+   * Kill the child of a SETTLED request that is still alive: a completed or
+   * paused Herdr pane, kept open for subagent_continue. Closes its pane and
+   * every descendant pane. The saved history stays, so the conversation can
+   * still be continued (in a new pane).
+   *
+   * Refused while any request of the same conversation runs: the panes are
+   * shared along the conversation, so closing them would kill that request
+   * behind its back. Cancel that request instead.
+   */
+  async closeIdle(id: string): Promise<CloseIdleOutcome> {
+    const record = this.records.get(id);
+    if (!record?.settled || !record.close) return { kind: "nothing" };
+    const conversation = record.conversation;
+    const active = conversation.activeTaskId;
+    if (active) return { kind: "busy", activeTaskId: active };
+    // Hold the conversation while the panes close: a continue() during this
+    // await would reuse the pane that is being closed.
+    conversation.activeTaskId = `${id} (closing)`;
+    try {
+      const error = await record.close();
+      return error ? { kind: "failed", error } : { kind: "closed" };
+    } finally {
+      conversation.activeTaskId = undefined;
     }
   }
 
@@ -279,8 +334,16 @@ export class SubagentTaskManager {
     this.resetInProgress = Promise.resolve().then(async () => {
       await oldBroker.dispose();
       // Abort queued tasks first so none spawns while live ones are killed.
-      for (const record of this.records.values()) record.controller.abort();
+      // Always kill: nothing may keep running after its session ended.
+      // Settled (completed or paused) children stay open, as before: they
+      // are idle and do no work.
+      for (const record of this.records.values()) record.controller.abort(new SubagentCancelReason("kill"));
       await this.deps.tracker.killAll();
+      // Herdr cancel is asynchronous (it closes the pane tree and verifies).
+      // Shutdown must wait for it, otherwise the parent exits while children
+      // and their descendants keep working unsupervised. Each backend bounds
+      // its own termination time, so this wait is bounded too.
+      await Promise.allSettled(Array.from(this.records.values(), (record) => record.result));
       this.deps.tracker.clear();
       this.records.clear();
       this._broker = this.deps.createBroker();
@@ -454,7 +517,29 @@ export class SubagentTaskManager {
 
       const childResult = await handle.result;
       releaseChildRuntime(broker, instance);
-      if (childResult.lifecycle === "completed" && !isTaskFailed(childResult) && childResult.sessionFile) {
+      if (this.records.get(id) === record) record.close = handle.close;
+      // A clean pause is continuable like a completion: the child stopped at
+      // a turn boundary and its history is complete (see CancelMode).
+      //
+      // A confirmed kill is continuable too. Its history may stop in the
+      // middle of a turn, but Pi repairs that when the history is sent to a
+      // model again: an assistant message that ended "aborted"/"error" is
+      // skipped, and a tool call without a result gets a synthetic "No result
+      // provided" result (pi-ai transformMessages). Only a partly written
+      // last JSONL line could break the replay, so the snapshot is cut at the
+      // last complete line. The old process is gone, so the continuation
+      // always starts a new child from the snapshot.
+      // A kill whose termination FAILED is not continuable: the old child may
+      // still be running, and a second child on the same work would race it.
+      const killed = signal.aborted
+        && !childResult.paused
+        && childResult.lifecycle !== "completed"
+        && !childResult.terminationError;
+      const continuable = childResult.paused
+        || killed
+        || (childResult.lifecycle === "completed" && !isTaskFailed(childResult));
+      let continuationSaved = false;
+      if (continuable && childResult.sessionFile) {
         try {
           // Freeze a replacement child's context at the completed boundary.
           // An open Herdr child instead keeps its live conversation, including
@@ -462,7 +547,12 @@ export class SubagentTaskManager {
           // The non-JSONL suffix keeps snapshots out of the session watcher.
           const snapshot = path.join(path.dirname(childResult.sessionFile), `${id}.continuation`);
           const history = await fs.readFile(childResult.sessionFile);
-          const boundary = childResult.sessionBytes ?? history.length;
+          // A kill has no clean stop boundary: keep everything up to the last
+          // complete line (see above). Otherwise use the monitor's boundary.
+          const boundary = killed
+            ? history.lastIndexOf(0x0a) + 1
+            : childResult.sessionBytes ?? history.length;
+          if (boundary === 0) throw new Error("No complete history entry to continue from");
           if (history.length < boundary) throw new Error("Completed history was truncated");
           // Preserve the monitor's exact stop boundary, not later input from
           // the still-live pane. A late abort cannot revoke a completed reply.
@@ -470,13 +560,14 @@ export class SubagentTaskManager {
           if (this.records.get(id) === record) {
             record.continuation = { spec, sessionFile: snapshot, resume: handle.resume };
             record.conversation.latestTaskId = id;
+            continuationSaved = true;
           }
         } catch {
           instance.warnings.push("Continuation unavailable: could not save child history");
           instance.summary.warnings = [...instance.warnings];
         }
       }
-      return this.makeChildResultSummary(instance, childResult, signal);
+      return this.makeChildResultSummary(instance, childResult, signal, continuationSaved);
     } catch (err: any) {
       // A failed spawn or a backend error. Release anything the child may
       // have registered so no dialog stays queued for a dead task.
@@ -490,6 +581,7 @@ export class SubagentTaskManager {
     instance: RuntimeSubagentInstance,
     childResult: ChildRunResult,
     signal: AbortSignal,
+    continuationSaved = false,
   ): PersistedTaskSummary {
     instance.summary.usage = childResult.usage;
     instance.summary.latestOutput = childResult.finalOutput;
@@ -500,7 +592,8 @@ export class SubagentTaskManager {
     // stopReason "aborted" also means a user interrupted a turn, so it must
     // not be used alone to label the whole task as parent-cancelled.
     if (signal.aborted && childResult.lifecycle !== "completed") {
-      return this.makeCancelledSummary(instance);
+      if (childResult.paused) return this.makePausedSummary(instance, continuationSaved);
+      return this.makeCancelledSummary(instance, childResult.terminationError, continuationSaved);
     }
 
     instance.summary.lifecycle = childResult.lifecycle;
@@ -538,15 +631,45 @@ export class SubagentTaskManager {
    * Lifecycle "closed" and stopReason "aborted" alone also cover child-side
    * interruptions and pane death, which must remain failures.
    */
-  private makeCancelledSummary(instance: RuntimeSubagentInstance): PersistedTaskSummary {
+  private makeCancelledSummary(
+    instance: RuntimeSubagentInstance,
+    terminationError?: string,
+    continuationSaved = false,
+  ): PersistedTaskSummary {
     this.transition(instance, "aborted", {
       lifecycle: "closed",
       stopReason: "aborted",
-      errorMessage: "Cancelled by the parent",
+      // A cancel whose processes could not be confirmed dead must say so:
+      // the child may still be editing files.
+      // A saved kill history must also say what a resume loses, so the
+      // parent model can choose between resuming and starting again.
+      errorMessage: terminationError
+        ? `Cancel requested, but termination FAILED (the subagent may still be running): ${terminationError}`
+        : continuationSaved
+          ? `Cancelled by the parent (killed). Its process and nested subagents are stopped; files it wrote and its history are kept. `
+            + `subagent_continue({ taskId: "${instance.id}", task: "..." }) starts a new process from that history. `
+            + `The interrupted tool call has no result, and the ids of its own nested subagents are lost (their work must be started again).`
+          : "Cancelled by the parent",
     });
     // Keep failed:true from the existing terminal-failure accounting; this
     // marker changes only how the result explains the task to the parent.
     return { ...makePersistedSummary(instance), cancelledByParent: true };
+  }
+
+  /**
+   * A clean pause. The text tells the parent model that the work is kept
+   * and how to resume it, so it does not redo the work in a new subagent.
+   */
+  private makePausedSummary(instance: RuntimeSubagentInstance, continuationSaved: boolean): PersistedTaskSummary {
+    this.transition(instance, "aborted", {
+      lifecycle: "closed",
+      stopReason: "aborted",
+      errorMessage: continuationSaved
+        ? `Paused by the parent. The subagent stopped its turn and kept its history and work. `
+          + `Resume it with subagent_continue({ taskId: "${instance.id}", task: "..." }); do not start the same work again in a new subagent.`
+        : "Paused by the parent, but its history could not be saved, so it cannot be continued.",
+    });
+    return { ...makePersistedSummary(instance), cancelledByParent: true, pausedByParent: continuationSaved };
   }
 }
 

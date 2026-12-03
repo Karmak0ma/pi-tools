@@ -12,7 +12,7 @@ A pi extension that enables delegating tasks to specialized subagents running in
 - **Live usage header** — Track input, output, cached tokens, and context-window utilization while each subagent works
 - **Persistent child history** — Store each child session as an isolated JSONL file below the parent Pi session directory
 - **Context-preserving follow-ups** — Continue completed subagent conversations with blocking or async requests
-- **Context-aware abort** — Graceful SIGTERM → SIGKILL escalation with timer cleanup
+- **Pause or kill** — Stopping a subagent pauses it by default (its turn stops, its work is kept, `subagent_continue` resumes it); kill ends it and its nested subagents. See [Stopping subagents](#stopping-subagents-pause-or-kill)
 - **Agent discovery** — Built-in, user, and project agents with clear override precedence
 - **Child extension UI bridge** — Blocking RPC dialogs are presented as parent-side modals with FIFO ownership and fail-closed cancellation
 
@@ -58,10 +58,50 @@ The extension registers a `subagent` tool that accepts a `tasks` array:
 | `model` | No | Override the model for this task |
 | `cwd` | No | Working directory for the subagent |
 
-### Continue a completed subagent
+### Stopping subagents: pause or kill
+
+There are two ways to stop a running subagent:
+
+- **Pause (default).** The subagent's current turn is interrupted, as if you
+  pressed Escape in it. Its process (Herdr: its pane) stays alive and idle
+  with its whole history, and any nested subagent it was waiting on is paused
+  the same way. The result says `paused` and names the task id; resume it with
+  `subagent_continue`, blocking or (at the top level) `async: true`.
+- **Kill.** The subagent and every nested subagent it started are ended
+  (Herdr: their panes are closed). Files already written and the history on
+  disk stay, but the processes and their in-memory state (for example the
+  ids of their own subagents) are gone. A killed task can still be
+  continued: `subagent_continue` starts a new process from its saved
+  history. The interrupted tool call has no result in that history, and its
+  nested subagents cannot be continued (their work must be started again).
+  A kill whose termination failed cannot be continued, because the old
+  process may still be running.
+
+| Action | Effect |
+|---|---|
+| Escape on the parent while it waits on a blocking `subagent`/`subagent_continue` call | pause those tasks |
+| `subagent_cancel({ ids })` | pause |
+| `subagent_cancel({ ids, kill: true })` | kill; also closes an idle (completed or paused) subagent that is still open |
+| inspector `x` / `X` | pause / kill |
+| session shutdown or switch | kill the running ones; idle (completed, paused) panes stay open |
+| Escape inside a child's own pane | interrupts only that child's turn; the parent keeps waiting |
+
+A task is reported stopped only after the child stopped working. A pause that
+does not take effect in time (a hung tool, a child that ignores Escape) is
+escalated to a kill, and the result then says so. The pause budget grows with
+the levels that can sit below the child, because each level must first pause
+its own children.
+
+Typical use: you press Escape on a parent that is waiting on a blocking
+subagent call, give the parent new instructions, then tell it to resume the
+paused child with `subagent_continue({ taskId, task: "continue", async: true })`
+while you keep working with the parent.
+
+### Continue a completed, paused or killed subagent
 
 Both blocking and async calls return task IDs. Once a task completes successfully,
-the parent can send another request to its saved conversation:
+or is paused or killed by its parent, the parent can send another request to its saved
+conversation:
 
 ```json
 {
@@ -79,9 +119,11 @@ and completion notifications also include them.
 
 Rules and limits:
 
-- Wait for successful completion first. A queued or running child cannot be
-  continued, and only one request in a conversation can be active at a time.
-- Use the latest successfully completed ID in the conversation. Older ancestors
+- Wait for successful completion (or a pause) first. A queued or running
+  child cannot be continued, and only one request in a conversation can be
+  active at a time. A killed task can be continued only in a new process
+  (see [Stopping subagents](#stopping-subagents-pause-or-kill)).
+- Use the latest successfully completed or paused ID in the conversation. Older ancestors
   cannot create competing branches. A failed or cancelled follow-up does not
   replace the latest successful ID, so you can retry from that ID.
 - The child keeps its conversation messages, tool results and Pi context
@@ -326,17 +368,26 @@ cancels a 30-second startup-activity deadline:
   interrupted task becomes `closed`, an errored task becomes `failed`, and an
   otherwise active task becomes `closed`; a dead pane is never reported as a
   successful completion.
-- Parent cancellation (or the inspector's `x`) detaches the monitor and
-  resolves the task as `closed` (shown as aborted by the compatibility UI
-  status); it never closes an already-started pane. Escape pressed inside the
-  child pane is different: it interrupts only the current child turn and is
-  non-terminal, so the pane remains available for manual correction.
-- Herdr panes are user-owned after startup. Normal completion, child errors,
-  parent cancellation, direct abort, and session shutdown leave the pane open.
-  The only post-startup close is safety cleanup after a startup-activity or
-  completion/error fallback timeout, when the child may still be running but
-  the parent can no longer confirm its state. Startup command failures also
-  close their incomplete pane.
+- A parent **pause** (Escape on a blocking call, `subagent_cancel`, the
+  inspector's `x`) presses Escape in the child's pane (`herdr pane send-keys`)
+  and settles the task as paused once Herdr reports the child idle. The pane
+  stays open; `subagent_continue` reuses it. A pause before the child showed
+  any activity is a kill (Escape could miss a prompt Pi has not started).
+- A parent **kill** (`subagent_cancel` with `kill: true`, the inspector's `X`,
+  session shutdown, an escalated pause) stops the child **and every nested
+  subagent it started**: the backend closes their Herdr panes (see
+  `src/pane-tree.ts`) and settles the task as `closed` (shown as aborted) only
+  after Herdr confirms the panes are gone. If a pane cannot be closed within
+  the termination budget, the task result says termination FAILED instead of
+  reporting a clean abort. Escape pressed inside the child pane is different:
+  it interrupts only the current child turn and is non-terminal, so the pane
+  remains available for manual correction.
+- A request that already completed (or was paused) leaves its pane (and its
+  idle descendants) open for `subagent_continue`; completion, child errors,
+  and shutdown after completion never close it. Only an explicit kill of that
+  task closes it. Safety cleanup after a startup-activity or completion/error
+  fallback timeout also closes the tree. Startup command failures close their
+  incomplete pane.
 
 The RPC runner stays the fallback outside Herdr and keeps its existing
 process/turn protocol. Both backends now expose the same explicit delegated
@@ -499,7 +550,8 @@ Inside the inspector:
 | `PgUp` / `PgDn` | Scroll by page |
 | `t` | Enter message mode for the selected subagent |
 | `Enter` | Steer the selected running subagent (in message mode) |
-| `x` | Abort running subagent / Exit if completed |
+| `x` | Pause running subagent (work kept, continuable) / Exit if not running |
+| `X` | Kill subagent and its nested subagents (running, or an idle open pane) |
 | `Escape` | Cancel message entry only |
 
 The inspector shows:
@@ -544,7 +596,8 @@ Tasks beyond the concurrent limit are queued and spawned as earlier tasks comple
 - **Invalid tools** — See [Checks before the child starts](#checks-before-the-child-starts)
 - **Invalid CWD** — Non-existent or non-directory paths rejected pre-spawn
 - **Non-zero exit** — Task marked as failed, stderr preview included
-- **Abort** — SIGTERM sent, SIGKILL after 5 seconds if not exited
+- **Pause** — RPC `abort` (like Escape); the child settles and exits with its history, which `subagent_continue` resumes in a new child. Killed if it does not settle in time
+- **Kill** — SIGTERM sent, SIGKILL after 5 seconds if not exited
 - **Signal aborted before spawn** — Queued tasks are skipped
 
 ## Output Format

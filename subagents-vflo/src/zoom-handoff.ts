@@ -14,15 +14,24 @@
  * "always-open" policy). The pane is closed long after the monitor is gone,
  * so only a watcher that outlives monitors can see it.
  *
+ * WHY the watcher considers ALL subagent panes, not only the ones this Pi
+ * process spawned: nested agents (orchestrator -> owner -> specialist) live
+ * in one tab but are spawned by different Pi processes. A process that only
+ * tracked its own children missed every close of a pane spawned by another
+ * process, and also missed panes whose spawning Pi had already exited.
+ * Subagent panes are recognized by their session file, which always lives
+ * in a `pi-subagent-*` directory. Several processes may react to the same
+ * close; that is harmless because they pick the same target from the same
+ * pane order and `pane zoom --on` is idempotent.
+ *
+ * WHY a pane is remembered once seen: after the user exits Pi (first
+ * ctrl+d) the pane is a plain shell with no session file. It is still a
+ * subagent pane the user wants to close and be handed off from.
+ *
  * WHY polling: Herdr has a socket event stream, but speaking its raw
  * protocol costs far more code than one cheap `pane list` call per tick.
  * The price is that the split view can flash for up to one interval before
  * the handoff zooms the next pane.
- *
- * Scope: only panes spawned by THIS Pi process are tracked and eligible as
- * handoff targets. Panes of other processes (a grandchild's children) are
- * handled by their own process's watcher. When no tracked sibling is left,
- * the handoff does nothing and Herdr's default layout applies.
  */
 
 import type { HerdrClient } from "./herdr.js";
@@ -30,15 +39,23 @@ import type { HerdrClient } from "./herdr.js";
 /** Short on purpose: this is the visible flash time when a pane closes. */
 const DEFAULT_INTERVAL_MS = 500;
 
-interface TrackedPane {
-  /** Unknown until the first poll sees the pane; needed to pick same-tab siblings. */
-  tabId: string | undefined;
+/** Same marker as runner.ts createSubagentSessionDir. */
+const SUBAGENT_DIR_MARKER = "pi-subagent-";
+
+function isSubagentSession(sessionFile: string | undefined): boolean {
+  return !!sessionFile && sessionFile.includes(`/${SUBAGENT_DIR_MARKER}`);
+}
+
+interface KnownPane {
+  tabId: string;
   /** Was this pane the full-screen pane at the last poll? */
   zoomed: boolean;
 }
 
 export class ZoomHandoff {
-  private readonly tracked = new Map<string, TrackedPane>();
+  private readonly known = new Map<string, KnownPane>();
+  /** Panes spawned by this process before the first poll could see them. */
+  private readonly pendingSpawns = new Set<string>();
   /** Herdr's pane order at the last poll; gives the "next pane" after a close. */
   private lastOrder: string[] = [];
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -50,12 +67,12 @@ export class ZoomHandoff {
   ) {}
 
   /**
-   * Start watching a pane. `zoomed` is true for a freshly spawned child: the
-   * spawn just zoomed it, and a startup failure may close it before the first
-   * poll could observe the zoom.
+   * Make sure the watcher runs. A freshly spawned child is zoomed by the
+   * spawn itself; remember that so a startup failure that closes the pane
+   * before the first poll still triggers a handoff.
    */
-  track(paneId: string, zoomed = true): void {
-    this.tracked.set(paneId, { tabId: undefined, zoomed });
+  track(paneId: string): void {
+    this.pendingSpawns.add(paneId);
     if (this.timer) return;
     this.timer = setInterval(() => void this.tick(), this.intervalMs);
     // Unref'd: a watcher must never keep the parent process alive.
@@ -82,11 +99,26 @@ export class ZoomHandoff {
     const previousOrder = this.lastOrder;
     this.lastOrder = panes.map((pane) => pane.paneId);
 
-    const closedWhileZoomed: Array<{ paneId: string; tabId: string | undefined }> = [];
-    for (const [paneId, state] of [...this.tracked]) {
+    // Learn subagent panes, whichever process spawned them.
+    for (const pane of panes) {
+      const spawnedHere = this.pendingSpawns.delete(pane.paneId);
+      if (!spawnedHere && !isSubagentSession(pane.sessionFile)) continue;
+      const entry = this.known.get(pane.paneId);
+      if (entry) entry.tabId = pane.tabId;
+      else this.known.set(pane.paneId, { tabId: pane.tabId, zoomed: spawnedHere });
+    }
+
+    // A spawn that vanished before the first poll has no known tab, so no
+    // handoff is possible; just stop remembering it.
+    for (const paneId of [...this.pendingSpawns]) {
+      if (!live.has(paneId)) this.pendingSpawns.delete(paneId);
+    }
+
+    const closedWhileZoomed: Array<{ paneId: string; tabId: string }> = [];
+    for (const [paneId, state] of [...this.known]) {
       const pane = live.get(paneId);
       if (!pane) {
-        this.tracked.delete(paneId);
+        this.known.delete(paneId);
         if (state.zoomed) closedWhileZoomed.push({ paneId, tabId: state.tabId });
         continue;
       }
@@ -108,21 +140,20 @@ export class ZoomHandoff {
       await this.handOff(closed, previousOrder, live);
     }
 
-    if (this.tracked.size === 0 && this.timer) {
+    // Nothing left to watch: stop. The next spawn (or a nested process's
+    // spawn) starts a watcher again.
+    if (this.known.size === 0 && this.pendingSpawns.size === 0 && this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
     }
   }
 
-  /** Zoom the next tracked pane of the same tab, in Herdr's pane order. */
+  /** Zoom the next known subagent pane of the same tab, in Herdr's pane order. */
   private async handOff(
-    closed: { paneId: string; tabId: string | undefined },
+    closed: { paneId: string; tabId: string },
     previousOrder: string[],
     live: Map<string, { paneId: string; tabId: string }>,
   ): Promise<void> {
-    // Without the tab we cannot tell a sibling from an unrelated pane.
-    if (!closed.tabId) return;
-
     // Start after the closed pane's old position and wrap around, so closing
     // the second of three panes shows the third, and closing the last shows
     // the first.
@@ -132,7 +163,7 @@ export class ZoomHandoff {
       : [...previousOrder.slice(start + 1), ...previousOrder.slice(0, start)];
 
     for (const paneId of rotated) {
-      const state = this.tracked.get(paneId);
+      const state = this.known.get(paneId);
       if (!state || live.get(paneId)?.tabId !== closed.tabId) continue;
       try {
         await this.cli.paneZoom(paneId);

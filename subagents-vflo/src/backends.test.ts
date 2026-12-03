@@ -166,6 +166,8 @@ describe("createBackend selection", () => {
   it("uses the Herdr backend inside a Herdr workspace", async () => {
     vi.stubEnv(HERDR_ENV_VAR, "1");
     vi.stubEnv(HERDR_PANE_ID_VAR, "wJ:pH");
+    // Cancel verifies the pane is gone, so the fake must forget closed panes.
+    let closed = false;
     const fake: HerdrClient = {
       paneSplit: async () => ({ paneId: "wJ:p1" }),
       paneZoom: async () => {},
@@ -173,8 +175,9 @@ describe("createBackend selection", () => {
       agentWait: async () => {},
       agentGet: async () => ({ agentStatus: "idle", lifecycleHookAuthority: true }),
       agentPrompt: async () => {},
-      paneGet: async () => ({ state: "exists" as const, agentStatus: "working" }),
-      paneClose: async () => {},
+      paneGet: async () => (closed ? { state: "gone" as const } : { state: "exists" as const, agentStatus: "working" }),
+      paneClose: async () => { closed = true; },
+      paneSendKeys: async () => {},
       paneLayout: async () => [{ paneId: "wJ:pH", width: 216 }],
       paneList: async () => [],
       paneIsZoomed: async () => false,

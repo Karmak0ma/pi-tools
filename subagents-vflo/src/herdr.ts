@@ -316,13 +316,18 @@ export interface HerdrClient {
   paneGet(paneId: string): Promise<{ state: "exists" | "gone"; agentStatus?: string }>;
   /** Close a pane (kills its process). Tolerates an already-closed pane. */
   paneClose(paneId: string): Promise<void>;
+  /**
+   * Press keys in a pane, as a user would (`esc` is Escape). Used to pause a
+   * subagent: Escape interrupts Pi's current turn without ending Pi.
+   */
+  paneSendKeys(paneId: string, keys: string[]): Promise<void>;
   /** Pane rectangles for the tab containing paneId, used to pick a split direction. */
   paneLayout(paneId: string): Promise<Array<{ paneId: string; width?: number; height?: number }>>;
   /**
    * Every pane in the Herdr session, in Herdr's own order, in ONE call.
    * `focused` is true for the single pane the user is looking at.
    */
-  paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>>;
+  paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean; sessionFile?: string }>>;
   /** True when paneId is the zoomed (full-screen) pane of its tab right now. */
   paneIsZoomed(paneId: string): Promise<boolean>;
 }
@@ -431,6 +436,19 @@ export class HerdrCli implements HerdrClient {
     }
   }
 
+  async paneSendKeys(paneId: string, keys: string[]): Promise<void> {
+    const res = await this.run(["pane", "send-keys", paneId, ...keys], DEFAULT_COMMAND_TIMEOUT_MS);
+    // Not parseCliResult: that requires a JSON success payload, and this
+    // command's success output was not verified against a live server (doing
+    // so would press keys in a real pane). An error envelope or a non-zero
+    // exit is still a failure; a zero exit without JSON counts as success.
+    const errorEnvelope = findEnvelope(res.stdout, hasErrorPayload) ?? findEnvelope(res.stderr, hasErrorPayload);
+    if (errorEnvelope) throw envelopeError("pane send-keys", errorEnvelope.error);
+    if (res.exitCode !== 0) {
+      throw new Error(`herdr pane send-keys failed (exit ${res.exitCode}): ${firstLine(res.stderr || res.stdout) || "no output"}`);
+    }
+  }
+
   async paneLayout(paneId: string): Promise<Array<{ paneId: string; width?: number; height?: number }>> {
     const result = parseCliResult("pane layout", await this.run(["pane", "layout", "--pane", paneId], DEFAULT_COMMAND_TIMEOUT_MS));
     const panes = result?.layout?.panes;
@@ -444,13 +462,20 @@ export class HerdrCli implements HerdrClient {
       }));
   }
 
-  async paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>> {
+  async paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean; sessionFile?: string }>> {
     const result = parseCliResult("pane list", await this.run(["pane", "list"], DEFAULT_COMMAND_TIMEOUT_MS));
     const panes = result?.panes;
     if (!Array.isArray(panes)) return [];
     return panes
       .filter((pane: any) => typeof pane?.pane_id === "string" && typeof pane?.tab_id === "string")
-      .map((pane: any) => ({ paneId: pane.pane_id as string, tabId: pane.tab_id as string, focused: pane.focused === true }));
+      .map((pane: any) => ({
+        paneId: pane.pane_id as string,
+        tabId: pane.tab_id as string,
+        focused: pane.focused === true,
+        // Lets callers recognize subagent panes spawned by other Pi processes.
+        ...(pane.agent_session?.kind === "path" && typeof pane.agent_session.value === "string"
+          ? { sessionFile: pane.agent_session.value } : {}),
+      }));
   }
 
   async paneIsZoomed(paneId: string): Promise<boolean> {

@@ -23,9 +23,11 @@ import {
   type ChildExtensionUIResponse,
 } from "./rpc-extension-ui.js";
 import {
+  cancelModeOf,
   contextTokensFromUsage,
   emptyUsage,
   MAX_NESTING_DEPTH,
+  type CancelMode,
   type SubagentLifecycleState,
   type TaskUsage,
   type ThinkingLevel,
@@ -49,6 +51,33 @@ export function currentNestingDepth(env: NodeJS.ProcessEnv = process.env): numbe
   const parsed = Number.parseInt(env[NESTING_DEPTH_ENV] ?? "", 10);
   if (!Number.isFinite(parsed) || parsed < 0) return 0;
   return parsed;
+}
+
+/**
+ * Time one pause step may take: the child must interrupt its turn and become
+ * idle. Escape usually takes effect in well under a second; the margin is
+ * for a slow tool that must notice its abort signal.
+ */
+export const PAUSE_STEP_TIMEOUT_MS = 15_000;
+
+/**
+ * Budget for pausing one child, scaled by the levels that can sit below it.
+ *
+ * WHY scaled: a paused child whose turn waits on a blocking subagent call
+ * cannot finish its own turn until it has paused (or, after a timeout,
+ * killed) its own child, and so on down the tree. With one flat budget the
+ * parent would give up exactly while a deeper level is still escalating,
+ * and kill a tree that was about to pause cleanly. Each level below adds one
+ * pause step plus that level's kill time.
+ */
+export function pauseTimeoutForChild(
+  stepMs: number,
+  killMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const childDepth = currentNestingDepth(env) + 1;
+  const levelsBelow = Math.max(0, MAX_NESTING_DEPTH - childDepth);
+  return stepMs + levelsBelow * (stepMs + killMs);
 }
 
 /**
@@ -176,6 +205,17 @@ export interface ChildRunResult {
   finalOutput: string;
   stopReason?: string;
   errorMessage?: string;
+  /**
+   * Set when a cancel could not confirm that the child (tree) is gone. The
+   * task must then not be presented as cleanly aborted.
+   */
+  terminationError?: string;
+  /**
+   * The parent paused this request (CancelMode "pause") and the child
+   * stopped cleanly: its history ends at an interrupted turn and the
+   * request can be continued. Absent when the pause escalated to a kill.
+   */
+  paused?: boolean;
   model?: string;
   toolCalls: Array<{ name: string; argsPreview: string }>;
 }
@@ -228,6 +268,8 @@ export interface RunChildOptions {
   continueFrom?: string;
   /** Test seam for deterministic JSONL transport tests; production uses spawn. */
   spawnProcess?: typeof spawn;
+  /** Pause budget before escalating to kill; default pauseTimeoutForChild(). */
+  pauseTimeoutMs?: number;
   signal?: AbortSignal;
   onEvent?: (event: any) => void;
   onExtensionUIRequest?: (
@@ -365,6 +407,12 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
   let buffer = "";
   let processExited = false;
   let wasAborted = false;
+  let pauseRequested = false;
+  let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  // The prompt command is acknowledged only once Pi has accepted it. Before
+  // that, an RPC abort can arrive while no run exists yet, do nothing, and
+  // let the task run in full; so a pause before acknowledgement kills.
+  let promptAccepted = false;
   let initialSettled = false;
   let resolveInitial!: (value: ChildRunResult) => void;
   let resolveClosed!: () => void;
@@ -463,7 +511,7 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
   const settleInitial = () => {
     if (initialSettled) return;
     initialSettled = true;
-    if (signal) signal.removeEventListener("abort", abortProcess);
+    if (signal) signal.removeEventListener("abort", onSignalAbort);
     resolveInitial(result);
   };
 
@@ -472,17 +520,16 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     pendingResponses.clear();
   };
 
-  const sendCommand = (message: string, delivery: ChildMessageDelivery): Promise<void> => {
+  const sendCommand = (message: string, delivery: ChildMessageDelivery): Promise<void> =>
+    sendRpc({ type: commandName(delivery), message });
+
+  const sendRpc = (body: Record<string, unknown>): Promise<void> => {
     if (processExited || !proc.stdin || proc.stdin.destroyed) {
       return Promise.reject(new Error("Subagent process is no longer running"));
     }
 
     const id = `subagent-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const command = {
-      id,
-      type: commandName(delivery),
-      message,
-    };
+    const command = { id, ...body };
 
     return new Promise<void>((resolve, reject) => {
       pendingResponses.set(id, { resolve, reject });
@@ -495,14 +542,45 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     });
   };
 
-  const abortProcess = () => {
-    if (processExited) return;
+  const killProcess = () => {
+    if (processExited || wasAborted) return;
     wasAborted = true;
+    pauseTimer = clearTimeout(pauseTimer) as undefined;
     proc.kill("SIGTERM");
     setTimeout(() => {
       if (!processExited) proc.kill("SIGKILL");
-    }, 5000);
+    }, 5000).unref?.();
   };
+
+  /**
+   * Pause = RPC `abort`, the same action as Escape in an interactive Pi.
+   * The run then ends with an "aborted" turn and `agent_settled`, the normal
+   * path below closes stdin, and the child exits with its history intact,
+   * so the request can be continued from that history. A child that does
+   * not settle within the budget is killed.
+   */
+  const pauseProcess = () => {
+    if (processExited || wasAborted || pauseRequested) return;
+    if (!promptAccepted || initialSettled) {
+      // Nothing to keep yet, or the run already settled and the process is
+      // closing anyway: a kill loses nothing.
+      killProcess();
+      return;
+    }
+    pauseRequested = true;
+    pauseTimer = setTimeout(() => {
+      onStderr?.("Subagent did not pause in time; killing it\n");
+      killProcess();
+    }, options.pauseTimeoutMs ?? pauseTimeoutForChild(PAUSE_STEP_TIMEOUT_MS, 5000));
+    pauseTimer.unref?.();
+    void sendRpc({ type: "abort" }).catch(() => killProcess());
+  };
+
+  const abortProcess = (mode: CancelMode = "kill") => {
+    if (mode === "pause") pauseProcess();
+    else killProcess();
+  };
+  const onSignalAbort = () => abortProcess(cancelModeOf(signal));
 
   const control: SubagentProcessControl = {
     sendMessage: sendCommand,
@@ -654,7 +732,13 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     // normal stop has been observed, the task is complete even if the
     // transport closes noisily. Otherwise this records terminal closure or
     // failure instead of leaving the parent request pending.
+    pauseTimer = clearTimeout(pauseTimer) as undefined;
     finalizeChildResult(result, wasAborted, collectedStderr);
+    // Clean pause: the run settled on the abort and the process exited by
+    // itself. A run that completed first stays completed (nothing to resume).
+    // Only an aborted turn proves that the abort stopped the run; an error
+    // end (for example) means the run ended for another reason.
+    if (pauseRequested && !wasAborted && result.stopReason === "aborted") result.paused = true;
     rejectPending(new Error(result.errorMessage || "Subagent process exited"));
     onProcessExit?.(code);
     resolveClosed();
@@ -677,12 +761,13 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
   onProcessReady?.(proc, control);
 
   if (signal) {
-    if (signal.aborted) abortProcess();
-    else signal.addEventListener("abort", abortProcess, { once: true });
+    if (signal.aborted) abortProcess("kill");
+    else signal.addEventListener("abort", onSignalAbort, { once: true });
   }
 
   try {
     await sendCommand(taskText, "prompt");
+    promptAccepted = true;
     await initialResult;
 
     // Closing stdin tells RPC mode to shut down cleanly once the agent is
@@ -696,9 +781,13 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     return result;
   } catch (error) {
     result.errorMessage = error instanceof Error ? error.message : String(error);
-    abortProcess();
+    killProcess();
     await initialResult;
     await processClosed;
+    // A parent kill can land here (the pending prompt command is rejected).
+    // A killed task is continuable from its history, so report the file.
+    const files = await discoverSessionFiles(sessionDir).catch(() => []);
+    if (files.length === 1) result.sessionFile = files[0];
     return result;
   } finally {
     // Keep the session directory and its JSONL history in /tmp. Only the

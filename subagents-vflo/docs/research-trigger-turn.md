@@ -16,7 +16,7 @@ Sources: [Pi Extensions docs, “Events and concurrency”](https://pi.dev/docs/
 
 ## Relevance to subagents-vflo
 
-- The extension already sends asynchronous child results from `src/index.ts::pushBackgroundResults` using `pi.sendMessage` with `{ triggerTurn: true, deliverAs: "followUp" }`. Therefore, when the parent is idle, the result-triggered parent run now goes through `before_agent_start`. Any loaded hooks that modify prompt sections, tools, or guidelines can apply to that run too.
+- The extension already sends asynchronous child results from `src/index.ts::pushBackgroundResults` using `pi.sendMessage` with `{ triggerTurn: true, deliverAs: "steer" }` (it was `"followUp"` until the duplicate-delivery fix; see the comment there). Therefore, when the parent is idle, the result-triggered parent run now goes through `before_agent_start`. Any loaded hooks that modify prompt sections, tools, or guidelines can apply to that run too.
 - This repository does not register a `before_agent_start` handler. No new handler or code change is needed for the extension's current behavior. A future result-specific hook could inspect the custom message, but it must not assume `event.prompt` exists.
 - Startup concurrency changes delivery timing: a second result message arriving while a trigger run is still starting joins that run, rather than waiting for a later turn. This does not change `BackgroundDeliveries`' exactly-once bookkeeping, but the comment above `pushBackgroundResults` should describe this startup case as well as ordinary busy-turn follow-up.
 - `asyncAvailable()` in `src/index.ts` requires `ctx.mode === "tui"` and nesting depth zero. A Herdr child has positive nesting depth, so it cannot use this extension's async push path.
@@ -29,4 +29,4 @@ The installed managed Herdr Pi extension, `/home/vflores/.pi/agent/extensions/he
 
 ## Practical guidance
 
-No code change is recommended for this feature alone. Existing user extensions with `before_agent_start` should handle both event variants. For subagents-vflo, clarify the `pushBackgroundResults` timing comment when making a related edit; keep the current `triggerTurn` and `deliverAs: "followUp"` behavior unless a separate delivery-policy change is intended.
+No code change is recommended for this feature alone. Existing user extensions with `before_agent_start` should handle both event variants. For subagents-vflo, clarify the `pushBackgroundResults` timing comment when making a related edit; keep `triggerTurn`. Delivery later moved from `"followUp"` to `"steer"`: a `followUp` was held until the busy parent's whole run ended, so the parent pulled the same result with `subagent_wait` and then received it a second time.

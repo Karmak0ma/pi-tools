@@ -59,6 +59,7 @@ class CountingFake implements HerdrClient {
     return { state: "exists" as const, agentStatus: "working" };
   };
   paneClose = async () => {};
+  paneSendKeys = async () => {};
   paneLayout = async () => [];
   paneList = async () => [];
   paneIsZoomed = async () => false;

@@ -9,6 +9,7 @@ import type { ChildProcess } from "node:child_process";
 import type { ActiveChildToolCall } from "./rpc-extension-ui.js";
 import {
   type AgentSource,
+  type CancelMode,
   type LiveTaskSummary,
   type TaskStatus,
   type TaskUsage,
@@ -20,7 +21,12 @@ export type ChildMessageDelivery = "prompt" | "steer";
 
 export interface SubagentProcessControl {
   sendMessage(message: string, delivery: ChildMessageDelivery): Promise<void>;
-  abort(): void;
+  /**
+   * Stop the running request. Without a mode this means kill: callers that
+   * do not choose (session cleanup) must stop everything. A kill after a
+   * pause that is still in progress escalates that pause.
+   */
+  abort(mode?: CancelMode): void;
 }
 
 // ─── Subagent Tracker ────────────────────────────────────────────────────────
@@ -31,7 +37,8 @@ export interface SubagentProcessControl {
  * Abort flows through control (which cancels pending dialogs first); a child
  * without control is signalled directly. SIGTERM escalates to SIGKILL after
  * 5s so shutdown always terminates, and `done` fires exactly once.
- * Herdr controls detach observation without closing their user-owned pane.
+ * Session cleanup always kills (see CancelMode): nothing may keep running
+ * after its parent session ends.
  */
 function killChildProcess(proc: ChildProcess, control: SubagentProcessControl | undefined, done: () => void): void {
   let exited = false;
@@ -48,7 +55,7 @@ function killChildProcess(proc: ChildProcess, control: SubagentProcessControl | 
   proc.once("close", onExit);
   proc.once("error", onExit);
 
-  control?.abort();
+  control?.abort("kill");
   if (!control) proc.kill("SIGTERM");
   setTimeout(() => {
     if (!exited) {
@@ -127,8 +134,8 @@ export class SubagentTracker {
     // Shut down every live child during session cleanup, including children
     // that are between an agent-settled event and their RPC process close.
     // RPC children are killed only while their process is live. Herdr controls
-    // detach the parent observation but deliberately leave the interactive
-    // pane open; Herdr pane closure is owned by startup/fallback safety paths.
+    // stop a still-running request (closing its pane tree); a request that
+    // already completed ignores abort, so idle reusable panes stay open.
     const liveInstances = Array.from(this.instances.values()).filter(
       (i) => (i.process ? i.process.exitCode === null : !!i.control),
     );
@@ -141,10 +148,9 @@ export class SubagentTracker {
       for (const instance of liveInstances) {
         const proc = instance.process;
         if (!proc) {
-          // Pane-hosted child (Herdr): abort detaches observation without
-          // closing the user-owned pane. Fire-and-forget because Herdr does
-          // not expose a process handle to await here.
-          instance.control?.abort();
+          // Pane-hosted child (Herdr): abort starts pane-tree termination.
+          // Not awaited here; the task manager awaits the task results.
+          instance.control?.abort("kill");
           done();
           continue;
         }
