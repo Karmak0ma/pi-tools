@@ -68,7 +68,7 @@ describe("subagent continuation tool", () => {
       // ancestor; the parent needs that id for its next follow-up.
       expect(sendMessage.mock.calls[1][0].details.taskIds).toEqual(third.details.taskIds);
       expect(sendMessage.mock.calls[1][0].content).toContain("answer 3");
-      expect(sendMessage.mock.calls[1][1]).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+      expect(sendMessage.mock.calls[1][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
 
       const fourth = await call("subagent_continue", {
         taskId: third.details.taskIds[0], task: "fourth", async: true,

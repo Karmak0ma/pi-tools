@@ -293,9 +293,15 @@ export default function (pi: ExtensionAPI) {
   // ─── Background results ──────────────────────────────────────────────────
 
   /**
-   * Push the results of one async call to the parent. followUp: a busy
-   * parent gets it after its current turn (no interruption of its work); an
-   * idle parent starts a new turn with it (triggerTurn).
+   * Push the results of one async call to the parent. An idle parent starts
+   * a new turn with it (triggerTurn).
+   *
+   * A busy parent gets it as "steer": after its current tool calls, before
+   * its next model request. Running tools are not interrupted. NOT
+   * "followUp": that holds the message until the parent's whole run ends,
+   * which can be hours. Meanwhile the model cannot see the result, so it
+   * pulled the same result with subagent_wait, and the queued copy then
+   * arrived as a confusing duplicate when the run ended.
    */
   const pushBackgroundResults = (results: BackgroundResult[], sessionFile: string | undefined): void => {
     const deliveryId = `delivery-${++deliverySequence}`;
@@ -315,7 +321,7 @@ export default function (pi: ExtensionAPI) {
           display: true,
           details: { ...built.details, taskIds, deliveryId } satisfies PersistedSubagentToolDetails,
         },
-        { triggerTurn: true, deliverAs: "followUp" },
+        { triggerTurn: true, deliverAs: "steer" },
       );
       // The declared type is void, but the runtime returns a promise; do not
       // let a late rejection become an unhandled rejection.
