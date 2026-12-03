@@ -322,7 +322,7 @@ export interface HerdrClient {
    * Every pane in the Herdr session, in Herdr's own order, in ONE call.
    * `focused` is true for the single pane the user is looking at.
    */
-  paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>>;
+  paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean; sessionFile?: string }>>;
   /** True when paneId is the zoomed (full-screen) pane of its tab right now. */
   paneIsZoomed(paneId: string): Promise<boolean>;
 }
@@ -444,13 +444,20 @@ export class HerdrCli implements HerdrClient {
       }));
   }
 
-  async paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean }>> {
+  async paneList(): Promise<Array<{ paneId: string; tabId: string; focused: boolean; sessionFile?: string }>> {
     const result = parseCliResult("pane list", await this.run(["pane", "list"], DEFAULT_COMMAND_TIMEOUT_MS));
     const panes = result?.panes;
     if (!Array.isArray(panes)) return [];
     return panes
       .filter((pane: any) => typeof pane?.pane_id === "string" && typeof pane?.tab_id === "string")
-      .map((pane: any) => ({ paneId: pane.pane_id as string, tabId: pane.tab_id as string, focused: pane.focused === true }));
+      .map((pane: any) => ({
+        paneId: pane.pane_id as string,
+        tabId: pane.tab_id as string,
+        focused: pane.focused === true,
+        // Lets callers recognize subagent panes spawned by other Pi processes.
+        ...(pane.agent_session?.kind === "path" && typeof pane.agent_session.value === "string"
+          ? { sessionFile: pane.agent_session.value } : {}),
+      }));
   }
 
   async paneIsZoomed(paneId: string): Promise<boolean> {
