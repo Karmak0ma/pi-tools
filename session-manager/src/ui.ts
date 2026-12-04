@@ -376,6 +376,11 @@ export function createSessionsComponent(
       else if (down) previewScroll = Math.max(0, previewScroll - 1);
       else if (pageUp) previewScroll += halfPage();
       else if (pageDown) previewScroll = Math.max(0, previewScroll - halfPage());
+      // previewScroll counts lines up from the end, so "top" is a huge value.
+      // renderPreview clamps it to the real maximum. Going to the top renders
+      // every block once; this is the only way to know where the top is.
+      else if (data === "g") previewScroll = Number.MAX_SAFE_INTEGER;
+      else if (data === "G") previewScroll = 0;
       else return;
       return render();
     }
@@ -390,6 +395,12 @@ export function createSessionsComponent(
       else moveList(up ? -1 : 1);
     } else if (pageUp || pageDown) {
       const delta = (pageUp ? -1 : 1) * halfPage();
+      if (focus === "folders") moveFolder(delta);
+      else moveList(delta);
+    } else if (data === "g" || data === "G") {
+      // Jump to the first or last entry of the focused pane. The move helpers
+      // clamp, so a large delta is enough and keeps one code path.
+      const delta = data === "g" ? -Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
       if (focus === "folders") moveFolder(delta);
       else moveList(delta);
     } else if (matchesKey(data, Key.left) || data === "h") {
@@ -616,11 +627,13 @@ export function createSessionsComponent(
     const keys = (focus === "preview" ? [
       [`↑↓/jk`, "scroll"],
       [`PgUp/PgDn`, "half page"],
+      [`g/G`, "top/bottom"],
       [`Enter`, "open"],
       [`←/Esc`, "back to list"],
     ] : [
       [`↑↓/jk`, "navigate"],
       [`PgUp/PgDn`, "half page"],
+      [`g/G`, "first/last"],
       [`→`, "read session"],
       [`Enter`, "open"],
       [`←`, "folders"],
