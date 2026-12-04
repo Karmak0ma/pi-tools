@@ -1,6 +1,6 @@
 # session-manager
 
-`/sessions` opens a full-screen session browser for every folder:
+`/manager` opens a full-screen session browser for every folder:
 
 - folders pane (`All` plus each session folder), session list with last activity, and a preview of the last assistant reply with metadata;
 - fuzzy search on titles ([uFuzzy](https://github.com/leeoniya/uFuzzy)) and word search in the session text;
@@ -27,7 +27,8 @@ It also gives each new session a short title made by a small model from the firs
 
 ## Why not `/resume` and `pi -r`
 
-Pi handles both before extensions run and has no hook to replace that picker. This extension adds `/sessions` instead.
+Pi handles both before extensions run and has no hook to replace that picker. This extension adds `/manager` instead.
+The name is not `/sessions` because Pi already has `/session`, and the two are easy to confuse.
 
 ## Titles
 

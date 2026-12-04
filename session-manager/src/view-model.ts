@@ -1,5 +1,5 @@
 /**
- * Pure list logic for the /sessions screen: titles, folders, filters,
+ * Pure list logic for the /manager screen: titles, folders, filters,
  * search ranking, sorting and the parent/subagent tree. No I/O and no TUI,
  * so it is easy to test.
  */

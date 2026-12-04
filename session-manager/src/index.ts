@@ -1,7 +1,7 @@
 /**
- * session-manager: a /sessions browser and short generated session titles.
+ * session-manager: a /manager browser and short generated session titles.
  *
- * Why /sessions and not /resume: Pi handles `/resume` and `pi -r` itself,
+ * Why /manager and not /resume: Pi handles `/resume` and `pi -r` itself,
  * before extension commands run, and offers no hook to replace that picker.
  * The user chose a separate command over patching Pi internals.
  *
@@ -53,7 +53,7 @@ export default function sessionManager(pi: ExtensionAPI): void {
           // ctx is stale (throws) if the user switched session meanwhile.
           if (ctx.sessionManager.getSessionId() === id && !pi.getSessionName()) pi.setSessionName(title);
         } catch {
-          // The index still has the title; /sessions shows it.
+          // The index still has the title; /manager shows it.
         }
       })
       .catch((error) => {
@@ -68,11 +68,11 @@ export default function sessionManager(pi: ExtensionAPI): void {
       .finally(() => inflight.delete(id));
   });
 
-  pi.registerCommand("sessions", {
+  pi.registerCommand("manager", {
     description: "Browse, search, archive, rename and delete sessions in all folders",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") {
-        ctx.ui.notify("/sessions needs the interactive TUI", "error");
+        ctx.ui.notify("/manager needs the interactive TUI", "error");
         return;
       }
       store.reload();
