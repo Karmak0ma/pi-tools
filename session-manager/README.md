@@ -13,7 +13,9 @@ It also gives each new session a short title made by a small model from the firs
 | Key | Action |
 |---|---|
 | `↑↓` / `jk` | move |
-| `→` / `Enter` | open session (from folders: go to list) |
+| `PgUp` `PgDn` | move half a page |
+| `Enter` | open session (from folders: go to list) |
+| `→` | read the whole session in the right pane (from folders: go to list) |
 | `←` | folders pane |
 | `/` | search (Enter keeps the filter, Esc clears) |
 | `a` | archive / unarchive |
@@ -22,8 +24,11 @@ It also gives each new session a short title made by a small model from the firs
 | `Space` | fold / unfold subagents |
 | `n` | new session |
 | `s` `.` `c` `t` | sort, show archived, this folder, show subagents |
-| `Shift+↑↓` / `KJ` | scroll preview |
 | `Esc` | clear search, then close |
+
+In the session pane (`→`): `↑↓`/`jk` scroll one line, `PgUp` `PgDn` scroll half a page, `Enter` opens the session, `←`/`Esc` go back to the list. It shows the active branch: your messages, assistant text, and one line per tool call. Thinking and tool results are left out.
+
+The pane reads the session file only when you press `→`, and keeps it in memory only while the pane has focus. Nothing is copied to disk. The file is streamed, so very large sessions (hundreds of MB, mostly tool results) load in about a second.
 
 ## Why not `/resume` and `pi -r`
 

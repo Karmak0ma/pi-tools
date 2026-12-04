@@ -22,6 +22,7 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import type { Catalog } from "./catalog.ts";
+import { loadConversation, type Block } from "./conversation.ts";
 import { loadPreview } from "./preview.ts";
 import type { SessionMeta } from "./scan.ts";
 import type { SessionStore } from "./store.ts";
@@ -50,7 +51,8 @@ export interface PickerDeps {
   deleteSession(meta: SessionMeta): Promise<DeleteResult>;
 }
 
-type Focus = "folders" | "list";
+/** "preview" = the right pane shows the whole conversation and takes the arrow keys. */
+type Focus = "folders" | "list" | "preview";
 type Mode = "normal" | "search" | "rename";
 
 interface PreviewEntry {
@@ -99,6 +101,16 @@ export function createSessionsComponent(
   let listScroll = 0;
   /** Lines scrolled up from the bottom of the preview. 0 = show the end. */
   let previewScroll = 0;
+  /** Body height of the last render; PgUp/PgDn move half of it. */
+  let paneHeight = 20;
+  /**
+   * Whole conversation of the session in the focused preview. One slot
+   * only, dropped when focus leaves the preview: the session file stays the
+   * only copy (see conversation.ts).
+   */
+  let convo: { path: string; abort: AbortController; blocks?: Block[]; error?: string } | undefined;
+  /** Rendered lines per block index, valid for one width. */
+  let convoLines: { width: number; lines: Map<number, readonly string[]> } | undefined;
   let notice: { text: string; level: "info" | "error" } | undefined;
   /**
    * Path of the session waiting for a second `d`. A path and not a row
@@ -215,6 +227,46 @@ export function createSessionsComponent(
     previewScroll = 0;
   }
 
+  const halfPage = () => Math.max(1, Math.floor(paneHeight / 2));
+
+  function focusPreview(): void {
+    const row = selected();
+    if (!row) return;
+    focus = "preview";
+    previewScroll = 0;
+    closeConversation();
+    const c: NonNullable<typeof convo> = { path: row.meta.path, abort: new AbortController() };
+    convo = c;
+    loadConversation(c.path, c.abort.signal).then(
+      (blocks) => {
+        c.blocks = blocks;
+        if (convo === c) render();
+      },
+      (error) => {
+        if (c.abort.signal.aborted) return; // The user left; not an error.
+        c.error = String(error);
+        if (convo === c) render();
+      },
+    );
+  }
+
+  function closeConversation(): void {
+    convo?.abort.abort(); // Stops a read that is still streaming.
+    convo = undefined;
+    convoLines = undefined;
+  }
+
+  function leavePreview(): void {
+    focus = "list";
+    previewScroll = 0;
+    closeConversation();
+  }
+
+  function openSelected(): void {
+    const row = selected();
+    if (row) done({ action: "open", path: row.meta.path });
+  }
+
   function toggleArchive(): void {
     const row = selected();
     if (!row) return;
@@ -313,7 +365,20 @@ export function createSessionsComponent(
 
     const up = keybindings.matches(data, "tui.select.up") || data === "k";
     const down = keybindings.matches(data, "tui.select.down") || data === "j";
+    const pageUp = keybindings.matches(data, "tui.select.pageUp");
+    const pageDown = keybindings.matches(data, "tui.select.pageDown");
     if (matchesKey(data, Key.ctrl("c"))) return done(undefined);
+    if (focus === "preview") {
+      // Arrows scroll the conversation here; only Enter opens the session.
+      if (keybindings.matches(data, "tui.select.cancel") || matchesKey(data, Key.left) || data === "h") leavePreview();
+      else if (keybindings.matches(data, "tui.select.confirm")) return openSelected();
+      else if (up) previewScroll += 1;
+      else if (down) previewScroll = Math.max(0, previewScroll - 1);
+      else if (pageUp) previewScroll += halfPage();
+      else if (pageDown) previewScroll = Math.max(0, previewScroll - halfPage());
+      else return;
+      return render();
+    }
     if (keybindings.matches(data, "tui.select.cancel")) {
       // Esc first clears an active search, then closes.
       if (filters.query) {
@@ -323,22 +388,18 @@ export function createSessionsComponent(
     } else if (up || down) {
       if (focus === "folders") moveFolder(up ? -1 : 1);
       else moveList(up ? -1 : 1);
-    } else if (keybindings.matches(data, "tui.select.pageUp")) {
-      moveList(-10);
-    } else if (keybindings.matches(data, "tui.select.pageDown")) {
-      moveList(10);
-    } else if (matchesKey(data, Key.shift("up")) || data === "K") {
-      previewScroll += 3;
-    } else if (matchesKey(data, Key.shift("down")) || data === "J") {
-      previewScroll = Math.max(0, previewScroll - 3);
+    } else if (pageUp || pageDown) {
+      const delta = (pageUp ? -1 : 1) * halfPage();
+      if (focus === "folders") moveFolder(delta);
+      else moveList(delta);
     } else if (matchesKey(data, Key.left) || data === "h") {
       focus = "folders";
-    } else if (matchesKey(data, Key.right) || data === "l" || keybindings.matches(data, "tui.select.confirm")) {
+    } else if (matchesKey(data, Key.right) || data === "l") {
       if (focus === "folders") focus = "list";
-      else {
-        const row = selected();
-        if (row) return done({ action: "open", path: row.meta.path });
-      }
+      else focusPreview();
+    } else if (keybindings.matches(data, "tui.select.confirm")) {
+      if (focus === "folders") focus = "list";
+      else return openSelected();
     } else if (data === "/") {
       mode = "search";
       focus = "list";
@@ -370,6 +431,8 @@ export function createSessionsComponent(
     } else if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
       // Arrows move the list while typing, so the user need not leave search.
       moveList(matchesKey(data, Key.up) ? -1 : 1);
+    } else if (keybindings.matches(data, "tui.select.pageUp") || keybindings.matches(data, "tui.select.pageDown")) {
+      moveList((keybindings.matches(data, "tui.select.pageUp") ? -1 : 1) * halfPage());
     } else {
       const before = input.getValue();
       input.handleInput(data);
@@ -477,6 +540,45 @@ export function createSessionsComponent(
     return lines;
   }
 
+  /** Lines of one conversation block, rendered once per width. */
+  function blockLines(index: number, block: Block, width: number): readonly string[] {
+    if (!convoLines || convoLines.width !== width) convoLines = { width, lines: new Map() };
+    let lines = convoLines.lines.get(index);
+    if (!lines) {
+      if (block.kind === "tool") lines = [truncateToWidth(theme.fg("dim", `  → ${block.text}`), width)];
+      else {
+        const md = new Markdown(block.text, 1, 0, getMarkdownTheme()).render(width);
+        lines = block.kind === "user" ? ["", theme.fg("accent", theme.bold(" › You")), ...md] : ["", ...md];
+      }
+      convoLines.lines.set(index, lines);
+    }
+    return lines;
+  }
+
+  /**
+   * The last `need` lines (or more) of the conversation. Renders blocks from
+   * the end only as far as the scroll position needs: Markdown for a long
+   * session is slow, and most of it is never looked at.
+   */
+  function conversationTail(blocks: Block[], width: number, need: number): string[] {
+    const parts: (readonly string[])[] = [];
+    let count = 0;
+    for (let i = blocks.length - 1; i >= 0 && count < need; i--) {
+      const lines = blockLines(i, blocks[i], width);
+      parts.push(lines);
+      count += lines.length;
+    }
+    return parts.reverse().flat();
+  }
+
+  function conversationBody(width: number, need: number): readonly string[] {
+    if (!convo) return [];
+    if (convo.error) return [theme.fg("error", convo.error)];
+    if (!convo.blocks) return [theme.fg("dim", "Loading conversation…")];
+    if (convo.blocks.length === 0) return [theme.fg("dim", "(no messages)")];
+    return conversationTail(convo.blocks, width, need);
+  }
+
   function renderPreview(width: number, height: number): string[] {
     const row = selected();
     if (!row) return [];
@@ -490,10 +592,15 @@ export function createSessionsComponent(
       field("Model", m.model ?? "-"),
       field("Tokens", `${formatTokens(m.tokensIn)} in · ${formatTokens(m.tokensOut)} out`),
       field("Updated", `${new Date(m.modified).toLocaleString()} · ${m.messageCount} messages`),
-      theme.fg("borderMuted", "─".repeat(width)),
+      focus === "preview"
+        ? theme.fg("accent", fit("── conversation ".padEnd(width, "─"), width))
+        : theme.fg("borderMuted", "─".repeat(width)),
     ];
     const bodyHeight = Math.max(0, height - head.length);
-    const body = previewBody(m, width);
+    // The conversation is only read once the user moves into the pane (→).
+    const body = focus === "preview" && convo?.path === m.path
+      ? conversationBody(width, previewScroll + bodyHeight)
+      : previewBody(m, width);
     // Show the end of the reply ("last snippet"); Shift+Up/Down scroll back.
     const maxScroll = Math.max(0, body.length - bodyHeight);
     previewScroll = Math.min(previewScroll, maxScroll);
@@ -506,9 +613,16 @@ export function createSessionsComponent(
     if (mode === "rename") {
       return [fit(`${theme.fg("accent", "Rename: ")}${input.render(Math.max(1, width - 8))[0] ?? ""}`, width), fit(theme.fg("dim", "Enter save · Esc cancel"), width)];
     }
-    const keys = [
+    const keys = (focus === "preview" ? [
+      [`↑↓/jk`, "scroll"],
+      [`PgUp/PgDn`, "half page"],
+      [`Enter`, "open"],
+      [`←/Esc`, "back to list"],
+    ] : [
       [`↑↓/jk`, "navigate"],
-      [`→/Enter`, "open"],
+      [`PgUp/PgDn`, "half page"],
+      [`→`, "read session"],
+      [`Enter`, "open"],
       [`←`, "folders"],
       [`n`, "new"],
       [`/`, "search"],
@@ -516,9 +630,8 @@ export function createSessionsComponent(
       [`r`, "rename"],
       [`d`, "delete"],
       [`Space`, "fold"],
-      [`⇧↑↓`, "scroll preview"],
       [`Esc`, "close"],
-    ]
+    ])
       .map(([k, d]) => `${key(k)} ${theme.fg("muted", d)}`)
       .join("  ");
     const info = confirmingDelete
@@ -530,6 +643,9 @@ export function createSessionsComponent(
   }
 
   return {
+    // Fullscreen mode uses PgUp/PgDn to scroll Pi's own view unless the
+    // focused component claims them (same as Pi's /resume picker).
+    capturesViewportInput: true,
     get focused() {
       return input.focused;
     },
@@ -541,6 +657,7 @@ export function createSessionsComponent(
       refresh();
       const height = Math.max(HEADER_ROWS + FOOTER_ROWS + 3, tui.terminal.rows);
       const bodyHeight = height - HEADER_ROWS - FOOTER_ROWS;
+      paneHeight = bodyHeight;
       const sep = theme.fg("borderMuted", " │ ");
       const folderWidth = Math.min(28, Math.max(14, ...folders.map((f) => visibleWidth(f.label) + 6)));
       const rest = width - folderWidth - 3;
@@ -563,10 +680,12 @@ export function createSessionsComponent(
     invalidate(): void {
       // Theme change: drop everything that holds ANSI colours.
       markdownCache.clear();
+      convoLines = undefined;
       input.invalidate();
     },
     dispose(): void {
       disposed = true;
+      closeConversation();
       if (previewTimer) clearTimeout(previewTimer);
       if (searchTimer) clearTimeout(searchTimer);
     },
