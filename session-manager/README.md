@@ -28,7 +28,6 @@ It also gives each new session a short title made by a small model from the firs
 ## Why not `/resume` and `pi -r`
 
 Pi handles both before extensions run and has no hook to replace that picker. This extension adds `/sm` instead.
-The name is not `/sessions` because Pi already has `/session`, and the two are easy to confuse.
 
 ## Titles
 
