@@ -7,7 +7,7 @@ Set of extensions and themes for pi coding agent
 
 ## Session browser
 
-[session-manager](session-manager/README.md) adds `/manager`: a full-screen browser with folders, search, preview, archive, rename and subagent sessions. It also gives new sessions a short title made by a small model (configurable).
+[session-manager](session-manager/README.md) adds `/sm`: a full-screen browser with folders, search, preview, archive, rename and subagent sessions. It also gives new sessions a short title made by a small model (configurable).
 
 ## DCP setup
 

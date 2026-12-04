@@ -1,5 +1,5 @@
 /**
- * The /manager screen: folders | session list | preview.
+ * The /sm screen: folders | session list | preview.
  *
  * Layout and keys follow the Vibe session screen the user asked for
  * (~/screenshots/sc_vibe.png), minus live status dots and "gone folders",
