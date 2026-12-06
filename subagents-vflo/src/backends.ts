@@ -21,6 +21,7 @@ import type { ChildProcess } from "node:child_process";
 import { runChild, type ChildRunResult, type RunChildOptions } from "./runner.js";
 import { HerdrCli, selectBackendKind, type HerdrClient } from "./herdr.js";
 import { createHerdrBackend } from "./herdr-backend.js";
+import { getPaneClosePolicy } from "./child-extensions.js";
 import type { SubagentProcessControl } from "./tracker.js";
 import type { ThinkingLevel } from "./types.js";
 
@@ -137,6 +138,11 @@ export function createDefaultBackend(): SubagentBackend {
  */
 export function createBackend(overrides: { herdrCli?: HerdrClient } = {}): SubagentBackend {
   return selectBackendKind() === "herdr"
-    ? createHerdrBackend({ cli: overrides.herdrCli ?? new HerdrCli() })
+    ? createHerdrBackend({
+      cli: overrides.herdrCli ?? new HerdrCli(),
+      // Pass the reader, not a value: the setting is read again at each
+      // settle so /subagents-settings changes apply without a reload.
+      paneClosePolicy: () => getPaneClosePolicy(),
+    })
     : createDefaultBackend();
 }

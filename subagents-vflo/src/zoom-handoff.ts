@@ -11,7 +11,7 @@
  *
  * WHY a separate watcher and not the child monitor: the monitor stops
  * polling when the task settles, but the pane stays open for the user (the
- * "always-open" policy). The pane is closed long after the monitor is gone,
+ * default "never_close" policy). The pane is closed long after the monitor is gone,
  * so only a watcher that outlives monitors can see it.
  *
  * WHY the watcher considers ALL subagent panes, not only the ones this Pi

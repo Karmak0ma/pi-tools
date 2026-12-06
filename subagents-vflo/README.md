@@ -382,10 +382,11 @@ cancels a 30-second startup-activity deadline:
   reporting a clean abort. Escape pressed inside the child pane is different:
   it interrupts only the current child turn and is non-terminal, so the pane
   remains available for manual correction.
-- A request that already completed (or was paused) leaves its pane (and its
-  idle descendants) open for `subagent_continue`; completion, child errors,
-  and shutdown after completion never close it. Only an explicit kill of that
-  task closes it. Safety cleanup after a startup-activity or completion/error
+- By default, a request that already completed (or was paused) leaves its
+  pane (and its idle descendants) open for `subagent_continue`; completion,
+  child errors, and shutdown after completion never close it. Only an
+  explicit kill of that task closes it, unless you change
+  [`keep_subagent_panes_open`](#closing-finished-herdr-panes). Safety cleanup after a startup-activity or completion/error
   fallback timeout also closes the tree. Startup command failures close their
   incomplete pane.
 
@@ -394,6 +395,33 @@ process/turn protocol. Both backends now expose the same explicit delegated
 lifecycle and final-output classification. Backend selection lives in
 `src/herdr.ts`; the two implementations share one contract in
 `src/backends.ts`.
+
+### Closing finished Herdr panes
+
+Set `keep_subagent_panes_open` in `~/.pi/agent/subagents-vflo_settings.json`,
+or pick it from the `/subagents-settings` menu (the menu writes the same key
+and keeps the rest of the file):
+
+```json
+{ "keep_subagent_panes_open": "close_on_success" }
+```
+
+| Value | Menu label | Effect |
+| --- | --- | --- |
+| `never_close` (default) | Never close (default) | Every finished pane stays open. |
+| `close_on_success` | Close on success | A completed subagent's pane closes. A failed pane stays open so you can read the error. |
+| `close_on_success_and_failure` | Close on success and failure | Completed and failed panes close. |
+
+- The pane and its nested subagent panes close **before** the result
+  reaches the parent, so a quick `subagent_continue` never reuses a pane
+  that is about to close.
+- A **paused** pane always stays open: pause means "resume later". A kill
+  closes the pane in every mode.
+- A closed pane does not block `subagent_continue`. It forks the saved
+  history into a new pane, but the old pi process and any manual input you
+  typed in the pane after the result are lost.
+- The value is read each time a subagent finishes, so a change applies
+  without `/reload`. A missing or unknown value means `never_close`.
 
 ### Renaming the agent in the focused Herdr pane
 

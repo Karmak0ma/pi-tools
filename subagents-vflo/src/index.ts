@@ -20,6 +20,7 @@ import { buildMultiTaskToolResult, buildSingleTaskToolResult } from "./multi-tas
 import { BackgroundDeliveries, type BackgroundResult } from "./background-deliveries.js";
 import { currentNestingDepth } from "./runner.js";
 import { createBackend } from "./backends.js";
+import { getPaneClosePolicy, setPaneClosePolicy, type PaneClosePolicy } from "./child-extensions.js";
 import { ChildExtensionUIBroker } from "./extension-ui-broker.js";
 import { ExtensionUIDialogPresenter } from "./extension-ui-presenter.js";
 import { SubagentTaskManager } from "./task-manager.js";
@@ -283,6 +284,39 @@ export default function (pi: ExtensionAPI) {
     await tuiManager.enter(ctx);
   };
 
+  /**
+   * Menu for keep_subagent_panes_open. Labels map 1:1 to the JSON values so
+   * the menu and a hand-edited settings file always mean the same thing.
+   * The current value is marked so the user sees what is active.
+   */
+  const PANE_CLOSE_LABELS: Record<PaneClosePolicy, string> = {
+    close_on_success: "Close on success",
+    close_on_success_and_failure: "Close on success and failure",
+    never_close: "Never close (default)",
+  };
+
+  const openPaneCloseSettings = async (ctx: any) => {
+    if (!ctx?.hasUI) return;
+    const current = getPaneClosePolicy();
+    const entries = (Object.keys(PANE_CLOSE_LABELS) as PaneClosePolicy[]).map((policy) => ({
+      policy,
+      label: `${PANE_CLOSE_LABELS[policy]}${policy === current ? "  ✓" : ""}`,
+    }));
+    const choice = await ctx.ui.select(
+      "Herdr subagent panes after the subagent finishes (paused panes always stay open)",
+      entries.map((entry) => entry.label),
+    );
+    const picked = entries.find((entry) => entry.label === choice)?.policy;
+    if (!picked || picked === current) return;
+    try {
+      setPaneClosePolicy(picked);
+      ctx.ui.notify(`Subagent panes: ${PANE_CLOSE_LABELS[picked]}`, "info");
+    } catch (error) {
+      // Most likely a malformed settings file; it is not overwritten.
+      ctx.ui.notify(`Could not save subagent settings: ${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  };
+
   pi.registerShortcut("ctrl+down", {
     description: "Open subagent inspector",
     handler: async (ctx) => {
@@ -302,6 +336,13 @@ export default function (pi: ExtensionAPI) {
       description: "Open the subagent inspector",
       handler: async (_args, ctx) => {
         await openInspector(ctx);
+      },
+    });
+
+    pi.registerCommand("subagents-settings", {
+      description: "Choose when finished Herdr subagent panes close",
+      handler: async (_args, ctx) => {
+        await openPaneCloseSettings(ctx);
       },
     });
   }

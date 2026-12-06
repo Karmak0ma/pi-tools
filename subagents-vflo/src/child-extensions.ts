@@ -38,6 +38,8 @@ interface SubagentSettings {
    * One block per agent keeps everything about an agent in one place.
    */
   default_agents?: Record<string, unknown>;
+  /** Pane close policy for finished Herdr subagents; see PaneClosePolicy. */
+  keep_subagent_panes_open?: unknown;
 }
 
 function getConfigPath(): string {
@@ -51,6 +53,57 @@ function readConfig(configPath = getConfigPath()): SubagentSettings | null {
   } catch {
     return null;
   }
+}
+
+// ─── Herdr pane close policy ─────────────────────────────────────────────────
+
+/**
+ * What happens to a Herdr subagent pane after its request settles.
+ *
+ * - never_close: the pane stays open (the default, and the old behavior).
+ *   subagent_continue can then reuse the same live pi process.
+ * - close_on_success: close the pane when the subagent completes normally.
+ *   A failed pane stays open so the user can read what went wrong.
+ * - close_on_success_and_failure: close it on completion and on failure.
+ *
+ * A paused or parent-cancelled request is never closed by this policy: a
+ * pause means "resume later", and a kill already closes the pane.
+ * A closed pane does not stop subagent_continue: it forks the saved history
+ * into a new pane.
+ */
+export const PANE_CLOSE_POLICIES = ["never_close", "close_on_success", "close_on_success_and_failure"] as const;
+export type PaneClosePolicy = (typeof PANE_CLOSE_POLICIES)[number];
+export const DEFAULT_PANE_CLOSE_POLICY: PaneClosePolicy = "never_close";
+
+/**
+ * Read `keep_subagent_panes_open` from the settings file.
+ *
+ * Read on every call, not cached: the /subagents-settings menu writes the
+ * file, and the next settled subagent must see the new value without a
+ * reload. A missing file or an unknown value gives the default, so a typo
+ * never closes panes the user wanted to keep.
+ */
+export function getPaneClosePolicy(configPath = getConfigPath()): PaneClosePolicy {
+  const value = readConfig(configPath)?.keep_subagent_panes_open;
+  return PANE_CLOSE_POLICIES.includes(value as PaneClosePolicy) ? value as PaneClosePolicy : DEFAULT_PANE_CLOSE_POLICY;
+}
+
+/**
+ * Write `keep_subagent_panes_open` and keep every other key of the file.
+ *
+ * Refuses to overwrite a file that exists but is not a JSON object: writing
+ * would silently delete the user's packages and agent settings.
+ */
+export function setPaneClosePolicy(policy: PaneClosePolicy, configPath = getConfigPath()): void {
+  let config: Record<string, unknown> = {};
+  if (fs.existsSync(configPath)) {
+    const parsed: unknown = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    if (!isRecord(parsed)) throw new Error(`${configPath} does not contain a JSON object`);
+    config = parsed;
+  }
+  config.keep_subagent_panes_open = policy;
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 /** True for a plain JSON object (not null, not an array). */

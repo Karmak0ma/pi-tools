@@ -12,6 +12,7 @@
     "npm:@benvargas/pi-claude-code-use",
     "npm:pi-web-access"
   ],
+  "keep_subagent_panes_open": "never_close",
   "default_agents": {
     "explore": {
       "model": "openai-codex/gpt-6-luna",

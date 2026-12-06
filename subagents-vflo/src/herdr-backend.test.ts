@@ -8,6 +8,7 @@ import { MAX_NESTING_DEPTH, SubagentCancelReason } from "./types.js";
 import { PI_CODING_AGENT_DIR_VAR } from "./herdr.js";
 import type { HerdrClient } from "./herdr.js";
 import type { SubagentSpec } from "./backends.js";
+import type { PaneClosePolicy } from "./child-extensions.js";
 
 // ─── Fake Herdr client ───────────────────────────────────────────────────────
 
@@ -900,6 +901,77 @@ describe("HerdrBackend completion after a stop turn", () => {
     expect(result.finalOutput).toBe("final");
     // The child state is unknown on the fallback path, so its pane is closed.
     await until(() => fake.closedPanes.length === 1);
+  });
+});
+
+// ─── keep_subagent_panes_open policy ─────────────────────────────────────────
+
+describe("HerdrBackend pane close policy", () => {
+  function policyBackend(fake: FakeHerdr, policy: PaneClosePolicy) {
+    // Long fallbacks: only the idle status settles, so the fallback's own
+    // pane cleanup cannot be mistaken for the policy close.
+    return createHerdrBackend({
+      cli: fake,
+      pollIntervalMs: 10,
+      errorSettleGraceMs: 10_000,
+      completionFallbackMs: 10_000,
+      agentStartTimeoutMs: 500,
+      startupActivityTimeoutMs: 500,
+      paneClosePolicy: () => policy,
+    });
+  }
+
+  async function settleWith(fake: FakeHerdr, policy: PaneClosePolicy, stopReason: "stop" | "error") {
+    const handle = await policyBackend(fake, policy).spawn(makeSpec({ agentPrompt: "" }));
+    appendAssistant(sessionDirOf(fake), { content: [{ type: "text", text: "out" }], stopReason, errorMessage: "boom" });
+    fake.defaultAgentStatus = "idle";
+    const result = await handle.result;
+    // Captured at resolve time: the pane must already be closed when the
+    // parent sees the result, so a quick subagent_continue cannot reuse it.
+    return { result, closedAtResolve: [...fake.closedPanes] };
+  }
+
+  it("close_on_success closes the pane before delivering a completed result", async () => {
+    const fake = new FakeHerdr();
+    const { result, closedAtResolve } = await settleWith(fake, "close_on_success", "stop");
+    expect(result.lifecycle).toBe("completed");
+    expect(closedAtResolve).toEqual(["wJ:p1"]);
+  });
+
+  it("close_on_success keeps a failed pane open", async () => {
+    const fake = new FakeHerdr();
+    const { result, closedAtResolve } = await settleWith(fake, "close_on_success", "error");
+    expect(result.lifecycle).toBe("failed");
+    expect(closedAtResolve).toEqual([]);
+  });
+
+  it("close_on_success_and_failure also closes a failed pane", async () => {
+    const fake = new FakeHerdr();
+    const { result, closedAtResolve } = await settleWith(fake, "close_on_success_and_failure", "error");
+    expect(result.lifecycle).toBe("failed");
+    expect(closedAtResolve).toEqual(["wJ:p1"]);
+  });
+
+  it("never_close keeps a completed pane open", async () => {
+    const fake = new FakeHerdr();
+    const { closedAtResolve } = await settleWith(fake, "never_close", "stop");
+    expect(closedAtResolve).toEqual([]);
+  });
+
+  it("a pause keeps the pane open even with close_on_success_and_failure", async () => {
+    const fake = new FakeHerdr();
+    const handle = await policyBackend(fake, "close_on_success_and_failure").spawn(makeSpec({ agentPrompt: "" }));
+    appendAssistant(sessionDirOf(fake), { content: [], stopReason: "toolUse" });
+    // Pause before visible activity escalates to kill; wait for a poll first.
+    await until(() => fake.paneGetCalls > 0);
+    fake.onEscape = () => {
+      fake.defaultAgentStatus = "idle";
+      appendAssistant(sessionDirOf(fake), { content: [], stopReason: "aborted" });
+    };
+    handle.control!.abort("pause");
+    const result = await handle.result;
+    expect(result.paused).toBe(true);
+    expect(fake.closedPanes).toEqual([]);
   });
 });
 

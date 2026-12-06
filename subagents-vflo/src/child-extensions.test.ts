@@ -4,12 +4,54 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getConfiguredAgentSettings,
+  getPaneClosePolicy,
+  setPaneClosePolicy,
   resolveExtensionEntryPoints,
   resetChildExtensionCache,
   resolveChildExtensions,
   resolvePackageDir,
   warnOnUnresolvedChildExtensions,
 } from "./child-extensions.js";
+
+describe("keep_subagent_panes_open setting", () => {
+  let dir: string | undefined;
+
+  afterEach(() => {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it("defaults to never_close for a missing file or an unknown value", () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-panes-"));
+    const configPath = path.join(dir, "settings.json");
+    expect(getPaneClosePolicy(configPath)).toBe("never_close");
+    // A typo must not close panes the user wanted to keep.
+    fs.writeFileSync(configPath, JSON.stringify({ keep_subagent_panes_open: "close_on_sucess" }));
+    expect(getPaneClosePolicy(configPath)).toBe("never_close");
+  });
+
+  it("writes the policy and keeps the other settings", () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-panes-"));
+    const configPath = path.join(dir, "settings.json");
+    fs.writeFileSync(configPath, JSON.stringify({ packages: ["npm:a"], default_agents: { build: { thinking: "max" } } }));
+
+    setPaneClosePolicy("close_on_success_and_failure", configPath);
+
+    expect(getPaneClosePolicy(configPath)).toBe("close_on_success_and_failure");
+    expect(JSON.parse(fs.readFileSync(configPath, "utf-8"))).toMatchObject({
+      packages: ["npm:a"],
+      default_agents: { build: { thinking: "max" } },
+    });
+  });
+
+  it("refuses to overwrite a malformed settings file", () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-panes-"));
+    const configPath = path.join(dir, "settings.json");
+    fs.writeFileSync(configPath, "{ not json");
+    expect(() => setPaneClosePolicy("close_on_success", configPath)).toThrow();
+    expect(fs.readFileSync(configPath, "utf-8")).toBe("{ not json");
+  });
+});
 
 describe("getConfiguredAgentSettings", () => {
   let dir: string | undefined;

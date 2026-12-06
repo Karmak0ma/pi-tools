@@ -44,6 +44,9 @@
  *   request that already completed is untouched by abort, so its idle pane
  *   stays reusable; the handle's `close` can still close it on request.
  *   Startup failures and fallback timeout safety cleanup also close panes.
+ *   The user setting keep_subagent_panes_open (PaneClosePolicy) can also
+ *   close the pane after a completed or failed request; see
+ *   closeSettledPaneThenResolve for why that close comes before the result.
  * - An errored turn (stopReason "error") works like "stop": it only makes
  *   FAILURE pending. Pi retries transient provider errors inside the same
  *   run (it writes a `context_edit` entry, waits with backoff, then asks the
@@ -76,6 +79,7 @@ import {
 } from "./runner.js";
 import { HERDR_PANE_ID_VAR, isHerdrNotFound, resolveHerdrAgentStateExtension, type HerdrClient } from "./herdr.js";
 import { canonicalEntryPath } from "./path-utils.js";
+import { DEFAULT_PANE_CLOSE_POLICY, type PaneClosePolicy } from "./child-extensions.js";
 import { discoverSessionFiles, SessionWatcher } from "./session-watcher.js";
 import { forkChildHistory } from "./continuation.js";
 import { zoomHandoffFor } from "./zoom-handoff.js";
@@ -126,6 +130,12 @@ export interface HerdrBackendOptions {
   terminationTimeoutMs?: number;
   /** Budget for a pause before it escalates to kill; default pauseTimeoutForChild(). */
   pauseTimeoutMs?: number;
+  /**
+   * Read when a request settles, so a settings change applies to the next
+   * settled subagent. Default never_close keeps tests and embedders
+   * independent of the user's settings file; createBackend wires the file.
+   */
+  paneClosePolicy?: () => PaneClosePolicy;
 }
 
 interface ResolvedTimings {
@@ -136,6 +146,8 @@ interface ResolvedTimings {
   completionFallbackMs: number;
   terminationTimeoutMs: number;
   pauseTimeoutMs: number;
+  /** Not a timing, but resolved and passed along the same way. */
+  paneClosePolicy: () => PaneClosePolicy;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -641,7 +653,53 @@ class HerdrChildMonitor {
     if (this.promptFilePath) {
       try { fs.unlinkSync(this.promptFilePath); } catch { /* ignore */ }
     }
+    if (!fromAbort && this.policyClosesPane(value)) {
+      void this.closeSettledPaneThenResolve(value);
+      return;
+    }
     this.resolveResult(value);
+  }
+
+  /**
+   * Does the user's keep_subagent_panes_open setting close the pane for this
+   * outcome? A parent stop (fromAbort) never gets here: a pause must keep
+   * the pane for resume, and a kill already closed it. "closed" results
+   * (pane death) have nothing left to close.
+   */
+  private policyClosesPane(value: ChildRunResult): boolean {
+    const policy = this.timings.paneClosePolicy();
+    if (value.lifecycle === "completed") return policy !== "never_close";
+    if (value.lifecycle === "failed") return policy === "close_on_success_and_failure";
+    return false;
+  }
+
+  /**
+   * Close the pane tree BEFORE the result reaches the parent. If the result
+   * came first, a fast subagent_continue could find the pane still open and
+   * idle, reuse it, and then lose it to this close in the middle of its
+   * turn. Resolving after the close makes the continue see a gone pane and
+   * fork the history into a new pane instead.
+   *
+   * `settled` is already true, so the poll loop is stopped and the pane
+   * disappearing cannot be reported as a death. A close failure is only
+   * logged: the subagent's outcome is still the real result.
+   */
+  private async closeSettledPaneThenResolve(value: ChildRunResult): Promise<void> {
+    try {
+      const outcome = await terminatePaneTree(this.cli, this.paneId, this.sessionDir, {
+        timeoutMs: this.timings.terminationTimeoutMs,
+        probeIntervalMs: Math.min(this.timings.pollIntervalMs, 250),
+      });
+      if (outcome.failed.length > 0) {
+        const detail = outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ");
+        this.spec.onStderr?.(`Herdr pane close after settle failed: ${detail}\n`);
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.spec.onStderr?.(`Herdr pane close after settle failed: ${detail}\n`);
+    } finally {
+      this.resolveResult(value);
+    }
   }
 
   private stopPolling(): void {
@@ -1038,6 +1096,7 @@ export function createHerdrBackend(options: HerdrBackendOptions): SubagentBacken
     startupActivityTimeoutMs: options.startupActivityTimeoutMs ?? DEFAULT_STARTUP_ACTIVITY_TIMEOUT_MS,
     completionFallbackMs: options.completionFallbackMs ?? DEFAULT_COMPLETION_FALLBACK_MS,
     terminationTimeoutMs: options.terminationTimeoutMs ?? DEFAULT_TERMINATION_TIMEOUT_MS,
+    paneClosePolicy: options.paneClosePolicy ?? (() => DEFAULT_PANE_CLOSE_POLICY),
   };
   return {
     spawn: (spec) => spawnSubagentInHerdr(spec, options.cli, timings),
