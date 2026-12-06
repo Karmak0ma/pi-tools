@@ -8,18 +8,18 @@ Outside Herdr, the **Pi extension** opens a review screen inside Pi's existing t
 
 Requires Node.js 22+, Git, and interactive terminal Pi. Linux is the initial supported platform. RPC, JSON, and print modes cannot display this custom review screen.
 
-Run the following commands from the **pi-tools repository root**, not from the `herdr-review` directory or the repository you want to review. Alternatively, replace `$PWD/herdr-review` with the absolute path to this extension.
+Run the following commands from the **pi-tools repository root**, not from the `herdr-review` directory or the repository you want to review. Alternatively, replace `$PWD/pi/herdr-review` with the absolute path to this extension.
 
 Install the Pi extension:
 
 ```bash
-pi install "$PWD/herdr-review"
+pi install "$PWD/pi/herdr-review"
 ```
 
 Herdr is **not required** for the in-Pi screen. If Pi runs inside Herdr, `/review` selects the Herdr pane automatically, so you must also register the pane launcher. It requires a Herdr release that supports `herdr plugin pane open`:
 
 ```bash
-herdr plugin link "$PWD/herdr-review"
+herdr plugin link "$PWD/pi/herdr-review"
 ```
 
 Run `/reload` in the existing Pi session after installation. Open with `/review` or **Alt+R**. Pi shortcuts can conflict with other extensions or terminal bindings; `/review` remains available.
@@ -181,14 +181,14 @@ The files can remain after `/reload` or Pi shutdown until system temporary-file 
 Pi detected Herdr, but the `vflo.review` plugin is not registered. Link the extension directory, using its actual absolute path:
 
 ```bash
-herdr plugin link /absolute/path/to/pi-tools/herdr-review
+herdr plugin link /absolute/path/to/pi-tools/pi/herdr-review
 ```
 
 Then retry `/review`. The launcher does not silently switch to the in-Pi screen when the Herdr plugin is missing.
 
 ### `plugin_manifest_not_found`
 
-The path passed to `herdr plugin link` does not contain [herdr-plugin.toml](herdr-plugin.toml). Check your shell's working directory or use the absolute extension path. `$PWD/herdr-review` is correct only from the pi-tools repository root.
+The path passed to `herdr plugin link` does not contain [herdr-plugin.toml](herdr-plugin.toml). Check your shell's working directory or use the absolute extension path. `$PWD/pi/herdr-review` is correct only from the pi-tools repository root.
 
 ### The pane is too narrow, or no `[+]` appears
 

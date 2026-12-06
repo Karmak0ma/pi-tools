@@ -556,7 +556,7 @@ Verify:
 Run against the current Pi installation in fullscreen mode, preferably with only this extension first:
 
 ```bash
-cd /home/vflores/repos/pi-tools/tool-expansion
+cd /home/vflores/repos/pi-tools/pi/tool-expansion
 npm install
 npm run check
 pi --no-extensions -e ./src/index.ts --tui-mode fullscreen

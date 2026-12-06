@@ -107,12 +107,12 @@ describe("getConfiguredAgentSettings", () => {
 
 describe("resolvePackageDir", () => {
   it("expands Pi-style home-relative package paths", () => {
-    const source = "~/repos/pi-tools/pi-opencode-bridge";
+    const source = "~/repos/pi-tools/pi/pi-opencode-bridge";
 
     // Pi accepts ~/... in settings, but child argv bypasses shell expansion; resolving
     // to an absolute directory here is required before constructing child -e flags.
     expect(resolvePackageDir(source)).toBe(
-      path.join(os.homedir(), "repos/pi-tools/pi-opencode-bridge"),
+      path.join(os.homedir(), "repos/pi-tools/pi/pi-opencode-bridge"),
     );
   });
 

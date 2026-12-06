@@ -3,17 +3,17 @@ Set of extensions and themes for pi coding agent
 
 ## Git review
 
-[herdr-review](herdr-review/README.md) opens a file list and unified Git diff inside Pi's terminal, with no browser or Herdr requirement. When running inside Herdr, it opens a focused split on the right with an Agents-list entry named `review` instead. Click a source row's `[+]` to add an inline comment, save with Ctrl+S, and submit unsent notes as feedback to Pi. Sent revisions remain visible; `n`/`p` navigate comments and `r` refreshes the diff. Open it with `/review` or Alt+R after installing the Pi extension; the Herdr launcher is optional. Use `/review develop...HEAD` to review committed changes since the merge base with another branch.
+[herdr-review](pi/herdr-review/README.md) opens a file list and unified Git diff inside Pi's terminal, with no browser or Herdr requirement. When running inside Herdr, it opens a focused split on the right with an Agents-list entry named `review` instead. Click a source row's `[+]` to add an inline comment, save with Ctrl+S, and submit unsent notes as feedback to Pi. Sent revisions remain visible; `n`/`p` navigate comments and `r` refreshes the diff. Open it with `/review` or Alt+R after installing the Pi extension; the Herdr launcher is optional. Use `/review develop...HEAD` to review committed changes since the merge base with another branch.
 
 ## Session browser
 
-[session-manager](session-manager/README.md) adds `/sm`: a full-screen browser with folders, search, preview, archive, rename and subagent sessions. It also gives new sessions a short title made by a small model (configurable).
+[session-manager](pi/session-manager/README.md) adds `/sm`: a full-screen browser with folders, search, preview, archive, rename and subagent sessions. It also gives new sessions a short title made by a small model (configurable).
 
 ## DCP setup
 
-[pi-dcp](pi-dcp/README.md) supports model-specific exclusions through `disabledModels` in its extension configuration. Keep Pi's `compaction.enabled` set to `true`: DCP blocks normal threshold compaction only for models where DCP is enabled and healthy. Excluded models use Pi's normal compaction. Manual compaction and overflow recovery remain available for all models.
+[pi-dcp](pi/pi-dcp/README.md) supports model-specific exclusions through `disabledModels` in its extension configuration. Keep Pi's `compaction.enabled` set to `true`: DCP blocks normal threshold compaction only for models where DCP is enabled and healthy. Excluded models use Pi's normal compaction. Manual compaction and overflow recovery remain available for all models.
 
-If you followed the older instruction to disable Pi compaction, enable it once in Pi settings and run `/reload`. See the [DCP installation instructions](pi-dcp/README.md#installation) and [model exclusion configuration](pi-dcp/README.md#disable-dcp-for-specific-models) for details.
+If you followed the older instruction to disable Pi compaction, enable it once in Pi settings and run `/reload`. See the [DCP installation instructions](pi/pi-dcp/README.md#installation) and [model exclusion configuration](pi/pi-dcp/README.md#disable-dcp-for-specific-models) for details.
 
 ## Pi dependency policy
 

@@ -9,7 +9,7 @@ This directory is a portable snapshot of the active configuration that controls 
 | `kitty/kitty.conf` | `~/.config/kitty/kitty.conf` | Kitty font family and size, Monokai terminal background/foreground and ANSI palette, cursor color, and related terminal behavior. |
 | `tmux/tmux.conf` | `~/.tmux.conf` | tmux true-color support, `tmux-256color`, status line, window labels, messages, and pane borders. tmux does not choose a font; it displays using the font provided by Kitty. |
 | `herdr/config.toml` | `~/.config/herdr/config.toml` | Herdr custom active-row color and its agent/space sidebar token colors. The file also keeps other Herdr settings from the source configuration. |
-| `pi/themes/monokai-vflo.json` | `~/repos/pi-tools/monokai-vflo/themes/monokai-vflo.json` | The `monokai-vflo` Pi theme palette for text, panels, tool output, Markdown, diffs, and syntax highlighting. |
+| `pi/themes/monokai-vflo.json` | `~/repos/pi-tools/pi/monokai-vflo/themes/monokai-vflo.json` | The `monokai-vflo` Pi theme palette for text, panels, tool output, Markdown, diffs, and syntax highlighting. |
 | `pi/theme-selection.json` | Extracted from the `theme` field in `~/.pi/agent/settings.json` | Selects `monokai-vflo` in Pi. This is only the theme field; it is not a replacement for `settings.json`. |
 | `pi/sidebar-vflo.json` | `~/.pi/agent/sidebar-vflo.json` | Pi sidebar color preset (`monokai`), width, startup visibility, and visible panels. |
 | `pi/pi-statusline.json` | `~/.pi/agent/pi-statusline.json` | Pi status-line palette (`tokyo-night`), density, segments, and segment labels. |

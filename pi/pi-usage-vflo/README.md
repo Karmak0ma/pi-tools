@@ -44,4 +44,4 @@ This extension also reads its shared file before calling the network. It reuses 
 
 `adapterForProvider`, `resolveUsageAuth`, `queryProviderUsage`, `providerIsConfigured`, `SUPPORTED_ADAPTERS`, `normalizeAnthropicOauthUsagePayload`, `normalizeCodexBackendPayload`, `formatUsageReport`, `formatUsageStatusline`, `formatProviderStates`, `UsageCache`, `readSharedReportFile`, `readSharedProviderEntry`, `publishSharedReport`, `publishSharedFailure`, `SHARED_REPORT_PATH`, plus error/redaction helpers — importable from `pi-usage-vflo/src/index.js`. Types: `UsageReport`, `UsageBucket`, `UsageMetric`, `UsageProviderAdapter`, `ProviderUsageState`, `ResolvedUsageAuth`, `SharedReportFile`, `SharedProviderEntry`.
 
-See [CONTEXT.md](../CONTEXT.md) for the domain vocabulary and [ADR-0001](../docs/adr/0001-claude-oauth-usage-endpoint.md) for why the undocumented Claude endpoint is used.
+See [CONTEXT.md](../../CONTEXT.md) for the domain vocabulary and [ADR-0001](../docs/adr/0001-claude-oauth-usage-endpoint.md) for why the undocumented Claude endpoint is used.

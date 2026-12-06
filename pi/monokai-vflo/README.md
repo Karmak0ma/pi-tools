@@ -6,7 +6,7 @@ from the four images in `/mnt/c/Users/Victor/Desktop/monokai`.
 ## Install and select
 
 ```sh
-pi install ~/repos/pi-tools/monokai-vflo
+pi install ~/repos/pi-tools/pi/monokai-vflo
 ```
 
 Start a new interactive Pi session, then use `/settings` to select
@@ -16,7 +16,7 @@ or change other Pi settings automatically.
 For a one-session preview without changing package settings:
 
 ```sh
-pi -e ~/repos/pi-tools/monokai-vflo
+pi -e ~/repos/pi-tools/pi/monokai-vflo
 ```
 
 The package contains:

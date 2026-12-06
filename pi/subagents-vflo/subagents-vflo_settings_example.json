@@ -1,10 +1,10 @@
 {
   "packages": [
-    "/home/vflores/repos/pi-tools/pi-opencode-bridge",
-    "/home/vflores/repos/pi-tools/pi-dcp",
-    "/home/vflores/repos/pi-tools/subagents-vflo",
-    "/home/vflores/repos/pi-tools/sidebar-vflo",
-    "/home/vflores/repos/pi-tools/claude-tool-repair",
+    "/home/vflores/repos/pi-tools/pi/pi-opencode-bridge",
+    "/home/vflores/repos/pi-tools/pi/pi-dcp",
+    "/home/vflores/repos/pi-tools/pi/subagents-vflo",
+    "/home/vflores/repos/pi-tools/pi/sidebar-vflo",
+    "/home/vflores/repos/pi-tools/pi/claude-tool-repair",
     "/home/vflores/.pi/agent/git/github.com/philipbrembeck/pi-advisor",
     "npm:@aliou/pi-guardrails",
     "npm:@narumitw/pi-statusline",

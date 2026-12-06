@@ -1,6 +1,6 @@
 # DESIGN.md Review — Pi Dynamic Context Pruning (pi-dcp)
 
-Review of `/home/vflores/repos/pi-tools/pi-dcp/DESIGN.md` (1,247 lines, 27 sections).
+Review of `/home/vflores/repos/pi-tools/pi/pi-dcp/DESIGN.md` (1,247 lines, 27 sections).
 
 ## Review metadata
 
