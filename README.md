@@ -1,13 +1,26 @@
 # pi-tools
-Set of extensions and themes for pi coding agent
 
-## Git review
+Extensions, themes, and configuration for the Pi coding agent and Herdr.
 
-[herdr-review](pi/herdr-review/README.md) opens a file list and unified Git diff inside Pi's terminal, with no browser or Herdr requirement. When running inside Herdr, it opens a focused split on the right with an Agents-list entry named `review` instead. Click a source row's `[+]` to add an inline comment, save with Ctrl+S, and submit unsent notes as feedback to Pi. Sent revisions remain visible; `n`/`p` navigate comments and `r` refreshes the diff. Open it with `/review` or Alt+R after installing the Pi extension; the Herdr launcher is optional. Use `/review develop...HEAD` to review committed changes since the merge base with another branch.
+## Pi extensions
 
-## Session browser
+| Extension | Summary |
+| --- | --- |
+| [herdr-review](pi/herdr-review/README.md) | Review Git changes in Pi or an optional Herdr split, and send line comments back to the Pi session. |
+| [pi-dcp](pi/pi-dcp/README.md) | Compress context and prune tool output without changing stored session entries. |
+| [pi-msg-timestamps](pi/pi-msg-timestamps/README.md) | Show local timestamps on transcript messages and supported tool calls and results. |
+| [pi-opencode-bridge](pi/pi-opencode-bridge/README.md) | Use the local OpenCode CLI as a model provider in Pi. |
+| [pi-usage-vflo](pi/pi-usage-vflo/README.md) | Show Claude, OpenAI Codex, and GitHub Copilot subscription usage in a status line and menu. |
+| [session-manager](pi/session-manager/README.md) | Browse, search, preview, and manage sessions, including subagent sessions; optionally generate session titles. |
+| [sidebar-vflo](pi/sidebar-vflo/README.md) | Add a configurable sidebar for model, context, usage, tasks, subagents, and Git information. |
+| [subagents-vflo](pi/subagents-vflo/README.md) | Run specialized subagents in isolated Pi processes, with parallel tasks, monitoring, and follow-ups. |
+| [tool-expansion](pi/tool-expansion/README.md) | Expand or collapse individual tool outputs by clicking their headers in fullscreen mode. |
 
-[session-manager](pi/session-manager/README.md) adds `/sm`: a full-screen browser with folders, search, preview, archive, rename and subagent sessions. It also gives new sessions a short title made by a small model (configurable).
+## Themes and other tools
+
+- [monokai-vflo](pi/monokai-vflo/README.md) provides a Monokai theme and custom assistant layout for Pi, plus a Windows Terminal palette.
+- [vflo-theme-setup](pi/vflo-theme-setup/README.md) contains a portable color and font configuration for Kitty, tmux, Pi, and Herdr.
+- [herdr-open-in-nvim](pi/herdr-open-in-nvim) is a Herdr plugin that opens file links in an nvim split.
 
 ## DCP setup
 
