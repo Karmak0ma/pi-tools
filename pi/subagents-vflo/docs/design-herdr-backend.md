@@ -169,7 +169,7 @@ The authoritative observation surface for task completion remains the child's
    running. The parent started a replacement child, and the unwatched first
    child kept editing the same files for hours. Losing the pane view is a
    much smaller cost than two children changing the same work tree.
-5. Startup failures are caught synchronously: `pane split` / `pane zoom` /
+5. Startup failures are caught synchronously: `pane split` /
    `agent start` / the readiness gate (see "Initial-prompt readiness") /
    initial `agent prompt` reject → spawn rejects → task error. A startup
    command failure may leave a pane behind → parent closes it (`herdr pane close`),
@@ -221,7 +221,8 @@ classification.
 ## Verifying against reality
 
 - `docs/smoke-herdr-cli.mjs` (run from inside a Herdr pane) exercises the
-  exact argv sequences against the real binary: split, zoom/focus the new pane,
+  exact argv sequences against the real binary: split, zoom/focus the new pane
+  (the backend itself no longer zooms on spawn; the zoom handoff still does),
   pi agent start, pane state, close + not-found classification. One live model call.
 - `src/session-fixture.test.ts` replays a real captured session file
   (`src/fixtures/real-pi-session.jsonl`, one real entry per stopReason) through
@@ -251,12 +252,14 @@ classification.
   spawns.
 - The current Herdr CLI reference documents `herdr pane zoom <pane-id> --on`
   to zoom that pane to full-screen. The `--on` mode is idempotent, and zoom
-  focuses the target pane; this focus change is intentional so the newly
-  spawned subagent becomes the live view.
+  focuses the target pane. Herdr has no zoom without focus. For this reason
+  a spawn does NOT zoom the new pane: a spawn must never take keyboard focus
+  away from the pane the user is typing in. The new pane appears as a split
+  next to the parent, and the user zooms it by hand to watch it.
 - Closing a zoomed pane clears the tab's zoom (live-verified on 0.9.5: layout
   `zoomed` becomes false and focus moves to the tab's first pane). The
   `ZoomHandoff` watcher (`src/zoom-handoff.ts`) re-zooms the next tracked
-  subagent. It uses `herdr pane list` (one call per tick; `focused` marks the
+  subagent. This applies only when the user zoomed the closed pane. It uses `herdr pane list` (one call per tick; `focused` marks the
   only pane that can be zoomed) and `herdr pane layout --pane <id>` (`zoomed`
   plus `focused_pane_id`). It is separate from the child monitor because the
   monitor stops at task completion while the pane stays open. Polling was
@@ -484,9 +487,9 @@ constraints.
 
 - **Inspector abort during startup.** Parent Escape (the tool signal) is
   honored mid-spawn — the backend checks it after every top-level startup
-  step (split, zoom, start) and closes any half-created pane — but an abort
+  step (split, start) and closes any half-created pane — but an abort
   from the inspector's `x` key during the multi-second Herdr startup window
-  (split → zoom → start → prompt) can only mark the instance aborted; the spawn may
+  (split → start → prompt) can only mark the instance aborted; the spawn may
   still finish and later complete. The RPC backend has the same race with a
   much smaller window.
 - **The readiness gate depends on an undocumented Herdr field.** The

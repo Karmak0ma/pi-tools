@@ -1322,16 +1322,17 @@ async function spawnSubagentInHerdr(
     writePaneMarker(sessionDir, paneId);
     if (spec.signal?.aborted) throw new Error("Subagent aborted during startup");
 
-    // Make the child the live full-screen view before starting Pi. Herdr zooms
-    // and focuses this pane; retaining paneId first lets the catch block close
-    // it if zoom fails.
-    await cli.paneZoom(paneId);
-    // From here on Herdr would drop to the split view if this pane closes.
-    // The watcher keeps the user full-screen on another subagent instead. It
-    // outlives this child's monitor on purpose: the pane stays open after the
-    // task settles, and the user closes it later.
+    // Do NOT zoom the new pane. Herdr cannot zoom a pane without also
+    // focusing it, and a spawn must never take keyboard focus away from the
+    // pane the user is typing in (often the parent agent). The split above
+    // uses --no-focus for the same reason, so focus stays where it was.
+    // The user zooms a child by hand when they want to watch it.
+    //
+    // Track the pane so the zoom handoff still works when the user zooms
+    // this child and later closes it. The watcher outlives this child's
+    // monitor on purpose: the pane stays open after the task settles, and
+    // the user closes it later.
     zoomHandoffFor(cli).track(paneId);
-    if (spec.signal?.aborted) throw new Error("Subagent aborted during startup");
 
     const agentName = await startHerdrAgent(cli, spec, paneId, agentArgs, timings, herdrIntegration !== null);
 

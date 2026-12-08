@@ -2,8 +2,9 @@
  * Keeps the Herdr view full-screen on a subagent when the zoomed subagent's
  * pane is closed.
  *
- * WHY this exists: every spawn zooms the new child pane (see
- * spawnSubagentInHerdr). Herdr clears the zoom when the zoomed pane closes
+ * WHY this exists: the user often zooms a subagent pane to watch it. (Spawns
+ * do NOT zoom: zoom also focuses, and a spawn must not steal focus; see
+ * spawnSubagentInHerdr.) Herdr clears the zoom when the zoomed pane closes
  * (verified live on 0.9.5: the tab goes back to the multi-pane split and
  * focus moves to the tab's first pane). A user who closes finished subagents
  * one by one (ctrl+d twice) then lands in the split view after each close
@@ -67,9 +68,9 @@ export class ZoomHandoff {
   ) {}
 
   /**
-   * Make sure the watcher runs. A freshly spawned child is zoomed by the
-   * spawn itself; remember that so a startup failure that closes the pane
-   * before the first poll still triggers a handoff.
+   * Make sure the watcher runs, and remember a freshly spawned pane. It has
+   * no session file yet, so the poll could not recognize it as a subagent
+   * pane otherwise.
    */
   track(paneId: string): void {
     this.pendingSpawns.add(paneId);
@@ -105,7 +106,9 @@ export class ZoomHandoff {
       if (!spawnedHere && !isSubagentSession(pane.sessionFile)) continue;
       const entry = this.known.get(pane.paneId);
       if (entry) entry.tabId = pane.tabId;
-      else this.known.set(pane.paneId, { tabId: pane.tabId, zoomed: spawnedHere });
+      // Start as not zoomed: spawns no longer zoom, so a new pane is zoomed
+      // only if the user zoomed it. The focus check below finds that out.
+      else this.known.set(pane.paneId, { tabId: pane.tabId, zoomed: false });
     }
 
     // A spawn that vanished before the first poll has no known tab, so no

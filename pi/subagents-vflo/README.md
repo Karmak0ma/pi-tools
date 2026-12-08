@@ -323,11 +323,12 @@ workspace (`HERDR_ENV=1` plus `HERDR_PANE_ID`), spawned subagents become real,
 interactive Pi sessions instead of headless RPC children:
 
 - Each subagent gets its **own pane** in the current Herdr workspace. The
-  backend creates it with `herdr pane split --current --no-focus`, then runs
-  `herdr pane zoom <pane> --on` to show the child full-screen. Zoom focuses
-  the new child. The first task of a batch splits right; later tasks split down
+  backend creates it with `herdr pane split --current --no-focus`. The spawn does
+  not change focus: you keep typing in the pane you were in. The spawn also
+  does not zoom the child, because Herdr zoom always focuses the zoomed pane.
+  Zoom a child by hand to watch it full-screen. The first task of a batch splits right; later tasks split down
   (and a narrow parent always splits down).
-- When you close the zoomed subagent pane, Herdr would drop back to the split
+- When you close a subagent pane that you zoomed, Herdr would drop back to the split
   view. A small watcher (`src/zoom-handoff.ts`, polls every 500ms) zooms the
   next subagent of the same tab instead. It only acts if the closed pane was
   zoomed, so a split view you chose on purpose stays. With no other subagent
