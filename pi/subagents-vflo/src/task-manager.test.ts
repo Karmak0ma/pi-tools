@@ -338,6 +338,84 @@ describe("SubagentTaskManager", () => {
     }
   });
 
+  /** Backend whose child ends by itself with a failed turn (provider limit). */
+  function failingBackend(sessionFile: string | undefined) {
+    const specs: SubagentSpec[] = [];
+    const closes: string[] = [];
+    const backend: SubagentBackend = {
+      async spawn(spec) {
+        specs.push(spec);
+        // Only the first child fails; a continuation completes.
+        const failing = specs.length === 1;
+        return {
+          result: Promise.resolve<ChildRunResult>({
+            exitCode: 0,
+            usage: emptyUsage(),
+            toolCalls: [],
+            finalOutput: "",
+            sessionFile,
+            lifecycle: failing ? "failed" : "completed",
+            stopReason: failing ? "error" : "stop",
+            errorMessage: failing ? "Subagent turn failed: 429 rate_limit_error" : undefined,
+          }),
+          control: { sendMessage: async () => {}, abort: () => {} },
+          close: async () => { closes.push(spec.taskText); return undefined; },
+        };
+      },
+    };
+    return { backend, specs, closes };
+  }
+
+  it("an errored task (provider rate limit) can be continued from its saved history", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "error-continue-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    fs.writeFileSync(sessionFile, '{"entry":1}\n{"entry":');
+    const { backend, specs } = failingBackend(sessionFile);
+    const { manager, tracker } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("long job")], context());
+      const [summary] = await manager.wait([id]);
+      expect(summary.errorMessage).toContain("429");
+      expect(tracker.get(id)?.status).toBe("error");
+
+      manager.continue(id, "go on", undefined);
+      await settle();
+      expect(fs.readFileSync(specs[1]!.continueFrom!, "utf8")).toBe('{"entry":1}\n');
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an errored task that was then killed can still be continued", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "error-kill-test-"));
+    const sessionFile = path.join(dir, "session.jsonl");
+    fs.writeFileSync(sessionFile, '{"entry":1}\n');
+    const { backend, closes } = failingBackend(sessionFile);
+    const { manager } = managerWith(backend);
+    try {
+      const [id] = manager.start([task("long job")], context());
+      await manager.wait([id]);
+
+      expect(await manager.closeIdle(id)).toEqual({ kind: "closed" });
+      expect(closes).toHaveLength(1);
+      expect(() => manager.continue(id, "go on", undefined)).not.toThrow();
+    } finally {
+      await manager.resetSession();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an errored task without saved history says so", async () => {
+    const { backend } = failingBackend(undefined);
+    const { manager } = managerWith(backend);
+    const [id] = manager.start([task("long job")], context());
+    await manager.wait([id]);
+
+    expect(() => manager.continue(id, "go on", undefined)).toThrow(/ended in error and its history was not saved/);
+    await manager.resetSession();
+  });
+
   /**
    * Backend that records how each child was stopped. A pause resolves like
    * the real backends: a paused result with the child's history file.

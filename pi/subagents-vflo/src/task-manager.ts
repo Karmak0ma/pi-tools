@@ -193,7 +193,13 @@ export class SubagentTaskManager {
     const previous = this.records.get(id);
     if (!previous) throw new Error(`Unknown subagent task id: ${id}`);
     if (!taskText.trim()) throw new Error("The follow-up request must not be empty");
-    if (!previous.continuation) throw new Error(`Task ${id} must be completed, paused or killed (termination confirmed) with saved history before continuation`);
+    if (!previous.continuation) {
+      // Say why for an errored task, so the parent does not retry in a loop.
+      if (this.deps.tracker.get(id)?.status === "error") {
+        throw new Error(`Task ${id} ended in error and its history was not saved, so it cannot be continued. Start a new subagent task instead`);
+      }
+      throw new Error(`Task ${id} must be completed, paused or killed (termination confirmed) with saved history before continuation`);
+    }
     const conversation = previous.conversation;
     if (conversation.activeTaskId) throw new Error(`Subagent conversation is busy (${conversation.activeTaskId})`);
     if (conversation.latestTaskId !== id) throw new Error(`Use the latest completed task id: ${conversation.latestTaskId}`);
@@ -535,8 +541,16 @@ export class SubagentTaskManager {
         && !childResult.paused
         && childResult.lifecycle !== "completed"
         && !childResult.terminationError;
+      // A failed child (provider rate/usage limit, a failed turn, a crash) is
+      // continuable too: the parent did not stop it, the process is gone, and
+      // its history was written by Pi. Without this the parent loses the whole
+      // conversation after a transient provider limit. Like a kill, a crash
+      // may leave a partly written last line, so the snapshot is cut there.
+      // A parent abort whose termination failed stays excluded (see above).
+      const failedWithHistory = !signal.aborted && childResult.lifecycle === "failed";
       const continuable = childResult.paused
         || killed
+        || failedWithHistory
         || (childResult.lifecycle === "completed" && !isTaskFailed(childResult));
       let continuationSaved = false;
       if (continuable && childResult.sessionFile) {
@@ -547,9 +561,9 @@ export class SubagentTaskManager {
           // The non-JSONL suffix keeps snapshots out of the session watcher.
           const snapshot = path.join(path.dirname(childResult.sessionFile), `${id}.continuation`);
           const history = await fs.readFile(childResult.sessionFile);
-          // A kill has no clean stop boundary: keep everything up to the last
+          // A kill or a failure has no clean stop boundary: keep everything up to the last
           // complete line (see above). Otherwise use the monitor's boundary.
-          const boundary = killed
+          const boundary = killed || failedWithHistory
             ? history.lastIndexOf(0x0a) + 1
             : childResult.sessionBytes ?? history.length;
           if (boundary === 0) throw new Error("No complete history entry to continue from");
