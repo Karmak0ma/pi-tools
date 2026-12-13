@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>15 · Attention and the transformer block</title>
+  <title>16 · Attention and the transformer block</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
   <style>
@@ -12,14 +12,16 @@
     table.ex td.l { text-align: left; font-family: var(--font); }
   </style>
 </head>
-<body data-module="15">
+<body data-module="16">
 <nav id="sidebar"></nav>
 <main>
   <h1>Attention and the transformer block</h1>
   <p class="subtitle">Queries, keys and values, multi-head attention, the causal mask, MLP and MoE.</p>
 
+  <div class="callout llm">In <a href="14-what-is-an-llm.html">lesson 14</a> we followed text → … → next token. This lesson opens the box labeled <strong>N transformer blocks</strong>: how tokens exchange information, and what each block computes.</div>
+
   <h2>Where we are</h2>
-  <p>Lesson 7 gave the short version: in a transformer, every token can look at every other token. Lesson 14 showed how text becomes one vector per token, and how those vectors live in a shared <em>residual stream</em>. This lesson opens the box in the middle. We build attention from one idea, then assemble the full block, then count its parameters.</p>
+  <p>Lesson 7 gave the short version: in a transformer, every token can look at every other token. Lesson 15 showed how text becomes one vector per token, and how those vectors live in a shared <em>residual stream</em>. This lesson opens the box in the middle. We build attention from one idea, then assemble the full block, then count its parameters.</p>
   <p>We use one running example, a Llama-style 8B model: model width <span class="m">d</span> = 4096, 32 layers, 32 query heads, 8 key/value heads, head dimension 128, MLP width 14336.</p>
 
   <h2>Attention is a soft dictionary lookup</h2>
@@ -90,8 +92,8 @@
   <h2>The causal mask</h2>
   <p>An LLM predicts the next token. At training time, we have the whole text. We want to train <strong>all positions at once</strong>: position 1 predicts token 2, position 2 predicts token 3, and so on. This is much faster than predicting one token at a time. It has one danger. If position 2 could <em>see</em> token 3, it could copy the answer. The loss would drop to zero and the model would learn nothing.</p>
   <p>The <strong>causal mask</strong> prevents this. Before the softmax, we set every score where the key is <em>after</em> the query to −∞. The attention matrix becomes lower-triangular. Position <span class="m">i</span> sees only positions ≤ <span class="m">i</span>. During training, one forward pass gives <span class="m">n</span> valid next-token predictions, each one blind to its own future. The loss is the average cross-entropy over all of them (lesson 4).</p>
-  <div class="callout key">The mask is why the same network works for training (all positions in parallel) and for generation (one new token at a time). A token's vector never depends on tokens after it. At generation time we can store the old keys and values and reuse them. That is the KV cache (lesson 16).</div>
-  <p>Encoder models such as BERT use <em>no</em> mask. Every token sees every other token, in both directions. They suit tasks that read a full text (classification, search embeddings in lesson 17) but they cannot generate text token by token.</p>
+  <div class="callout key">The mask is why the same network works for training (all positions in parallel) and for generation (one new token at a time). A token's vector never depends on tokens after it. At generation time we can store the old keys and values and reuse them. That is the KV cache (lesson 17).</div>
+  <p>Encoder models such as BERT use <em>no</em> mask. Every token sees every other token, in both directions. They suit tasks that read a full text (classification, search embeddings in lesson 18) but they cannot generate text token by token.</p>
 
   <h2>Multi-head attention</h2>
   <p>One attention head makes one softmax per query. That is a single "pointer": the token can spread its attention, but only in one pattern. Language needs many relations at once. A verb needs its subject. A pronoun needs its noun. A closing bracket needs its opening bracket. The previous token matters for grammar.</p>
@@ -108,7 +110,7 @@
     <tr><td><span class="m">W<sub>O</sub></span></td><td>4096 × 4096</td><td>mixes the heads, back to width <span class="m">d</span></td></tr>
   </table>
   <p>Notice the total width: heads × head dim = 32 × 128 = 4096 = <span class="m">d</span>. Splitting into heads does not add width. It splits the same budget into parallel subspaces.</p>
-  <p>The model has 8 key/value heads for 32 query heads. This is <strong>grouped-query attention (GQA)</strong>. Four query heads share one key/value head. Why? At generation time, every key and value of the past is stored in memory (the KV cache, lesson 16). With GQA, this cache is 4 times smaller. Quality drops very little. The extreme case, one KV head for all, is called multi-query attention (MQA).</p>
+  <p>The model has 8 key/value heads for 32 query heads. This is <strong>grouped-query attention (GQA)</strong>. Four query heads share one key/value head. Why? At generation time, every key and value of the past is stored in memory (the KV cache, lesson 17). With GQA, this cache is 4 times smaller. Quality drops very little. The extreme case, one KV head for all, is called multi-query attention (MQA).</p>
 
   <h2>Figure 2: attention patterns of several heads</h2>
   <p>Below, the matrix has one row per query token and one column per key token. A bright cell means "this row pays much attention to this column". Each row sums to 1. We built three <strong>toy heads</strong> from simple rules, plus the average. They are NOT trained heads. They mimic patterns that people have actually found in real models: a head that looks at the previous token, a head that always looks at the first token, and a head that looks at earlier copies of the same word.</p>
@@ -143,7 +145,7 @@
   <div class="math">x′ = x + Attention( Norm( x ) )<br>x″ = x′ + MLP( Norm( x′ ) )</div>
   <p>The model stacks 32 of these blocks (in our example). Let us go through each piece.</p>
   <ul>
-    <li><strong>Residual add.</strong> The sub-layer output is <em>added</em> to the stream, not substituted. This is the residual stream from lesson 14. It gives gradients a direct path to early layers (lesson 7, ResNet) and lets each layer make a small edit.</li>
+    <li><strong>Residual add.</strong> The sub-layer output is <em>added</em> to the stream, not substituted. This is the residual stream from lesson 15. It gives gradients a direct path to early layers (lesson 7, ResNet) and lets each layer make a small edit.</li>
     <li><strong>Normalization.</strong> Without it, the size of the stream can grow with depth and training becomes unstable. <strong>RMSNorm</strong> rescales each token's vector to unit root-mean-square, then multiplies by a learned gain per dimension:
       <div class="math">RMSNorm(x) = g ⊙ x / √( mean(x²) + ε )</div>
       It is a cheaper variant of LayerNorm: it does not subtract the mean.</li>

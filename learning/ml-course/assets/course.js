@@ -41,14 +41,15 @@
     { id: "12", file: "12-training.html", title: "How to train a model", desc: "The full workflow, from raw data to a model you can trust." },
     { id: "13", file: "13-fine-tuning.html", title: "Fine-tuning", desc: "Transfer learning, LoRA, instruction tuning, RLHF and DPO." },
     { part: "Part 5 — Inside LLMs" },
-    { id: "14", file: "14-tokens-embeddings.html", title: "Tokens and embeddings", desc: "How text becomes vectors: tokenization, embedding tables, positions." },
-    { id: "15", file: "15-attention.html", title: "Attention and the transformer block", desc: "Queries, keys and values, multi-head attention, the causal mask, MLP and MoE." },
-    { id: "16", file: "16-inference.html", title: "LLM inference", desc: "Prefill and decode, the KV cache, sampling, quantization, batching, speculative decoding." },
+    { id: "14", file: "14-what-is-an-llm.html", title: "What is a language model?", desc: "Next-token prediction from n-grams to transformers, pre-training, statelessness, and the full path from text to text." },
+    { id: "15", file: "15-tokens-embeddings.html", title: "Tokens and embeddings", desc: "How text becomes vectors: tokenization, embedding tables, positions." },
+    { id: "16", file: "16-attention.html", title: "Attention and the transformer block", desc: "Queries, keys and values, multi-head attention, the causal mask, MLP and MoE." },
+    { id: "17", file: "17-inference.html", title: "LLM inference", desc: "Prefill and decode, the KV cache, sampling, quantization, batching, speculative decoding." },
     { part: "Part 6 — Retrieval and RAG" },
-    { id: "17", file: "17-vectors-similarity.html", title: "Vectors and semantic similarity", desc: "Embedding models, cosine similarity, contrastive training, vector indexes." },
-    { id: "18", file: "18-search-ranking.html", title: "Search and ranking", desc: "BM25, dense and hybrid search, rerankers, and how to measure search quality." },
-    { id: "19", file: "19-rag.html", title: "RAG techniques", desc: "From naive RAG to query rewriting, contextual retrieval, GraphRAG and agentic RAG." },
-    { id: "20", file: "20-ingestion.html", title: "Data ingestion pipelines", desc: "Parsing, cleaning, chunking, metadata, indexing and keeping the index fresh." },
+    { id: "18", file: "18-vectors-similarity.html", title: "Vectors and semantic similarity", desc: "Embedding models, cosine similarity, contrastive training, vector indexes." },
+    { id: "19", file: "19-search-ranking.html", title: "Search and ranking", desc: "BM25, dense and hybrid search, rerankers, and how to measure search quality." },
+    { id: "20", file: "20-rag.html", title: "RAG techniques", desc: "From naive RAG to query rewriting, contextual retrieval, GraphRAG and agentic RAG." },
+    { id: "21", file: "21-ingestion.html", title: "Data ingestion pipelines", desc: "Parsing, cleaning, chunking, metadata, indexing and keeping the index fresh." },
   ];
 
   /** Find where this page is. Pages declare <body data-module="03">. */

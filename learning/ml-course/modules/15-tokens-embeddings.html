@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>14 · Tokens and embeddings</title>
+  <title>15 · Tokens and embeddings</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
   <style>
@@ -22,11 +22,13 @@
     #costTable td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
   </style>
 </head>
-<body data-module="14">
+<body data-module="15">
 <nav id="sidebar"></nav>
 <main>
   <h1>Tokens and embeddings</h1>
   <p class="subtitle">How text becomes vectors: tokenization, embedding tables, positions.</p>
+
+  <div class="callout llm">In <a href="14-what-is-an-llm.html">lesson 14</a> we followed text → tokens → vectors → transformer blocks → next token. This lesson opens the first two boxes: <strong>tokens</strong> and <strong>vectors</strong> (and the position signal).</div>
 
   <h2>The problem: a network eats numbers, not text</h2>
   <p>A neural network (lesson 5) is a function on vectors of numbers. Text is a string of characters. Something must turn one into the other. In an LLM this happens in three small steps before any "thinking" starts.</p>
@@ -37,18 +39,18 @@
     <span class="arrow">→</span>
     <div class="step"><strong>Embedding table</strong><br><small>one vector per ID, + position</small></div>
     <span class="arrow">→</span>
-    <div class="step">Transformer layers<br><small>lesson 15</small></div>
+    <div class="step">Transformer layers<br><small>lesson 16</small></div>
     <span class="arrow">→</span>
     <div class="step"><strong>Unembedding</strong><br><small>one score per vocabulary entry</small></div>
   </div>
   <p>The IDs above are only an illustration of the idea. The exact numbers depend on the tokenizer.</p>
-  <p>This lesson covers the first, second and last box, and the way position enters the model. Lesson 15 covers the layers in the middle. Lesson 4 already explained the last step (softmax and cross-entropy), so here we only show where it connects.</p>
+  <p>This lesson covers the first, second and last box, and the way position enters the model. Lesson 16 covers the layers in the middle. Lesson 4 already explained the last step (softmax and cross-entropy), so here we only show where it connects.</p>
 
   <h2>Why not characters, and why not words?</h2>
   <p>A <strong>token</strong> is one unit of text that the model reads as a single symbol. The <strong>vocabulary</strong> is the fixed list of all tokens. We must choose what a token is. There are two obvious choices. Both have a real cost.</p>
   <table>
     <tr><th>Unit</th><th>Vocabulary size</th><th>Sequence length</th><th>Main problem</th></tr>
-    <tr><td><strong>Characters</strong> (or bytes)</td><td>Tiny (256 bytes)</td><td>Very long. A page of text is thousands of symbols.</td><td>Attention cost grows with the square of the length (lesson 15). Each symbol carries very little meaning, so the model must spend layers just to assemble letters into words.</td></tr>
+    <tr><td><strong>Characters</strong> (or bytes)</td><td>Tiny (256 bytes)</td><td>Very long. A page of text is thousands of symbols.</td><td>Attention cost grows with the square of the length (lesson 16). Each symbol carries very little meaning, so the model must spend layers just to assemble letters into words.</td></tr>
     <tr><td><strong>Words</strong></td><td>Huge (hundreds of thousands, and still open)</td><td>Short</td><td>Any new word is "unknown". "run", "running" and "runs" share no parameters. Typos, names, code and other languages all break it. The embedding table gets very large.</td></tr>
     <tr><td><strong>Subwords</strong></td><td>Medium (32k to 256k)</td><td>Medium. About 0.75 English words per token is a common rule of thumb.</td><td>Splits can look odd. Some tasks (spelling, counting letters) become harder.</td></tr>
   </table>
@@ -95,7 +97,7 @@
   <p>Take a Llama-3-style 8B model: model width <span class="m">d</span> = 4096 and a vocabulary of <span class="m">V</span> ≈ 128k tokens.</p>
   <div class="math">embedding table = V × d ≈ 128,256 × 4096 ≈ 0.53 billion parameters</div>
   <p>In 16-bit numbers this is about 1 GB. If the model does not share the table with its output layer (see below), it also has a second table of the same size. That is roughly 1 billion of its ~8 billion parameters, or one eighth of the model.</p>
-  <p>What does a bigger vocabulary buy? <strong>Shorter sequences.</strong> The same text needs fewer tokens. The model sees more text in each context window. Generation also needs fewer steps. Meta reported that moving from a 32k vocabulary (Llama 2) to a 128k vocabulary (Llama 3) gave roughly 15% fewer tokens on English text. The gain is bigger for other languages and for code.</p>
+  <p>What does a bigger vocabulary buy? <strong>Shorter sequences.</strong> The same text needs fewer tokens. The model sees more text in each context window. Generation also needs fewer steps. Meta reported that its 128k tokenizer (Llama 3) gives "up to 15% fewer tokens" than the 32k tokenizer of Llama 2 (Meta, "Introducing Meta Llama 3", 2024). The real gain depends on the language and the type of text, so measure it on your own data.</p>
   <p>What does it cost? A larger table, a larger output softmax at every step (<span class="m">V</span> scores per token), and more rare tokens. A rare token appears so seldom in training that its vector stays almost at its random start. These <em>under-trained tokens</em> can make a model behave strangely when a prompt contains them.</p>
   <table>
     <tr><th>Tokenizer (approximate)</th><th>Vocabulary</th></tr>
@@ -138,7 +140,7 @@
   <p>Training starts with random rows. Over time, tokens that are used in similar ways get similar vectors. Nobody writes this rule. It appears because similar vectors help to predict the next token.</p>
 
   <h2>Figure 3: a toy embedding space</h2>
-  <p>Real embeddings have thousands of dimensions. We cannot draw them. This figure uses <strong>hand-made 2D vectors</strong> for 17 words. They are NOT from a trained model. We placed them by hand so that the famous pattern is visible. Click a word to list its nearest neighbors by <strong>cosine similarity</strong>. Cosine similarity is the cosine of the angle between two vectors. It is 1 when they point the same way, 0 when they are perpendicular, and −1 when they point opposite ways. It ignores length (lesson 17 explains it in detail).</p>
+  <p>Real embeddings have thousands of dimensions. We cannot draw them. This figure uses <strong>hand-made 2D vectors</strong> for 17 words. They are NOT from a trained model. We placed them by hand so that the famous pattern is visible. Click a word to list its nearest neighbors by <strong>cosine similarity</strong>. Cosine similarity is the cosine of the angle between two vectors. It is 1 when they point the same way, 0 when they are perpendicular, and −1 when they point opposite ways. It ignores length (lesson 18 explains it in detail).</p>
   <div class="math">cos(a, b) = (a · b) / ( |a| · |b| )</div>
 
   <div class="figure">
@@ -175,7 +177,7 @@
   <p>The input embedding and the output unembedding sit at the two ends of this stream. This view also explains why <span class="m">d_model</span> is so important. It is the size of the whiteboard.</p>
 
   <h2>Position: attention cannot tell the order</h2>
-  <p>Lesson 15 shows that attention treats its input as a <em>set</em>. If you shuffle the input tokens, the outputs are the same values, only shuffled the same way. The sentences "dog bites man" and "man bites dog" would give the same bag of vectors. The model needs <strong>position information</strong>, and we must add it on purpose.</p>
+  <p>Lesson 16 shows that attention treats its input as a <em>set</em>. If you shuffle the input tokens, the outputs are the same values, only shuffled the same way. The sentences "dog bites man" and "man bites dog" would give the same bag of vectors. The model needs <strong>position information</strong>, and we must add it on purpose.</p>
   <h3>Absolute positions</h3>
   <ul>
     <li><strong>Learned:</strong> a second table with one vector per position (0, 1, 2, ... up to the maximum length). Add it to the token vector. GPT-2 did this (1024 positions). It cannot handle a position never seen in training.</li>

@@ -3,18 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>16 · LLM inference</title>
+  <title>17 · LLM inference</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
 </head>
-<body data-module="16">
+<body data-module="17">
 <nav id="sidebar"></nav>
 <main>
   <h1>LLM inference</h1>
   <p class="subtitle">Prefill and decode, the KV cache, sampling, quantization, batching, speculative decoding.</p>
 
-  <p>Lessons 14 and 15 explained what a transformer computes. This lesson explains how a trained transformer is <strong>run</strong>. This is called <strong>inference</strong>: the model is frozen, and we use it to produce text. Inference has its own physics. The main cost is not arithmetic. The main cost is <strong>moving bytes from memory</strong>. The central object is the <strong>KV cache</strong>.</p>
-  <p>All numbers below use one real shape: a Llama-3-8B-style model. It has 32 layers, <span class="m">d_model</span> = 4096, 32 query heads, 8 key/value heads (grouped-query attention, lesson 15) and head dimension 128. It has roughly 8 billion weights.</p>
+  <div class="callout llm">In <a href="14-what-is-an-llm.html">lesson 14</a> we followed text → … → next token, and then repeated the loop. This lesson opens the box labeled <strong>logits → sample → append → repeat</strong>: how that loop runs fast and how we choose each token.</div>
+
+  <p>Lessons 15 and 16 explained what a transformer computes. This lesson explains how a trained transformer is <strong>run</strong>. This is called <strong>inference</strong>: the model is frozen, and we use it to produce text. Inference has its own physics. The main cost is not arithmetic. The main cost is <strong>moving bytes from memory</strong>. The central object is the <strong>KV cache</strong>.</p>
+  <p>All numbers below use one real shape: a Llama-3-8B-style model. It has 32 layers, <span class="m">d_model</span> = 4096, 32 query heads, 8 key/value heads (grouped-query attention, lesson 16) and head dimension 128. It has roughly 8 billion weights.</p>
 
   <h2>The generation loop</h2>
   <p>An LLM does not write a whole answer at once. It predicts <strong>one token</strong>, appends it to the text, and runs again. This is <strong>autoregressive</strong> generation (lesson 4: the model gives <span class="m">P(next token | all previous tokens)</span>).</p>
@@ -28,13 +30,14 @@
   <p>The loop stops when the model emits a special end-of-sequence token, or when a length limit is reached. A 500-token answer needs 500 passes through the whole network. Each pass depends on the previous one. The passes cannot run in parallel. This one fact explains most of this lesson.</p>
 
   <h2>The naive cost: repeat everything</h2>
-  <p>Look at what one pass needs. In every layer, attention (lesson 15) computes for each token a query <span class="m">q</span>, a key <span class="m">k</span> and a value <span class="m">v</span>. Then the new token compares its <span class="m">q</span> with the <span class="m">k</span> of every earlier token, and mixes their <span class="m">v</span>.</p>
+  <p>Look at what one pass needs. In every layer, attention (lesson 16) computes for each token a query <span class="m">q</span>, a key <span class="m">k</span> and a value <span class="m">v</span>. Then the new token compares its <span class="m">q</span> with the <span class="m">k</span> of every earlier token, and mixes their <span class="m">v</span>.</p>
   <p>A naive program runs the full network on the full text at every step. At step <span class="m">t</span> the text has <span class="m">t</span> tokens. So it processes <span class="m">t</span> tokens. The total for <span class="m">n</span> steps is:</p>
   <div class="math">1 + 2 + 3 + … + n = n(n+1)/2 ≈ n²/2 token-passes</div>
   <p>For <span class="m">n</span> = 1000 tokens, this is about 500,000 token-passes instead of 1000. Most of this work is wasted. It computes again the same numbers as the step before.</p>
 
   <h2>The KV cache</h2>
-  <p>The model is <strong>causal</strong> (lesson 15): token <span class="m">j</span> only looks at tokens <span class="m">≤ j</span>. So the key and value of token <span class="m">j</span>, in every layer, depend only on tokens up to <span class="m">j</span>. When a new token arrives, the old tokens do not change. Their <span class="m">k</span> and <span class="m">v</span> stay exactly the same.</p>
+  <p>The model is <strong>causal</strong> (lesson 16): token <span class="m">j</span> only looks at tokens <span class="m">≤ j</span>. So the key and value of token <span class="m">j</span>, in every layer, depend only on tokens up to <span class="m">j</span>. When a new token arrives, the old tokens do not change. Their <span class="m">k</span> and <span class="m">v</span> stay exactly the same.</p>
+  <div class="callout warn">The KV cache is <strong>not memory</strong> in the human sense. It is a per-request speed optimization. It holds intermediate results of the <em>same</em> input, so the server does not compute them twice. It does not change the output. The model itself stays <a href="14-what-is-an-llm.html#stateless">stateless</a>.</div>
   <div class="callout key">The <strong>KV cache</strong> stores the key and value vectors of all past tokens, for every layer and every KV head. A new token computes only <strong>its own</strong> <span class="m">q, k, v</span>. It appends its <span class="m">k</span> and <span class="m">v</span> to the cache. Then its <span class="m">q</span> attends to the whole cache.</div>
   <p>The cache stores K and V, but <strong>not Q</strong>. The reason: a query is used once, by its own token, at its own step. Later tokens never need an old query. Old keys and values are needed at every later step.</p>
   <p>With the cache, the cost per step drops from "process <span class="m">t</span> tokens" to "process 1 token":</p>
@@ -153,6 +156,7 @@
   <p><strong>PagedAttention</strong> (the idea behind vLLM) borrows from the operating system's virtual memory. The cache is cut into small fixed-size <strong>pages</strong> (for example 16 tokens each). A table maps the logical positions of a conversation to physical pages, which can be anywhere. A new page is allocated only when the old one is full. Waste falls to less than one page per request. More users fit on the same GPU, so throughput rises.</p>
   <h3>Prefix caching (prompt caching)</h3>
   <p>Many requests start with the same text: a long system prompt, a tool list, a shared document. The cache for a given prefix is always the same, because the model is causal. So the server can <strong>keep it and reuse it</strong>. The new request skips the prefill of the shared part and starts at the first different token. Pages can be shared between requests, with copy-on-write behavior if they diverge.</p>
+  <p>Prompt caching is also a speed and cost optimization, not memory. The output is the same with or without a cache hit. The model still reads the full prompt each time (see <a href="14-what-is-an-llm.html#stateless">statelessness</a>, lesson 14).</p>
   <div class="callout industry"><strong>Why API providers discount cached input tokens.</strong> A cache hit saves the prefill compute for those tokens. The provider pays only for the memory that holds the cache. So it charges less, and TTFT also drops. To benefit, put the stable text <strong>first</strong> and the changing text <strong>last</strong>. One changed token early in the prompt invalidates the cache for everything after it. Exact pricing rules differ by provider.</div>
 
   <h2>Sampling: choosing the next token</h2>
@@ -246,7 +250,7 @@
     <li><strong>Decode speed:</strong> every step reads the whole cache. A long context slows every token, and it cuts the number of users per GPU.</li>
     <li><strong>Quality:</strong> a model can accept 128k tokens and still use the middle of the context badly. A long window is a capacity, not a guarantee of recall.</li>
   </ul>
-  <div class="callout industry">This is why long-context requests are often priced higher or limited, why prefix caching matters for agents that resend a growing conversation, and why retrieval (lessons 17–19) is often better than filling the window: it sends 2k relevant tokens instead of 200k mixed ones.</div>
+  <div class="callout industry">This is why long-context requests are often priced higher or limited, why prefix caching matters for agents that resend a growing conversation, and why retrieval (lessons 18–20) is often better than filling the window: it sends 2k relevant tokens instead of 200k mixed ones.</div>
 
   <div class="summary">
     <h2>Summary</h2>

@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>14 · What is a language model?</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+  <style>
+    /* Generated text of the n-gram figure. pre-wrap keeps spaces visible;
+       orange characters mark steps where the model had to "back off". */
+    .gen-out { font-family: var(--mono); font-size: .85em; background: var(--bg); border-radius: 6px; padding: 10px 12px; margin-top: 10px; white-space: pre-wrap; word-break: break-word; min-height: 5.5em; color: var(--text); }
+    .gen-out .bo { color: var(--accent-2); }
+    .controls input[type=text] { background: var(--bg-soft); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-family: var(--mono); font-size: .95em; width: 14ch; }
+    /* Statelessness figure: chat view on the left, canvas on the right. */
+    .st-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 760px) { .st-grid { grid-template-columns: 1fr; } }
+    .st-panel h4 { margin: 0 0 6px; color: var(--text-dim); font-size: .8em; text-transform: uppercase; letter-spacing: .06em; }
+    .chat { background: var(--bg); border-radius: 6px; height: 340px; overflow-y: auto; padding: 10px; font-size: .85em; }
+    .chat .b { max-width: 88%; padding: 6px 10px; border-radius: 10px; margin: 6px 0; line-height: 1.4; }
+    .chat .u { background: rgba(95,179,255,.18); margin-left: auto; border-bottom-right-radius: 2px; }
+    .chat .a { background: rgba(126,231,135,.15); margin-right: auto; border-bottom-left-radius: 2px; }
+    .chat .a.bad { background: rgba(255,123,114,.18); }
+    .chat .empty { color: var(--text-dim); text-align: center; margin-top: 120px; }
+    .figure canvas.h340 { height: 340px; }
+  </style>
+</head>
+<body data-module="14">
+<nav id="sidebar"></nav>
+<main>
+  <h1>What is a language model?</h1>
+  <p class="subtitle">Next-token prediction from n-grams to transformers, pre-training, statelessness, and the full path from text to text.</p>
+
+  <p>This is the first lesson of Part 5. You have used LLMs. You know the idea of a transformer (lesson 7). Here we start from zero and build the full picture: what an LLM is, how it learns, what happens on one request, and why it has <strong>no memory</strong> of its own. The next three lessons open the boxes one by one. Part 6 then shows how to give the model knowledge it does not have.</p>
+
+  <h2>A language model is a next-token distribution</h2>
+  <p>A <strong>token</strong> is a small piece of text: a word, a part of a word, or a symbol. Lesson 15 explains how tokens are made. For now, think "token ≈ word piece".</p>
+  <p>A <strong>language model</strong> (LM) is a function. Its input is a sequence of tokens. Its output is a <strong>probability for every possible next token</strong>:</p>
+  <div class="math">p(xₜ | x₁, x₂, …, xₜ₋₁)</div>
+  <p>The set of all tokens is the <strong>vocabulary</strong>. Its size is <span class="m">V</span>. A typical <span class="m">V</span> is between 30,000 and 250,000. The output is a list of <span class="m">V</span> numbers that are ≥ 0 and add up to 1.</p>
+  <p>Example. The input is "The pump is". The model could output: "running" 40%, "off" 15%, "leaking" 8%, and so on for every other token.</p>
+
+  <h3>From one token to a whole text</h3>
+  <p>The <strong>chain rule of probability</strong> says that the probability of a whole sequence is the product of the next-token probabilities:</p>
+  <div class="math">p(x₁, x₂, …, x_T) = p(x₁) · p(x₂ | x₁) · p(x₃ | x₁, x₂) · … · p(x<sub>T</sub> | x₁ … x<sub>T−1</sub>) = Π<sub>t</sub> p(xₜ | x<sub>&lt;t</sub>)</div>
+  <p>This is an exact identity. It is not an approximation. So a model of the next token <em>is</em> a model of whole texts. A text the model finds likely gets a high product. A strange text gets a low one.</p>
+  <p>The same rule gives <strong>generation</strong>. Draw one token from the distribution. Append it to the input. Ask the model again. Repeat until the model draws a special "end" token.</p>
+  <div class="callout key">An LLM does one thing: it maps a token sequence to a probability distribution over the next token. Chat, code, translation and summaries all come from using this one function again and again.</div>
+  <p>Lesson 4 gave the tools for this: a softmax turns scores into probabilities, and cross-entropy measures how well they fit the data.</p>
+
+  <h2>The simplest language model: counting</h2>
+  <p>We can build a language model with no neural network at all. Count how often each token follows each context in a large text. Then use the counts as probabilities:</p>
+  <div class="math">p̂(x | context) = count(context, x) / count(context)</div>
+  <p>The <strong>context</strong> is the last <span class="m">n − 1</span> tokens. This is an <strong>n-gram model</strong>. A bigram model (<span class="m">n</span> = 2) looks at 1 token. A trigram model (<span class="m">n</span> = 3) looks at 2 tokens. It needs no training loop: training is counting.</p>
+  <p>The figure below uses <strong>characters</strong> instead of word tokens. The idea is the same, and the numbers stay small. The model reads a short text of about 2,000 characters. Change <span class="m">n</span> and watch what happens.</p>
+
+  <div class="figure">
+    <canvas id="ngCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>n (context = n−1 chars) <input type="range" id="ngN" min="1" max="7" step="1" value="3"><output for="ngN"></output></label>
+      <label>temperature <input type="range" id="ngT" min="0.2" max="1.5" step="0.05" value="1"><output for="ngT"></output></label>
+      <label>start text <input type="text" id="ngPrompt" value="the pump is "></label>
+      <button class="primary" id="ngGen">Generate 300 chars</button>
+    </div>
+    <div class="readout-line" id="ngStats1"></div>
+    <div class="readout-line" id="ngStats2"></div>
+    <div class="readout-line" id="ngStats3"></div>
+    <div class="gen-out" id="ngOut"></div>
+    <div class="caption"><b>What to try:</b> (1) Set n = 1. The text is gibberish, because the model sees no context. (2) Set n = 3 or 4. You get word-like shapes and short real words. (3) Set n = 6 or 7. The text looks fluent, but long passages are <b>copies</b> of the training text: the verbatim share rises to about 60–80%. Press the button again: you get the same story with small changes. (4) Type a start text that is not in the story, for example "the valve is ". The first steps hit an unseen context and back off (orange). Later steps never do, because the model only follows contexts it has seen. <b>What to notice:</b> the "possible contexts" number explodes, but the "seen" number stays small. On the held-out text (a different text, never used for counting), most long contexts (about 60–70% at n = 6 or 7) are unseen. The model then has no data and must back off to a shorter context (orange characters). Toy setup: one small text, characters instead of tokens.</div>
+  </div>
+
+  <h3>Why counting fails</h3>
+  <ol>
+    <li><strong>Contexts explode.</strong> With a vocabulary of <span class="m">V</span> tokens there are <span class="m">Vⁿ⁻¹</span> possible contexts. For <span class="m">V</span> = 50,000 and <span class="m">n</span> = 4, that is about 10¹⁴. No dataset is that large.</li>
+    <li><strong>Most long contexts never appear.</strong> A sentence you write today is almost always new. Its last 5 words almost never match a context in the data. The counts are zero, and the model has no answer.</li>
+    <li><strong>No generalization.</strong> The model sees "the cat sat" and learns nothing about "the dog sat". For the model these are two unrelated contexts. It does not know that cats and dogs are similar.</li>
+  </ol>
+  <p>Fix 1 (shorter contexts) loses the meaning. Fix 2 ("back off" to a shorter context, as in the figure) helps a little. A real fix needs a model that <strong>shares knowledge between similar contexts</strong>.</p>
+  <div class="callout warn">A language model that only memorizes is not useful. A good model must give high probability to sentences that are <strong>new</strong> but sensible. This is the same generalization problem as in lesson 3, and it is the core problem of language modeling.</div>
+
+  <h2>Neural language models: similarity through embeddings</h2>
+  <p>A neural language model replaces the count table by a neural network (lesson 5). It has three steps:</p>
+  <div class="pipeline">
+    <div class="step">Each token<br><small>→ a vector (embedding)</small></div><span class="arrow">→</span>
+    <div class="step">A network reads the<br><small>vectors of the context</small></div><span class="arrow">→</span>
+    <div class="step">Output:<br><small>a score for every token → softmax</small></div>
+  </div>
+  <p>Words with similar use get <strong>similar vectors</strong>. The network is a smooth function. So a small change in the input vectors gives a small change in the output probabilities. When the model learns that "sat" can follow "the cat", it also (partly) learns it for "the dog". Knowledge transfers between similar contexts. This is the fix for problem 3. The model also needs far fewer parameters than a count table, because it stores <em>rules</em>, not every context. This fixes problems 1 and 2.</p>
+
+  <h3>A short history</h3>
+  <table>
+    <tr><th>Year</th><th>Step</th><th>Key change</th></tr>
+    <tr><td>to 1990s</td><td>n-gram models</td><td>Count tables. Fixed short context. No similarity between words.</td></tr>
+    <tr><td>2003</td><td>Neural LM (Bengio et al.)</td><td>Learned word embeddings plus a small network. First model that generalizes between similar words.</td></tr>
+    <tr><td>2010s</td><td>RNN / LSTM (lesson 7)</td><td>One hidden state is passed along the text. The context can be long in theory. In practice, old information fades.</td></tr>
+    <tr><td>2017</td><td>Transformer</td><td>Attention: each position reads all earlier positions directly.</td></tr>
+    <tr><td>2018 →</td><td>GPT-style decoder-only transformers, scaled up</td><td>Same simple objective (next token). More parameters, more data, more compute.</td></tr>
+  </table>
+  <h3>Why the transformer won</h3>
+  <ul>
+    <li><strong>Parallel training.</strong> An RNN must process token 1, then token 2, and so on. A transformer computes the next-token prediction for <em>all positions at the same time</em>. A text of 4,000 tokens gives 4,000 training examples in one pass. GPUs do this very well.</li>
+    <li><strong>Direct access.</strong> Token 500 can read token 3 in one step (lesson 16). In an RNN, the information must pass through 497 hidden states and can fade.</li>
+  </ul>
+  <p>Lesson 7 compared these architectures. Almost all current LLMs use the <strong>decoder-only</strong> form: a stack of transformer blocks with a <em>causal mask</em>, so each position sees only earlier tokens.</p>
+
+  <h2>Pre-training: learning by predicting the next token</h2>
+  <p><strong>Pre-training</strong> is the first and largest training phase. The data is a huge amount of text: web pages, books, code, papers. We cut the text into tokens. For every position, the correct answer is simply <strong>the next token in the text</strong>. No human writes labels. This is <strong>self-supervised</strong> learning (lesson 1).</p>
+  <p>The loss is cross-entropy (lesson 4), averaged over positions:</p>
+  <div class="math">L(θ) = − (1/T) · Σₜ log p<sub>θ</sub>(xₜ | x<sub>&lt;t</sub>)</div>
+  <p>Read it as: "how surprised is the model by the real next token?" If the model gives the real token probability 1, the loss is 0. If it gives 0.01, the loss is large. The optimizer (lesson 12) changes the weights θ by gradient descent to lower this number. Training for many weeks on thousands of GPUs does this one thing only.</p>
+
+  <h3>Why this simple goal teaches so much</h3>
+  <div class="callout intuition">To predict the next word of a physics textbook, you must model some physics. To predict the next line of a Python file, you must model what the code does. To predict the answer after a question, you must model what a good answer looks like. Every kind of structure in the text lowers the loss a little if the model captures it. So the model is <em>pushed</em> to learn grammar, facts, style and patterns of reasoning, as far as they help to predict text.</div>
+  <p>This is an intuition, not a proof. Prediction is not the same as understanding, and the model learns what helps on <em>its</em> data. But it explains why one simple goal gives such broad skills.</p>
+
+  <h3>Scaling laws</h3>
+  <p>Researchers trained many models of different sizes. They found a regular pattern. Kaplan et al. (2020) showed that the test loss falls <strong>smoothly, as a power law</strong>, when we increase the number of parameters <span class="m">N</span>, the number of training tokens <span class="m">D</span>, or the compute <span class="m">C</span> (if the other two are not the bottleneck):</p>
+  <div class="math">L(N) ≈ (N<sub>c</sub> / N)<sup>α</sup></div>
+  <p>A power law is a straight line on a log-log plot. There are no sudden jumps in the average loss. Because of this, labs can predict the loss of a large model from small, cheap runs.</p>
+  <p>Hoffmann et al. (2022, the "Chinchilla" paper) asked: for a fixed compute budget, how should we split it between a bigger model and more data? Their answer: <strong>grow parameters and tokens together</strong>. Many earlier models were too large for the data they saw. A common form of the result is:</p>
+  <div class="math">L(N, D) ≈ E + A / N<sup>α</sup> + B / D<sup>β</sup></div>
+  <p><span class="m">E</span> is a floor: the entropy of text itself, which no model can beat. The two other terms shrink as the model or the data grows. Both terms must shrink. A huge model with little data stays limited by the data term, and the other way round.</p>
+
+  <div class="figure">
+    <canvas id="scCanvas"></canvas>
+    <div class="controls">
+      <label>compute budget (log₁₀) <input type="range" id="scC" min="2" max="10" step="0.1" value="6"><output for="scC"></output></label>
+    </div>
+    <div class="readout-line" id="scRead"></div>
+    <div class="caption"><b>SCHEMATIC. No real numbers.</b> Each thin curve is one model size N (arbitrary units), trained longer and longer (more compute). A small model first improves fast, then it flattens: it is limited by its size. A larger model starts slower but goes lower. The <b>white dashed line</b> is the envelope: the best loss for each compute budget. It is nearly a straight line on log-log axes. <b>Try the slider:</b> the dot moves along the envelope, and the readout shows that the best model size and the best token count grow together. In this toy formula both exponents are equal, so each grows by about 3.2× when compute grows 10×. Real fitted exponents differ slightly.</div>
+  </div>
+  <div class="callout industry">Scaling laws describe the <em>average next-token loss</em>. They do not say when a specific skill appears. They also do not remove the need for good data. Modern labs often train a smaller model on more tokens than Chinchilla suggests, because a small model is cheaper to run for every later request (lesson 17).</div>
+
+  <h2>The full path: from text to text</h2>
+  <p>Now we can show everything a single request does. This is the map for the next three lessons.</p>
+  <div class="pipeline">
+    <div class="step">text</div><span class="arrow">→</span>
+    <div class="step"><strong>tokens</strong><br><small>lesson 15</small></div><span class="arrow">→</span>
+    <div class="step"><strong>embedding vectors</strong><br><small>lesson 15</small></div><span class="arrow">→</span>
+    <div class="step"><strong>N transformer blocks</strong><br><small>residual stream · lesson 16</small></div><span class="arrow">→</span>
+    <div class="step"><strong>final vector</strong><br><small>of the last position</small></div><span class="arrow">→</span>
+    <div class="step"><strong>logits</strong><br><small>one score per vocabulary token</small></div><span class="arrow">→</span>
+    <div class="step"><strong>softmax</strong><br><small>probabilities · lesson 17</small></div><span class="arrow">→</span>
+    <div class="step"><strong>sample</strong><br><small>one token · lesson 17</small></div><span class="arrow">→</span>
+    <div class="step">append, repeat</div>
+  </div>
+  <p>The figure below runs this loop on a short prompt. Press <strong>Step</strong> to go one stage at a time, or <strong>Play</strong> to run it. The loop repeats with a longer sequence each time.</p>
+
+  <div class="figure">
+    <canvas id="fwdCanvas" class="tall"></canvas>
+    <div class="controls">
+      <button class="primary" id="fwdStep">Step</button>
+      <button id="fwdPlay">Play</button>
+      <button id="fwdReset">Reset</button>
+    </div>
+    <div class="readout-line" id="fwdStatus"></div>
+    <div class="caption"><b>What to try:</b> press Step seven times and name each stage. <b>What to notice:</b> (1) the blocks mix information between positions, but only the vector of the <b>last</b> position is turned into the next-token scores; (2) the output is a <em>distribution</em>, and the sampling step picks one token from it, so the same prompt can give different words; (3) after the append, the <em>whole</em> longer sequence is processed again (lesson 17 shows how the KV cache avoids repeating most of the work). <b>Toy numbers:</b> the vectors are random, the six candidate tokens and their logits are scripted, the vocabulary is shown as words, and there are only six candidates instead of about 100,000.</div>
+  </div>
+
+  <h2 id="stateless">LLMs are stateless</h2>
+  <p>This is one of the most important facts about LLMs. It explains how chat applications work, why they cost what they cost, and why RAG exists.</p>
+  <div class="callout key">An LLM is a <strong>fixed function</strong>. It has no memory between calls. The output depends only on (1) the weights, (2) the token sequence in the context window, and (3) the sampling settings. Nothing else.</div>
+
+  <h3>The model never changes while you use it</h3>
+  <ul>
+    <li>The weights are the same for every user and every request. They are fixed after training.</li>
+    <li><strong>Inference does not train the model.</strong> No gradient is computed. When you tell the model your name, no weight changes. The model does not learn from your chat.</li>
+    <li>The only input is the sequence of tokens in the <strong>context window</strong>: the maximum number of tokens the model can read at once.</li>
+  </ul>
+
+  <h3>A "conversation" is an illusion made by the application</h3>
+  <p>In a chat, the model seems to remember what you said. It does not. On <strong>every turn</strong> the client builds the <strong>whole history</strong> again: the system prompt, all earlier messages, and your new message. It formats them with a <em>chat template</em> (see below) and sends everything. The model reads the text from the first token. Then it generates the answer. After that, it forgets everything. The next turn starts from zero.</p>
+  <div class="callout intuition">Imagine a very good colleague who gets amnesia after every answer. To continue a discussion, you give them the full written transcript each time, and they read it from the top. The transcript is the only memory. If you remove a page, that page never happened for them. If you add a false page, they cannot tell.</div>
+
+  <div class="figure">
+    <div class="st-grid">
+      <div class="st-panel"><h4>What the user sees</h4><div class="chat" id="stChat"></div></div>
+      <div class="st-panel"><h4>What the model receives (every turn, from scratch)</h4><canvas id="stCanvas" class="h340"></canvas></div>
+    </div>
+    <div class="controls">
+      <button class="primary" id="stNext">Next turn</button>
+      <button id="stReset">Reset</button>
+      <label>application memory
+        <select id="stMode">
+          <option value="full">full history</option>
+          <option value="off">off (send only the new message)</option>
+          <option value="truncate">truncate oldest</option>
+          <option value="summarize">summarize old messages</option>
+        </select>
+      </label>
+    </div>
+    <div class="readout-line" id="stRead1"></div>
+    <div class="readout-line" id="stRead2"></div>
+    <div class="readout-line" id="stRead3"></div>
+    <div class="caption"><b>What to try:</b> in "full history", press Next turn six times. Each row on the right is one request. The bar grows, because the old text is sent again. In turn 1 the user says a name and a machine ID (the <b><span class="chip" style="background:#ffb454"></span>orange</b> block). Then switch the mode and run again. <b>"off"</b>: the app sends only the new message, so the model does not know the machine in turn 5. <b>"full history"</b>: the request passes the toy limit and the API rejects it. <b>"truncate oldest"</b>: the orange block falls out of the window, so turn 5 and turn 6 fail. <b>"summarize"</b>: old messages become one short summary (<span class="chip" style="background:#d2a8ff"></span>purple), and the facts survive, but a real summary can drop details. <b>What to notice:</b> the "processed so far" number grows much faster than the "new text written" number. Colors: <span class="chip" style="background:#9aa6b8"></span>system, <span class="chip" style="background:#5fb3ff"></span>user, <span class="chip" style="background:#7ee787"></span>assistant. <b>Toy token counts</b> and a toy limit of 400 tokens; real limits are thousands to millions. A real model might guess instead of saying "I do not know".</div>
+  </div>
+
+  <h3>Consequences</h3>
+  <ul>
+    <li><strong>Cost and latency grow with the conversation.</strong> Turn <span class="m">k</span> processes all earlier turns again. If every turn adds about <span class="m">m</span> tokens, the tokens processed over <span class="m">k</span> turns add up to about <span class="m">m · k(k+1)/2</span>. This grows <strong>roughly quadratically</strong> with the number of turns (the figure shows it).</li>
+    <li><strong>The context window is a hard limit.</strong> When the history does not fit, the application must cut or compress it: drop the oldest messages, or replace them with a summary. Both lose information.</li>
+    <li><strong>What is not in the context does not exist for the model.</strong> It cannot "remember" a chat from yesterday, unless the application sends it again.</li>
+    <li><strong>The application can edit the history.</strong> It can remove a message, change one, or write a fake assistant message. The model cannot tell the difference. This is useful (few-shot examples, prefilled answers) and risky (prompt injection, lesson 20).</li>
+  </ul>
+
+  <h3>The KV cache is not memory</h3>
+  <p>Lesson 17 describes the <strong>KV cache</strong> and <strong>prompt caching</strong>. They store intermediate results (keys and values) of tokens already processed. This looks like memory, but it is only a <strong>speed optimization for the same input</strong>. The server skips recomputing something that it already knows. The output is the same with or without the cache. It does not carry information from a different conversation, and it is not a memory in the human sense. If the cache is deleted, the answer does not change. Only the speed does.</p>
+
+  <h3>Where "memory" features come from</h3>
+  <p>Products have "memory" features: ChatGPT memory, project files, notes files of coding agents, search results, tool outputs. All of them are built <strong>outside the model</strong>. The application stores text somewhere (a database, a file, a vector index). On the next request, it <strong>puts the relevant text back into the context</strong>. The model sees only this text, as if the user had typed it.</p>
+  <div class="callout llm">This is why <strong>RAG</strong> (Part 6) exists. The weights hold general knowledge, up to the training date. Your documents are not in the weights. So the application must find the right passages and put them into the context for each request. Statelessness is the reason retrieval is needed, and the reason context space is valuable.</div>
+
+  <h3>Determinism: be careful</h3>
+  <p>With <strong>greedy decoding</strong> (temperature 0, always take the most likely token), the output is, in principle, a deterministic function of the input. In practice, you may still see small differences between runs. GPU arithmetic with floating-point numbers is not exactly associative. The order of additions can change with batch size, with other requests in the same batch, or with the hardware. A tiny change can flip a close choice between two tokens, and then the texts diverge. So "temperature 0" means <em>nearly</em> reproducible, not guaranteed. With temperature &gt; 0, the output is random by design.</p>
+  <div class="callout warn">"The model learned from my conversation." No. Training a model uses a separate process on collected data (lesson 12). A provider may later use stored conversations as training data. This is a policy decision outside the request. Inside one request, the weights never change.</div>
+
+  <h3>Security and privacy</h3>
+  <p>The model has no concept of "user". It sees only text. So <strong>separation between users is the job of the application</strong>: which history goes into which request, who can read the stored chats, which cache entries are shared, and which documents retrieval may return. A bug in any of these puts one user's text into another user's context, and the model will use it. Lesson 20 describes this for retrieval: see <a href="20-rag.html#access-control">access control and permission-aware RAG</a>.</p>
+
+  <h2>Base model and chat model</h2>
+  <p>Pre-training gives a <strong>base model</strong>. It is a <em>document continuer</em>. Give it "The capital of France is" and it continues the text. Give it a question and it may continue with more questions, because that is what often follows a question on a web page. It is not an assistant.</p>
+  <p>Lesson 13 described the next step. <strong>Supervised fine-tuning</strong> (SFT) trains on examples of good assistant answers. <strong>Preference tuning</strong> (RLHF, DPO) pushes the model towards answers that people rate higher. The result is a <strong>chat</strong> or <strong>instruct</strong> model. It is still a next-token predictor. But the training changed which continuation is likely: after a user message, a helpful answer.</p>
+  <h3>Chat template and special tokens</h3>
+  <p>The model reads one flat token sequence. A <strong>chat template</strong> turns a list of messages into this sequence, with <strong>special tokens</strong> that mark the roles. A generic example (the exact tokens differ by model):</p>
+  <div class="math" style="text-align:left;font-family:var(--mono);font-size:.85em;white-space:pre-wrap;">&lt;|system|&gt; You are a maintenance assistant. &lt;|end|&gt;
+&lt;|user|&gt; Hi, I am Vera. Machine M-17 vibrates. &lt;|end|&gt;
+&lt;|assistant|&gt; Hello Vera. Check the bearings of M-17. &lt;|end|&gt;
+&lt;|user|&gt; What causes high vibration? &lt;|end|&gt;
+&lt;|assistant|&gt;</div>
+  <p>The model continues after the last <code>&lt;|assistant|&gt;</code>. When it draws <code>&lt;|end|&gt;</code>, generation stops. This whole text is what the application sends on each turn. The roles are only <em>tokens</em>: a convention learned in fine-tuning, not a security boundary (lesson 20 explains why this matters for prompt injection).</p>
+
+  <h2>What an LLM is not</h2>
+  <ul>
+    <li><strong>Not a database.</strong> Facts are stored diffusely and approximately in billions of weights. There is no table to query and no guarantee of an exact answer. When the model does not know, it can still produce a fluent, confident and false text. This is called a <strong>hallucination</strong>. It follows from the training goal: the model learned to produce likely text, not to check truth.</li>
+    <li><strong>Not up to date.</strong> Training stops at a <strong>knowledge cutoff</strong>. Later events are not in the weights.</li>
+    <li><strong>Does not look things up.</strong> By itself, an LLM has no access to the web, your files or your database. It does so only when the application gives it <strong>tools</strong> (the model writes a tool call, the application runs it and returns the result as new text) or <strong>retrieved text</strong> (RAG). In both cases the result enters through the context window.</li>
+  </ul>
+
+  <h2>Roadmap</h2>
+  <table>
+    <tr><th>Question</th><th>Lesson</th></tr>
+    <tr><td>How does text become numbers?</td><td><a href="15-tokens-embeddings.html">15 · Tokens and embeddings</a></td></tr>
+    <tr><td>How do tokens exchange information inside the model?</td><td><a href="16-attention.html">16 · Attention and the transformer block</a></td></tr>
+    <tr><td>How is text generated fast? What is the KV cache?</td><td><a href="17-inference.html">17 · LLM inference</a></td></tr>
+    <tr><td>How do we give the model knowledge it does not have?</td><td>18 <a href="18-vectors-similarity.html">Vectors and similarity</a> · 19 <a href="19-search-ranking.html">Search and ranking</a> · 20 <a href="20-rag.html">RAG techniques</a> · 21 <a href="21-ingestion.html">Data ingestion</a></td></tr>
+  </table>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>A language model gives <strong>p(next token | previous tokens)</strong>. The chain rule turns this into the probability of a whole text. Generation means sampling, appending and repeating.</li>
+      <li>Counting (n-grams) fails: contexts explode, most long contexts are unseen, and similar contexts share nothing. Neural models fix this with <strong>embeddings</strong>.</li>
+      <li>The transformer won because it trains <strong>in parallel</strong> over all positions and each token can read any earlier token <strong>directly</strong>.</li>
+      <li><strong>Pre-training</strong> minimizes the cross-entropy of the next token on huge text. Loss falls as a smooth power law in parameters, data and compute. Parameters and data should grow together.</li>
+      <li>One request: text → tokens → vectors → N blocks → logits → softmax → sample → append → repeat.</li>
+      <li><strong>LLMs are stateless.</strong> The weights are fixed. The output depends only on the weights, the context and the sampling settings. The application re-sends the whole history on every turn, so cost grows with length. Caches only speed up; "memory" and RAG live outside the model, and user separation is the application's job.</li>
+      <li>A base model continues documents. SFT and preference tuning make it an assistant. It is not a database, it can hallucinate, and it knows nothing after its cutoff unless the context says so.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: a LIVE character-level n-gram language model.
+ *
+ * What it teaches: counting works, but it cannot generalize.
+ *  - n small: not enough context -> gibberish.
+ *  - n large: contexts are mostly unique in the training text, so the model
+ *    can only continue them the one way it saw -> verbatim copy.
+ *  - On held-out text, the share of UNSEEN contexts rises quickly with n.
+ * We use characters (not word tokens) so that the vocabulary is ~30 and the
+ * whole model is a few lines of code. The idea is identical for tokens.
+ */
+(function () {
+  const { setupCanvas, rng, C, slider } = ML;
+  const canvas = document.getElementById("ngCanvas");
+
+  // Training text written for this course (original, plain English, ~2,000 chars).
+  // One story with repeated phrases, so that counts are not all 1.
+  const TRAIN = "the pump station stands at the edge of the river. every morning the operator walks through the hall and listens to the machines. the pump is running. the motor is warm and the bearings are quiet. the operator checks the pressure gauge and writes the value in a book. when the pressure is high, the operator opens the valve. when the pressure is low, the operator starts a second pump. the second pump is old, but it still works well. the operator knows the sound of every machine in the hall. a good pump hums with a steady note. a bad pump rattles, or it whines, or it shakes the floor. one day the main pump began to shake. the operator stopped the motor and looked at the shaft. the bearing was hot and dry. the operator added oil, and he replaced the worn seal. then he started the motor again. the pump ran smooth and the gauge showed a steady pressure. the operator wrote a note in the book: the bearing was dry, the seal was worn, and the pump is running well now. the next day the water was clear and the tanks were full. the town had water in every house, and nobody knew about the long night in the hall. the operator went home, ate some bread, and slept. in the evening the wind came from the river and the lights of the station shone on the water. the night shift began. the new operator read the note in the book. he walked through the hall and listened to the machines. the pump is running, he said. the motor is warm and the bearings are quiet. he checked the pressure gauge and wrote the value in the book. the river was calm and the night was long. at dawn the first operator came back to the hall, and the pump was still running well.";
+
+  // Held-out text: NOT used for counting. It measures how often a context from
+  // new text was never seen in training (the "no generalization" problem).
+  const HELD = "the old valve was stuck on the cold morning. the engineer tapped the pipe and heard a dull sound. a small leak ran along the flange, and the floor under the tank was wet. she tightened the bolts and the leak stopped. the gauge on the second line showed low pressure for an hour, then it rose again.";
+
+  const VOCAB = new Set(TRAIN).size;      // number of distinct characters
+  const MAXK = 6;                          // n = 7 -> context of 6 chars
+
+  // tables[k]: Map from a context string of length k to {n, next: Map(char -> count)}.
+  // We build all k = 0..6 once. Training IS this loop: just counting.
+  const tables = [];
+  for (let k = 0; k <= MAXK; k++) {
+    const m = new Map();
+    for (let i = k; i < TRAIN.length; i++) {
+      const ctx = TRAIN.slice(i - k, i), ch = TRAIN[i];
+      let e = m.get(ctx);
+      if (!e) { e = { n: 0, next: new Map() }; m.set(ctx, e); }
+      e.n++;
+      e.next.set(ch, (e.next.get(ch) || 0) + 1);
+    }
+    tables.push(m);
+  }
+
+  /**
+   * Look up the next-char counts for the end of `text`, wanting a context of
+   * k chars. If that context was never seen, BACK OFF: drop the oldest char
+   * and try again, down to k = 0 (plain letter frequencies, always found).
+   * Real systems use smarter back-off (Katz, Kneser-Ney); this is the simplest.
+   */
+  function lookup(text, k) {
+    const want = Math.min(k, text.length);
+    for (let kk = want; kk >= 0; kk--) {
+      const e = tables[kk].get(text.slice(text.length - kk));
+      if (e) return { e, used: kk, backoff: kk < want, want };
+    }
+  }
+
+  /**
+   * Turn counts into probabilities with temperature T.
+   * p_i ∝ count_i^(1/T) is the same as softmax(log(count)/T), the formula of
+   * lesson 4. T < 1 sharpens the choice, T > 1 flattens it.
+   */
+  function dist(e, T) {
+    const items = [...e.next.entries()].map(([ch, c]) => ({ ch, c, w: Math.pow(c, 1 / T) }));
+    const sum = items.reduce((a, x) => a + x.w, 0);
+    for (const it of items) it.p = it.w / sum;
+    items.sort((a, b) => b.p - a.p);
+    return items;
+  }
+
+  const vis = (ch) => (ch === " " ? "␣" : ch);
+  const fmtBig = (x) => (x < 1e5 ? Math.round(x).toLocaleString("en-US") : x.toExponential(1).replace("e+", "×10^"));
+  const pct = (x) => (100 * x).toFixed(0) + "%";
+
+  let n = 3, T = 1, seed = 1;
+  const promptEl = document.getElementById("ngPrompt");
+  const outEl = document.getElementById("ngOut");
+
+  const st = setupCanvas(canvas, draw);
+
+  function draw() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const k = n - 1;
+    const prompt = promptEl.value.toLowerCase();
+    const r = lookup(prompt, k);
+    const items = dist(r.e, T).slice(0, 10);
+
+    c.fillStyle = C.text; c.font = "13px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    const ctxStr = prompt.slice(prompt.length - r.used);
+    c.fillText(`context used: "${[...ctxStr].map(vis).join("")}"  (${r.used} chars, seen ${r.e.n}× in training)`, 12, 8);
+    if (r.backoff) {
+      c.fillStyle = C.orange;
+      c.fillText(`unseen context of ${r.want} chars → backed off to ${r.used}`, 12, 26);
+    } else {
+      c.fillStyle = C.dim;
+      c.fillText(`next-character distribution (top 10, temperature ${T.toFixed(2)})`, 12, 26);
+    }
+
+    // Vertical bars: height = probability. Scale to 1.0 so that a sure thing
+    // (p = 100%) fills the plot and small p stays visibly small.
+    const top = 70, bottom = h - 46, bw = (w - 40) / 10;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const x = 20 + i * bw, bh = it.p * (bottom - top);
+      c.fillStyle = r.backoff ? C.orange : C.blue;
+      c.fillRect(x + 6, bottom - bh, bw - 12, bh);
+      c.fillStyle = C.text; c.textAlign = "center"; c.font = "11px system-ui";
+      c.fillText(pct(it.p), x + bw / 2, bottom - bh - 15);
+      c.font = "bold 15px ui-monospace, monospace";
+      c.fillText(vis(it.ch), x + bw / 2, bottom + 6);
+      c.fillStyle = C.dim; c.font = "10px system-ui";
+      c.fillText(`count ${it.c}`, x + bw / 2, bottom + 26);
+    }
+    c.strokeStyle = C.border; c.beginPath(); c.moveTo(16, bottom); c.lineTo(w - 16, bottom); c.stroke();
+    if (items.length < 10) {
+      c.fillStyle = C.dim; c.textAlign = "right"; c.font = "11px system-ui";
+      c.fillText(`only ${items.length} different next characters were ever seen here`, w - 14, 8);
+    }
+  }
+
+  /** Generate 300 chars. Same seed => same random stream, so moving a slider
+   *  changes only the model, not the dice. This makes comparing n fair. */
+  function generate() {
+    const r = rng(seed);
+    const k = n - 1;
+    let text = promptEl.value.toLowerCase();
+    const start = text.length;
+    let unseen = 0, html = "";
+    for (let s = 0; s < 300; s++) {
+      const look = lookup(text, k);
+      if (look.backoff) unseen++;
+      const items = dist(look.e, T);
+      let u = r(), pick = items[items.length - 1];
+      for (const it of items) { u -= it.p; if (u <= 0) { pick = it; break; } }
+      text += pick.ch;
+      html += look.backoff ? `<span class="bo">${pick.ch}</span>` : pick.ch;
+    }
+    outEl.innerHTML = `<span style="color:var(--text-dim)">${promptEl.value.toLowerCase()}</span>` + html;
+
+    // Verbatim test: how many 12-char windows of the NEW text occur in the training text?
+    const gen = text.slice(start);
+    let found = 0, total = 0;
+    for (let i = 0; i + 12 <= gen.length; i++) { total++; if (TRAIN.includes(gen.slice(i, i + 12))) found++; }
+    return { unseen: unseen / 300, copied: total ? found / total : 0 };
+  }
+
+  function update() {
+    const k = n - 1;
+    const seen = tables[k].size;
+    const possible = Math.pow(VOCAB, k);
+    // Held-out: share of positions whose k-char context never occurs in training.
+    let miss = 0, tot = 0;
+    for (let i = k; i < HELD.length; i++) { tot++; if (!tables[k].has(HELD.slice(i - k, i))) miss++; }
+    const g = generate();
+    document.getElementById("ngStats1").textContent =
+      `contexts seen in training: ${fmtBig(seen)} / possible: ${VOCAB}^${k} = ${fmtBig(possible)}  (${(100 * seen / possible).toFixed(possible > 1e4 ? 5 : 1)}% of all possible contexts ever occur)`;
+    document.getElementById("ngStats2").textContent =
+      `held-out text: ${pct(miss / tot)} of its ${k}-char contexts were never seen in training`;
+    document.getElementById("ngStats3").textContent =
+      `generation: ${pct(g.unseen)} of steps hit an unseen context (orange = backed off) · ${pct(g.copied)} of 12-char chunks are copied verbatim from the training text`;
+    draw();
+  }
+
+  slider("ngN", (v) => { n = v; update(); }, (v) => String(v));
+  slider("ngT", (v) => { T = v; update(); }, (v) => v.toFixed(2));
+  promptEl.addEventListener("input", update);
+  document.getElementById("ngGen").addEventListener("click", () => { seed++; update(); });
+  update(); // setupCanvas does not call draw() itself
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: the end-to-end forward pass, animated stage by stage.
+ *
+ * What it teaches: the order of the stages, which part is used for the
+ * prediction (the last position only), that the output is a distribution
+ * from which one token is SAMPLED, and that the loop restarts on a longer
+ * sequence.
+ *
+ * TOY NUMBERS: the vectors are random (seeded by the token text), and the
+ * candidate tokens and their logits are SCRIPTED below. Nothing here is a
+ * real model. We script the logits so that the demo tells a coherent story
+ * and finishes after a few loops.
+ */
+(function () {
+  const { setupCanvas, rng, C, loop, mix, clamp } = ML;
+  const canvas = document.getElementById("fwdCanvas");
+  const statusEl = document.getElementById("fwdStatus");
+
+  const PROMPT = ["The", "pump", "is"];
+  const MAXLEN = 8;            // the toy stops at 8 tokens
+  const DIM = 6;               // toy vector size (real: thousands)
+  const STEP_SECONDS = 0.9;    // autoplay speed
+
+  // Scripted next-token logits (6 candidates each). Real models score ~100k tokens.
+  const NEXT = {
+    "is":      [["running", 2.4], ["off", 1.2], ["leaking", 0.9], ["hot", 0.4], ["loud", 0.1], ["new", -0.6]],
+    "running": [[".", 1.8], ["at", 1.6], ["well", 1.2], ["now", 0.5], ["again", 0.2], [",", 0.1]],
+    "at":      [["full", 1.9], ["speed", 1.4], ["the", 0.9], ["night", 0.8], ["low", 0.7], ["rest", 0.0]],
+    "full":    [[".", 2.5], ["speed", 1.7], ["load", 1.1], ["power", 0.4], ["pressure", 0.2], ["now", -0.2]],
+  };
+  const FALLBACK = [[".", 2.2], ["and", 1.0], ["now", 0.6], ["again", 0.3], [",", 0.1], ["today", -0.4]];
+
+  function hash(s) { let h = 2166136261; for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+  /** Toy vector: random numbers in [-1, 1], the same for the same text. */
+  function vec(text) { const r = rng(hash(text)); return Array.from({ length: DIM }, () => r() * 2 - 1); }
+  /** Cell color: orange = positive, blue = negative, dark = near zero. */
+  const cellColor = (v) => (v >= 0 ? mix(C.card, C.orange, v) : mix(C.card, C.blue, -v));
+
+  let seq, stage, loopNo, cand, picked, u, newTok, finished, r, playing, acc;
+  const STAGE_NAMES = ["1 tokens", "2 vectors", "3 blocks", "4 logits", "5 softmax", "6 sample", "7 append"];
+
+  function reset() {
+    seq = PROMPT.slice(); loopNo = 1; stage = 0; finished = false; newTok = null;
+    r = rng(7);     // fixed seed: the same "random" draws on every reset
+    acc = 0;
+    startLoop();
+    setPlaying(false);
+    draw();
+  }
+
+  /** Prepare the candidates, probabilities and the random draw of one loop. */
+  function startLoop() {
+    const last = seq[seq.length - 1];
+    const table = NEXT[last] || FALLBACK;
+    const m = Math.max(...table.map((t) => t[1]));
+    const ex = table.map((t) => Math.exp(t[1] - m));       // subtract max: numerically stable softmax (lesson 4)
+    const sum = ex.reduce((a, b) => a + b, 0);
+    cand = table.map((t, i) => ({ tok: t[0], z: t[1], p: ex[i] / sum }));
+    u = r();                                                // the dice roll
+    let cum = 0; picked = cand.length - 1;
+    for (let i = 0; i < cand.length; i++) { cum += cand[i].p; if (u <= cum) { picked = i; break; } }
+  }
+
+  function step() {
+    if (stage < 6) {
+      stage++;
+      if (stage === 6) {
+        newTok = cand[picked].tok;
+        finished = newTok === "." || seq.length + 1 >= MAXLEN;
+      }
+    } else if (!finished) {
+      seq.push(newTok); newTok = null; loopNo++; stage = 0; startLoop();
+    } else {
+      setPlaying(false);
+    }
+    draw();
+  }
+
+  function setPlaying(p) {
+    playing = p;
+    document.getElementById("fwdPlay").textContent = p ? "Pause" : "Play";
+  }
+
+  const st = setupCanvas(canvas, draw);
+  // The loop pauses by itself when the figure is off-screen.
+  loop(canvas, (dt) => {
+    if (!playing) return;
+    acc += dt;
+    if (acc >= STEP_SECONDS) { acc = 0; step(); if (finished && stage === 6) setPlaying(false); }
+  });
+
+  document.getElementById("fwdStep").addEventListener("click", () => { setPlaying(false); step(); });
+  document.getElementById("fwdPlay").addEventListener("click", () => {
+    if (finished && stage === 6) reset();
+    setPlaying(!playing);
+  });
+  document.getElementById("fwdReset").addEventListener("click", reset);
+
+  const MSG = [
+    () => `Loop ${loopNo}, stage 1: the text is cut into tokens (${seq.length} so far). Each token is an integer ID. Lesson 15.`,
+    () => `Stage 2: each token ID selects one embedding vector from a table. Orange = positive, blue = negative numbers. Lesson 15.`,
+    () => `Stage 3: N transformer blocks mix the vectors. Every position reads the earlier ones (attention) and refines its own vector (MLP). Lesson 16.`,
+    () => `Stage 4: the final vector of the LAST position is multiplied by the output matrix. This gives one score (logit) per vocabulary token. Only 6 are shown here.`,
+    () => `Stage 5: softmax turns the logits into probabilities that add up to 100%. Lesson 4.`,
+    () => `Stage 6: sampling. The random draw u = ${u.toFixed(2)} falls into the interval of "${cand[picked].tok}" (p = ${(100 * cand[picked].p).toFixed(0)}%). Another seed could pick another token. Lesson 17.`,
+    () => finished
+      ? `Stage 7: "${newTok}" is appended. ${newTok === "." ? "The end token or a full stop ends the text." : "The toy reached its length limit."} Press Reset to run again.`
+      : `Stage 7: "${newTok}" is appended. The loop starts again with ${seq.length + 1} tokens: the model reads the WHOLE longer sequence again (the KV cache of lesson 17 avoids part of this work).`,
+  ];
+
+  function draw() {
+    const { ctx: c, w, h } = st;
+    if (!w) return;
+    c.clearRect(0, 0, w, h);
+    statusEl.textContent = MSG[stage]();
+
+    // ---- layout ----
+    const x0 = 104;                                   // left gutter for row labels
+    const rightX = Math.max(x0 + MAXLEN * 40 + 20, w * 0.62);
+    const colW = clamp((rightX - 20 - x0) / MAXLEN, 30, 62);
+    const cw = colW - 8;                              // box width
+    const cx = (i) => x0 + i * colW + cw / 2;         // column center
+    const yTok = 56, yVec = 100, cellH = 13, yBlk = 200, blkH = 54, yFin = 292;
+
+    c.font = "12px system-ui"; c.textBaseline = "middle";
+    c.fillStyle = C.text; c.textAlign = "left";
+    c.fillText(`Loop ${loopNo} · stage ${STAGE_NAMES[stage]}`, 12, 18);
+
+    // Row labels (the lesson that explains each row is in brackets).
+    c.fillStyle = C.dim; c.font = "11px system-ui";
+    c.fillText("tokens (L15)", 12, yTok + 12);
+    c.fillText("vectors (L15)", 12, yVec + DIM * cellH / 2);
+    c.fillText("N blocks (L16)", 12, yBlk + blkH / 2);
+    c.fillText("last-position", 12, yFin + 8); c.fillText("vector", 12, yFin + 22);
+
+    const shown = seq.length;                         // tokens whose rows are drawn
+    // ---- tokens row (stage >= 0) ----
+    c.font = "12px ui-monospace, monospace"; c.textAlign = "center";
+    for (let i = 0; i < shown; i++) {
+      c.strokeStyle = C.border; c.fillStyle = C.card;
+      c.beginPath(); c.roundRect(cx(i) - cw / 2, yTok, cw, 24, 5); c.fill(); c.stroke();
+      c.fillStyle = C.text; c.fillText(seq[i], cx(i), yTok + 12, cw - 4);
+    }
+    if (stage === 6 && newTok) {          // the new token appears in the next free slot
+      const i = shown;
+      c.strokeStyle = C.green; c.lineWidth = 2; c.fillStyle = "rgba(126,231,135,.15)";
+      c.beginPath(); c.roundRect(cx(i) - cw / 2, yTok, cw, 24, 5); c.fill(); c.stroke(); c.lineWidth = 1;
+      c.fillStyle = C.green; c.fillText(newTok, cx(i), yTok + 12, cw - 4);
+    }
+
+    // ---- vectors (stage >= 1) ----
+    if (stage >= 1) for (let i = 0; i < shown; i++) {
+      const v = vec(seq[i]);
+      for (let d = 0; d < DIM; d++) { c.fillStyle = cellColor(v[d]); c.fillRect(cx(i) - 10, yVec + d * cellH, 20, cellH - 1); }
+    }
+
+    // ---- blocks (stage >= 2) ----
+    const last = shown - 1;
+    if (stage >= 2) {
+      const bx = cx(0) - cw / 2, bw = cx(last) + cw / 2 - bx;
+      c.fillStyle = "rgba(95,179,255,.08)"; c.strokeStyle = stage === 2 ? C.blue : C.border; c.lineWidth = stage === 2 ? 2 : 1;
+      c.beginPath(); c.roundRect(bx, yBlk, bw, blkH, 6); c.fill(); c.stroke(); c.lineWidth = 1;
+      // Attention arrows: every earlier position feeds the last one (causal: never the other way).
+      c.strokeStyle = "rgba(95,179,255,.55)";
+      for (let i = 0; i < last; i++) { c.beginPath(); c.moveTo(cx(i), yBlk + 10); c.quadraticCurveTo((cx(i) + cx(last)) / 2, yBlk + 36, cx(last), yBlk + 10); c.stroke(); }
+      c.fillStyle = C.dim; c.font = "10px system-ui"; c.textAlign = "left";
+      c.fillText("attention + MLP, repeated N times (residual stream)", bx + 6, yBlk + blkH - 8);
+      // vertical connectors vectors -> blocks
+      c.strokeStyle = C.border;
+      for (let i = 0; i < shown; i++) { c.beginPath(); c.moveTo(cx(i), yVec + DIM * cellH + 2); c.lineTo(cx(i), yBlk); c.stroke(); }
+    }
+
+    // ---- final vector of the last position (stage >= 3) ----
+    if (stage >= 3) {
+      const v = vec("final|" + seq.join(" "));
+      c.strokeStyle = C.border; c.beginPath(); c.moveTo(cx(last), yBlk + blkH); c.lineTo(cx(last), yFin); c.stroke();
+      for (let d = 0; d < DIM; d++) { c.fillStyle = cellColor(v[d]); c.fillRect(cx(last) - 10, yFin + d * cellH, 20, cellH - 1); }
+      c.strokeStyle = C.orange; c.lineWidth = 2;
+      c.strokeRect(cx(last) - 11, yFin - 1, 22, DIM * cellH + 1); c.lineWidth = 1;
+      // arrow to the candidate panel
+      c.strokeStyle = C.orange; c.beginPath(); c.moveTo(cx(last) + 14, yFin + 30); c.lineTo(rightX - 10, yFin - 120); c.stroke();
+    }
+
+    // ---- right panel: logits, probabilities, sample ----
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left";
+    if (stage >= 3) c.fillText(stage >= 4 ? "probabilities (softmax)" : "logits: one score per candidate token", rightX, 40);
+    const rowH = 42, y0 = 56, barX = rightX + 78, barW = Math.max(40, w - barX - 70);
+    for (let i = 0; stage >= 3 && i < cand.length; i++) {
+      const y = y0 + i * rowH, it = cand[i];
+      const sel = stage >= 5 && i === picked;
+      c.fillStyle = sel ? C.green : stage >= 5 ? C.dim : C.text;
+      c.font = "13px ui-monospace, monospace"; c.textAlign = "left";
+      c.fillText(it.tok, rightX, y + 12);
+      if (stage >= 3 && stage < 4) {           // logits: raw scores, bars shifted so negatives show
+        c.fillStyle = C.dim; c.font = "10px system-ui"; c.fillText("z=" + it.z.toFixed(1), rightX, y + 28);
+        c.fillStyle = "rgba(154,166,184,.55)"; c.fillRect(barX, y + 4, ((it.z + 1) / 3.5) * barW, 16);
+      }
+      if (stage >= 4) {
+        c.fillStyle = C.dim; c.font = "10px system-ui"; c.fillText("z=" + it.z.toFixed(1), rightX, y + 28);
+        c.fillStyle = sel ? C.green : C.blue;
+        c.fillRect(barX, y + 4, it.p * barW, 16);
+        c.fillStyle = C.text; c.font = "11px system-ui";
+        c.fillText((100 * it.p).toFixed(0) + "%", barX + it.p * barW + 6, y + 12);
+      }
+    }
+    if (stage >= 5) {
+      // Show the dice: a number line 0..1 cut into the candidate intervals.
+      const ly = y0 + cand.length * rowH + 6;
+      let cum = 0;
+      for (let i = 0; i < cand.length; i++) {
+        c.fillStyle = i === picked ? C.green : mix(C.card, C.blue, 0.25 + 0.1 * (i % 2));
+        c.fillRect(barX - 0 + cum * barW, ly, cand[i].p * barW, 10);
+        cum += cand[i].p;
+      }
+      c.strokeStyle = C.orange; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(barX + u * barW, ly - 4); c.lineTo(barX + u * barW, ly + 14); c.stroke(); c.lineWidth = 1;
+      c.fillStyle = C.dim; c.font = "10px system-ui"; c.textAlign = "left";
+      c.fillText(`random draw u = ${u.toFixed(2)} on the cumulative line`, rightX, ly + 26);
+    }
+  }
+
+  reset();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: statelessness. THE figure of this lesson.
+ *
+ * Left (HTML): what the user sees, a normal chat.
+ * Right (canvas): what the model actually receives on each turn. Every
+ * row is one independent request, built from scratch by the application.
+ *
+ * Design choices:
+ *  - A small script of 6 turns. Turn 1 carries two facts (a name and a
+ *    machine ID). Turn 5 and 6 ask about them. So the reader SEES a fact
+ *    fall out of the window and the model fail.
+ *  - Toy token counts and a toy limit (400) so that the limit is reached at
+ *    turn 5. Real limits are far larger; the mechanism is the same.
+ *  - The same mechanism code builds the request for every mode. The modes
+ *    are only different policies of the APPLICATION. The "model" below does
+ *    one thing: it can answer a fact question only if the fact is inside
+ *    the request. That is exactly the statelessness claim.
+ *  - Cumulative tokens: the sum over all requests of their size. This is
+ *    the cost the provider bills (input side) and it grows ~ quadratically.
+ */
+(function () {
+  const { setupCanvas, C } = ML;
+  const canvas = document.getElementById("stCanvas");
+  const chatEl = document.getElementById("stChat");
+  const modeEl = document.getElementById("stMode");
+
+  const LIMIT = 400;        // toy context window (tokens)
+  const SUMMARY_TOK = 40;   // toy size of a summary message
+  const SYS = { role: "system", tok: 40, label: "S", facts: [] };
+
+  // Script. `need` = the fact the question depends on. Token counts are toy values.
+  const TURNS = [
+    { u: "Hi, I am Vera. Machine M-17 vibrates.", ut: 30, facts: ["name", "machine"], a: "Hello Vera. Check the bearings of M-17.", at: 50 },
+    { u: "What causes high vibration?", ut: 25, a: "Common causes: worn bearings, imbalance, loose bolts.", at: 70 },
+    { u: "How do I check the bearings?", ut: 25, a: "Listen with a stethoscope. Measure the temperature.", at: 80 },
+    { u: "What is the oil schedule?", ut: 25, a: "Check the oil level every week.", at: 90 },
+    { u: "Which machine did I mention?", ut: 20, need: "machine", a: "You mentioned machine M-17.", bad: "I do not know. You did not tell me in this conversation.", at: 30 },
+    { u: "What is my name?", ut: 15, need: "name", a: "Your name is Vera.", bad: "I do not know your name. It is not in this conversation.", at: 20 },
+  ];
+
+  let k, history, rows, mode, processed, written;
+
+  function reset() {
+    k = 0; history = []; rows = []; processed = 0; written = 0;
+    mode = modeEl.value;
+    chatEl.innerHTML = '<div class="empty">Press "Next turn"</div>';
+    update();
+  }
+
+  const sum = (arr) => arr.reduce((a, m) => a + m.tok, 0);
+
+  function nextTurn() {
+    if (k >= TURNS.length) return;
+    const t = TURNS[k];
+    const user = { role: "user", tok: t.ut, label: "U" + (k + 1), facts: t.facts || [] };
+    let ctx, rejected = false;
+
+    if (mode === "off") {
+      // The app keeps no history at all: the model sees only the new message.
+      ctx = [SYS, user];
+    } else {
+      let hist = history.slice();
+      const total = () => SYS.tok + sum(hist) + user.tok;
+      if (mode === "truncate") {
+        while (total() > LIMIT && hist.length) hist.shift();             // drop the oldest first
+      } else if (mode === "summarize" && total() > LIMIT) {
+        // Replace the oldest messages by one summary until the request fits.
+        const facts = [];
+        while (hist.length && SYS.tok + SUMMARY_TOK + sum(hist) + user.tok > LIMIT) facts.push(...hist.shift().facts);
+        hist.unshift({ role: "summary", tok: SUMMARY_TOK, label: "Σ", facts });
+      }
+      history = hist;                                                    // the app stores what it will re-send
+      ctx = [SYS, ...hist, user];
+      rejected = sum(ctx) > LIMIT;                                       // only possible in "full" mode
+    }
+
+    const total = sum(ctx);
+    // The "model": it can use a fact only if some message in the request contains it.
+    let reply, bad = false;
+    if (rejected) { reply = `⚠ Error: request has ${total} tokens, the limit is ${LIMIT}.`; bad = true; }
+    else if (t.need) {
+      const known = ctx.some((m) => m.facts.includes(t.need));
+      reply = known ? t.a : t.bad; bad = !known;
+    } else reply = t.a;
+
+    rows.push({ ctx, total, rejected });
+    if (!rejected) {
+      processed += total; written += t.ut + t.at;
+      if (mode !== "off") { history.push(user); history.push({ role: "assistant", tok: t.at, label: "A" + (k + 1), facts: [] }); }
+    }
+    chatEl.querySelector(".empty")?.remove();
+    chatEl.insertAdjacentHTML("beforeend", `<div class="b u">${t.u}</div><div class="b a${bad ? " bad" : ""}">${reply}</div>`);
+    chatEl.scrollTop = chatEl.scrollHeight;
+    k++;
+    update();
+  }
+
+  const st = setupCanvas(canvas, draw);
+
+  function draw() {
+    const { ctx: c, w, h } = st;
+    if (!w) return;
+    c.clearRect(0, 0, w, h);
+    const gut = 78, top = 30, rowH = (h - top - 12) / TURNS.length;
+    const maxTok = LIMIT * 1.3, sx = (w - gut - 12) / maxTok;
+
+    c.font = "11px system-ui"; c.textBaseline = "middle";
+    for (let i = 0; i < TURNS.length; i++) {
+      const y = top + i * rowH;
+      c.textAlign = "left";
+      const row = rows[i];
+      c.fillStyle = row ? C.text : C.border;
+      c.fillText(row ? `turn ${i + 1} · ${row.total}` : `turn ${i + 1}`, 6, y + rowH / 2);
+      if (!row) continue;
+      let x = gut;
+      for (const m of row.ctx) {
+        const mw = m.tok * sx;
+        c.globalAlpha = m.role === "system" ? 0.55 : 1;
+        c.fillStyle = m.role === "system" ? C.dim : m.role === "summary" ? C.purple
+          : m.role === "assistant" ? C.green : (m.facts.length ? C.orange : C.blue);
+        c.fillRect(x, y + 6, Math.max(1, mw - 1.5), rowH - 12);
+        c.globalAlpha = 1;
+        if (mw > 16) { c.fillStyle = "#0b1020"; c.textAlign = "center"; c.font = "10px system-ui"; c.fillText(m.label, x + mw / 2, y + rowH / 2); c.font = "11px system-ui"; }
+        x += mw;
+      }
+      if (row.rejected) { c.strokeStyle = C.red; c.lineWidth = 2; c.strokeRect(gut - 1, y + 5, row.total * sx + 2, rowH - 10); c.lineWidth = 1; c.fillStyle = C.red; c.textAlign = "left"; c.fillText("rejected", x + 6, y + rowH / 2); }
+    }
+    // Context window limit (dashed red) with its label.
+    const lx = gut + LIMIT * sx;
+    c.strokeStyle = C.red; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(lx, top - 8); c.lineTo(lx, h - 8); c.stroke(); c.setLineDash([]);
+    c.fillStyle = C.red; c.textAlign = "right"; c.fillText(`context limit (toy): ${LIMIT} tokens`, lx - 4, 12);
+    c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("each bar = ONE request, read from the first token", gut, h - 6);
+  }
+
+  function update() {
+    const lastRow = rows[rows.length - 1];
+    document.getElementById("stRead1").textContent = lastRow
+      ? `last request: ${lastRow.total} tokens${lastRow.rejected ? " (rejected: over the limit)" : ""} = ` + lastRow.ctx.map((m) => m.label).join(" ")
+      : "no request sent yet";
+    document.getElementById("stRead2").textContent =
+      `turn ${k} of ${TURNS.length} · tokens processed so far (sum of all requests): ${processed}`;
+    document.getElementById("stRead3").textContent =
+      `new text actually written so far (user + assistant): ${written} · if the model had memory, it would process only this`;
+    draw();
+  }
+
+  document.getElementById("stNext").addEventListener("click", nextTurn);
+  document.getElementById("stReset").addEventListener("click", reset);
+  modeEl.addEventListener("change", reset);   // a new policy starts a new conversation
+  reset();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4: a SCHEMATIC scaling-law plot. No real numbers.
+ *
+ * We use the Chinchilla-style form of the reducible loss
+ *     r(N, D) = A / N^α + B / D^β
+ * with A = B = 1 and α = β = 0.34, and compute C = N · D (units are
+ * arbitrary: the real relation is about 6·N·D FLOPs; the constant does not
+ * change the shape). Both axes are log10, so a power law is a straight line.
+ * Equal constants make the best N and D both grow as sqrt(C), which
+ * matches the Chinchilla message "grow both together" in the simplest way.
+ * The y value is the loss ABOVE the floor E (the entropy of text). We plot
+ * it so the envelope is a clean straight line.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("scCanvas");
+  const ALPHA = 0.34;
+  const SIZES = [1, 2, 3, 4, 5];                       // log10 N of the five model sizes
+  const COLORS = () => [C.purple, C.blue, C.green, C.orange, C.red];
+  // log10 of reducible loss for model size 10^ln trained with compute 10^lc
+  const logLoss = (ln, lc) => Math.log10(Math.pow(10, -ALPHA * ln) + Math.pow(10, -ALPHA * (lc - ln)));
+  let lcMark = 6;
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 2, 10, -1.8, 0.1, 48);
+    const c = p.ctx;
+    p.clear(); p.axes("log₁₀ compute →", "", true);
+    const cols = COLORS();
+    SIZES.forEach((ln, i) => {
+      // Start each curve at 10 tokens per parameter... in log: lc >= ln + 1 (at least D = 10).
+      const xs = [], ys = [];
+      for (let lc = Math.max(2, ln + 1); lc <= 10.001; lc += 0.1) { xs.push(lc); ys.push(logLoss(ln, lc)); }
+      p.line(xs, ys, cols[i], 1.5);
+      // Label at the START of each curve: the right-hand ends of the two largest
+      // models almost touch, so labels there would overlap.
+      c.fillStyle = cols[i]; c.font = "11px system-ui"; c.textAlign = "left"; c.textBaseline = "bottom";
+      c.fillText(`N = 10^${ln}`, p.X(xs[0]) + 4, p.Y(ys[0]) - 5);
+    });
+    // Envelope: best over a fine grid of sizes (the compute-optimal frontier).
+    const ex = [], ey = [];
+    for (let lc = 2; lc <= 10.001; lc += 0.1) {
+      let best = Infinity;
+      for (let ln = 0; ln <= lc - 1; ln += 0.05) best = Math.min(best, logLoss(ln, lc));
+      ex.push(lc); ey.push(best);
+    }
+    c.setLineDash([6, 4]); p.line(ex, ey, "#ffffff", 2); c.setLineDash([]);
+    // Marker on the envelope.
+    let best = Infinity;
+    for (let ln = 0; ln <= lcMark - 1; ln += 0.05) best = Math.min(best, logLoss(ln, lcMark));
+    p.dot(lcMark, best, "#ffffff", 5, C.bg);
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "right"; c.textBaseline = "top";
+    c.fillText("y axis: log₁₀ loss above the floor · SCHEMATIC · arbitrary units · no real data", p.right - 8, p.top + 4);
+  }
+
+  slider("scC", (v) => {
+    lcMark = v;
+    // With A = B and α = β the optimum is N* = D* = sqrt(C): half of the compute (in log) goes to each.
+    document.getElementById("scRead").textContent =
+      `compute 10^${v.toFixed(1)} → best size N* ≈ 10^${(v / 2).toFixed(1)} and best tokens D* ≈ 10^${(v / 2).toFixed(1)} (schematic): both grow together`;
+    draw();
+  }, (v) => v.toFixed(1));
+  draw();
+})();
+</script>
+</body>
+</html>

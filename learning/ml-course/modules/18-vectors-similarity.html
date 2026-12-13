@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>17 · Vectors and semantic similarity</title>
+  <title>18 · Vectors and semantic similarity</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
 </head>
-<body data-module="17">
+<body data-module="18">
 <nav id="sidebar"></nav>
 <main>
   <h1>Vectors and semantic similarity</h1>
@@ -16,13 +16,13 @@
   <h2>Meaning as geometry</h2>
   <p>A <strong>vector</strong> is a list of numbers. A list of two numbers, such as <span class="m">(3, 1)</span>, is a point on a plane. It is also an arrow from the origin to that point. The arrow has a <em>length</em> and a <em>direction</em>. A list of 1024 numbers works the same way. We cannot draw it, but the same geometry applies.</p>
   <p>An <strong>embedding</strong> is a vector that a model made from some input, such as a text, an image or a sensor record. The model is trained so that <strong>inputs with similar meaning get vectors that are close</strong>. Then a question about meaning ("are these two texts about the same thing?") becomes a question about geometry ("are these two points close?"). Computers answer geometry questions very fast.</p>
-  <div class="callout llm">Lesson 14 showed the embedding table inside an LLM. It maps each <em>token</em> to a vector. This lesson is about a different object: an <em>embedding model</em> that maps a whole <em>text</em> (a sentence, a paragraph) to <em>one</em> vector. The two ideas are related, but you use them for different jobs.</div>
+  <div class="callout llm">Lesson 15 showed the embedding table inside an LLM. It maps each <em>token</em> to a vector. This lesson is about a different object: an <em>embedding model</em> that maps a whole <em>text</em> (a sentence, a paragraph) to <em>one</em> vector. The two ideas are related, but you use them for different jobs.</div>
 
   <h2>Three ways to compare two vectors</h2>
   <p>Take a query vector <span class="m">q</span> and a document vector <span class="m">d</span>. There are three common scores.</p>
   <h3>Dot product</h3>
   <div class="math">q · d = Σᵢ qᵢ dᵢ = ‖q‖ · ‖d‖ · cos θ</div>
-  <p>The dot product multiplies the two vectors position by position and adds the results. It grows when the vectors point the same way. It also grows when either vector is <em>long</em>. Here <span class="m">‖q‖</span> is the length of <span class="m">q</span>, and <span class="m">θ</span> is the angle between the two vectors. Attention in lesson 15 uses the dot product of a query and a key.</p>
+  <p>The dot product multiplies the two vectors position by position and adds the results. It grows when the vectors point the same way. It also grows when either vector is <em>long</em>. Here <span class="m">‖q‖</span> is the length of <span class="m">q</span>, and <span class="m">θ</span> is the angle between the two vectors. Attention in lesson 16 uses the dot product of a query and a key.</p>
   <h3>Cosine similarity</h3>
   <div class="math">cos(q, d) = (q · d) / (‖q‖ · ‖d‖)</div>
   <p>Cosine similarity divides out both lengths. Only the angle remains. The value is 1 when the vectors point the same way, 0 when they are at right angles, and −1 when they point in opposite directions.</p>
@@ -53,14 +53,14 @@
   <p>An <strong>embedding model</strong> (also called a <em>bi-encoder</em> or <em>sentence encoder</em>) turns a text into one vector. Most modern ones are small transformers. The steps are:</p>
   <div class="pipeline">
     <div class="step">Text</div><span class="arrow">→</span>
-    <div class="step">Tokenizer<br><small>lesson 14</small></div><span class="arrow">→</span>
+    <div class="step">Tokenizer<br><small>lesson 15</small></div><span class="arrow">→</span>
     <div class="step">Transformer encoder<br><small>one vector per token</small></div><span class="arrow">→</span>
     <div class="step">Pooling<br><small>many vectors → one</small></div><span class="arrow">→</span>
     <div class="step">(normalize)</div><span class="arrow">→</span>
     <div class="step">Embedding</div>
   </div>
   <p><strong>Pooling</strong> reduces the per-token vectors to one vector. <em>Mean pooling</em> averages all token vectors. <em>CLS pooling</em> takes the vector of one special token placed at the start of the text. The model card of each embedding model says which method it needs. Use the wrong one and the quality drops.</p>
-  <p>The input length is limited (the model has a maximum number of tokens). A long text must be cut into parts before embedding. Lesson 20 explains how to cut. One vector must represent the whole text, so a long and mixed text gives a blurry vector.</p>
+  <p>The input length is limited (the model has a maximum number of tokens). A long text must be cut into parts before embedding. Lesson 21 explains how to cut. One vector must represent the whole text, so a long and mixed text gives a blurry vector.</p>
   <div class="callout intuition">Think of the embedding as a very short summary written in a language that only vector math can read. The summary keeps what the training taught the model to keep. It drops everything else. You cannot get the original text back from it.</div>
 
   <h2>How embedding models learn: contrastive training</h2>
@@ -100,7 +100,7 @@
 
   <h3>Dimension trade-offs and Matryoshka embeddings</h3>
   <p>An embedding has a fixed number of dimensions, often a few hundred up to a few thousand. Storage and search cost grow with that number. For <span class="m">N</span> vectors of <span class="m">D</span> float32 numbers, you need <span class="m">N × D × 4</span> bytes. For 10 million vectors with 1024 dimensions, that is about 41 GB.</p>
-  <p>A <strong>Matryoshka</strong> embedding model (named after nesting dolls) is trained so that the <em>first</em> few dimensions already form a good embedding. The loss is applied to several prefixes of the vector (for example the first 64, 256 and 1024 values). Later, you can cut the vector to a shorter length and, in most cases, lose only a little quality. The model card states which lengths the model supports. Always measure the loss on your own data (see lesson 18).</p>
+  <p>A <strong>Matryoshka</strong> embedding model (named after nesting dolls) is trained so that the <em>first</em> few dimensions already form a good embedding. The loss is applied to several prefixes of the vector (for example the first 64, 256 and 1024 values). Later, you can cut the vector to a shorter length and, in most cases, lose only a little quality. The model card states which lengths the model supports. Always measure the loss on your own data (see lesson 19).</p>
 
   <h3>Multilingual and multimodal</h3>
   <p>If the training pairs contain translations, the model learns to put a sentence and its translation at nearby points. Then one index can serve queries in many languages. In the same way, <strong>CLIP</strong>-style models train an image encoder and a text encoder together with the same InfoNCE loss. The positive pairs are (image, caption). The result is one space where an image and the text that describes it are close. A text query can then find images, with no image labels.</p>
@@ -114,7 +114,7 @@
     <li><strong>Domain shift.</strong> A model trained on web text may not know your company's jargon, abbreviations or product names. In an industrial setting this is the usual case.</li>
     <li><strong>Semantic but not relevant.</strong> The nearest vector is about the right topic, but it does not answer the question. Topic similarity is not the same as usefulness.</li>
   </ul>
-  <div class="callout industry">A maintenance technician types the exact code "E-217". A dense embedding may return notes about other error codes that have a similar meaning. A keyword search finds the exact code at once. This is one main reason why real systems combine both. Lesson 18 shows how.</div>
+  <div class="callout industry">A maintenance technician types the exact code "E-217". A dense embedding may return notes about other error codes that have a similar meaning. A keyword search finds the exact code at once. This is one main reason why real systems combine both. Lesson 19 shows how.</div>
 
   <h2>Geometry of many dimensions</h2>
   <p>Intuition from 2-D and 3-D fails in 1000-D. Two facts matter for retrieval.</p>
@@ -172,7 +172,7 @@
   <p>The choice depends on scale, on how often data changes, on the filters you need, and on what you already operate. For a small collection, a flat index inside your existing database is often enough. Test with your own data before you decide. Do not choose from claims in marketing pages.</p>
 
   <h3>Metadata filtering</h3>
-  <p>Real queries often carry conditions: "only documents for machine type X", "only after 2023", "only what this user may read". The condition applies to <strong>metadata</strong> stored with each vector (lesson 20). There are two simple strategies.</p>
+  <p>Real queries often carry conditions: "only documents for machine type X", "only after 2023", "only what this user may read". The condition applies to <strong>metadata</strong> stored with each vector (lesson 21). There are two simple strategies.</p>
   <ul>
     <li><strong>Post-filter:</strong> search for the top-<span class="m">k</span>, then drop results that fail the condition. This is simple. But if the filter is strict, few or no results remain.</li>
     <li><strong>Pre-filter / filtered search:</strong> the index only considers vectors that pass the condition. Results are complete, but the index needs support for it. A graph walk can get stuck when many nodes are filtered out, so recall can drop.</li>

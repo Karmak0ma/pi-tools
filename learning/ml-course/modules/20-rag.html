@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>19 · RAG techniques</title>
+  <title>20 · RAG techniques</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
   <style>
@@ -27,7 +27,7 @@
     #agLog .k { font-family: var(--mono); color: var(--accent-2); }
   </style>
 </head>
-<body data-module="19">
+<body data-module="20">
 <nav id="sidebar"></nav>
 <main>
   <h1>RAG techniques</h1>
@@ -52,8 +52,8 @@
     <span class="arrow">→ index →</span>
     <div class="step"><b>Online (query time)</b><br><small>understand query → retrieve → post-process → generate → check</small></div>
   </div>
-  <p>The offline half runs before any user asks a question, and again when documents change. <a href="20-ingestion.html">Lesson 20</a> covers it. This lesson covers the online half and the techniques that improve it. Most RAG quality problems start offline (bad parsing, bad chunks). But the online half has the most options to tune, so we start here.</p>
-  <p>The online half uses parts from earlier lessons. Embeddings and cosine similarity come from <a href="17-vectors-similarity.html">lesson 17</a>. BM25, hybrid search and rerankers come from <a href="18-search-ranking.html">lesson 18</a>. The cost of long prompts comes from <a href="16-inference.html">lesson 16</a>. We do not repeat them here.</p>
+  <p>The offline half runs before any user asks a question, and again when documents change. <a href="21-ingestion.html">Lesson 21</a> covers it. This lesson covers the online half and the techniques that improve it. Most RAG quality problems start offline (bad parsing, bad chunks). But the online half has the most options to tune, so we start here.</p>
+  <p>The online half uses parts from earlier lessons. Embeddings and cosine similarity come from <a href="18-vectors-similarity.html">lesson 18</a>. BM25, hybrid search and rerankers come from <a href="19-search-ranking.html">lesson 19</a>. The cost of long prompts comes from <a href="17-inference.html">lesson 17</a>. We do not repeat them here.</p>
 
   <h2>Naive RAG, step by step</h2>
   <p>"Naive RAG" is the simplest version. It has four steps:</p>
@@ -118,7 +118,7 @@
   </div>
 
   <h3>How many chunks? The top-k trade-off</h3>
-  <p>The parameter <span class="m">k</span> is the number of chunks you pass to the model. A larger <span class="m">k</span> raises <strong>recall</strong>: the chance that the needed fact is in the set. But a larger <span class="m">k</span> also adds noise, adds cost and adds latency. Prefill time grows with prompt length (lesson 16). Retrieved chunks usually change from query to query, so prompt caching seldom reuses them. Put the fixed parts (instructions, examples) first so that at least they are cached.</p>
+  <p>The parameter <span class="m">k</span> is the number of chunks you pass to the model. A larger <span class="m">k</span> raises <strong>recall</strong>: the chance that the needed fact is in the set. But a larger <span class="m">k</span> also adds noise, adds cost and adds latency. Prefill time grows with prompt length (lesson 17). Retrieved chunks usually change from query to query, so prompt caching seldom reuses them. Put the fixed parts (instructions, examples) first so that at least they are cached.</p>
 
   <div class="figure">
     <canvas id="topkCanvas"></canvas>
@@ -144,28 +144,28 @@
   <p>User questions are short, vague and written in everyday words. Manuals are precise and written in technical words. Pre-retrieval techniques close this gap before the search runs.</p>
   <ul>
     <li><strong>Query rewriting.</strong> An LLM rewrites the question into a better search query. It adds technical terms, expands acronyms, and removes chat filler. It can also use the chat history: "and what about its seal?" becomes "pump P-200 mechanical seal replacement interval". Try it in the first figure.</li>
-    <li><strong>Multi-query expansion.</strong> The LLM writes several different versions of the query. You search with each and merge the results (often with reciprocal rank fusion, lesson 18). This raises recall because one wording may match where another fails.</li>
+    <li><strong>Multi-query expansion.</strong> The LLM writes several different versions of the query. You search with each and merge the results (often with reciprocal rank fusion, lesson 19). This raises recall because one wording may match where another fails.</li>
     <li><strong>HyDE</strong> (Hypothetical Document Embeddings, Gao et al. 2022). The LLM first writes a <em>fake answer</em>. You embed the fake answer instead of the question. A fake answer looks like a document, so its vector lands near real documents. The facts in it may be wrong. That is fine, because you use it only to search.</li>
     <li><strong>Query decomposition.</strong> A multi-hop question needs several facts: "Which pumps in line 3 use the seal that was recalled?" The LLM splits it into sub-questions ("Which seal was recalled?", then "Which pumps use it?"). Each step may depend on the previous answer.</li>
     <li><strong>Routing.</strong> The system has several indexes (manuals, maintenance logs, a SQL database). A router, often a small LLM call, picks which to search. It may also pick "no retrieval" for a chat message such as "thanks".</li>
-    <li><strong>Metadata filters from the query.</strong> The LLM extracts structured filters: "the P-200 manual, revision after 2022" becomes <code>equipment = P-200 AND date ≥ 2022</code>. The vector search then runs only inside that subset. Lesson 17 explains filtered search. Lesson 20 explains how to store the metadata.</li>
+    <li><strong>Metadata filters from the query.</strong> The LLM extracts structured filters: "the P-200 manual, revision after 2022" becomes <code>equipment = P-200 AND date ≥ 2022</code>. The vector search then runs only inside that subset. Lesson 18 explains filtered search. Lesson 21 explains how to store the metadata.</li>
   </ul>
   <div class="callout warn">Every LLM step before retrieval adds latency and a new way to fail. A rewrite can drop an important word, or change the meaning. Measure that rewriting improves recall on your test set. Do not assume.</div>
 
   <h3>Retrieval: find better candidates</h3>
   <ul>
-    <li><strong>Hybrid search.</strong> Combine lexical search (BM25) and dense search. Lexical search is strong for part numbers, error codes and exact names. Dense search is strong for paraphrases. For industrial text full of codes, hybrid is a strong default. See <a href="18-search-ranking.html">lesson 18</a>.</li>
+    <li><strong>Hybrid search.</strong> Combine lexical search (BM25) and dense search. Lexical search is strong for part numbers, error codes and exact names. Dense search is strong for paraphrases. For industrial text full of codes, hybrid is a strong default. See <a href="19-search-ranking.html">lesson 19</a>.</li>
     <li><strong>Small-to-big (parent-document) retrieval.</strong> A small chunk matches a query precisely. But a small chunk often lacks context. So you <em>embed small pieces</em> and <em>return their larger parent</em> (the full section). The search stays precise and the model gets the surrounding text. The <strong>sentence-window</strong> variant returns the matched sentence plus a few sentences on each side.</li>
     <li><strong>Contextual retrieval</strong> (named by Anthropic). A chunk like "The limit is 7.1 mm/s." has no clue about which machine it describes. Before embedding, an LLM writes one or two sentences of context for each chunk, using the whole document: "This chunk is from the P-200 pump manual, section 5.2, about vibration limits." You prepend this to the chunk text. You then embed and BM25-index the combined text. Cost: one LLM call per chunk at indexing time, not per query.</li>
     <li><strong>Hierarchical summaries (RAPTOR).</strong> RAPTOR (Sarthi et al., 2024) clusters chunks, writes a summary of each cluster, then clusters and summarizes the summaries. The result is a tree. Retrieval can match a leaf (a detail) or a node near the root (a broad theme). It helps with questions that need an overview of a long document.</li>
-    <li><strong>Reranking.</strong> Retrieve many candidates (for example 50 to 100) with a fast method. Then score each query–chunk pair with a cross-encoder and keep the best few. It is one of the most reliable gains. See lesson 18.</li>
+    <li><strong>Reranking.</strong> Retrieve many candidates (for example 50 to 100) with a fast method. Then score each query–chunk pair with a cross-encoder and keep the best few. It is one of the most reliable gains. See lesson 19.</li>
   </ul>
   <div class="callout intuition">Think of small-to-big retrieval as a library index card. The card (small chunk) is easy to match. But you do not hand the reader the card. You hand them the page it points to (the parent).</div>
 
   <h3>Post-retrieval: clean the context</h3>
   <ul>
     <li><strong>Reranking and cutoff.</strong> After reranking, drop chunks below a score threshold. A variable number of chunks is better than a fixed <span class="m">k</span>: an easy question needs one chunk, a hard one needs five.</li>
-    <li><strong>Deduplication.</strong> The same paragraph often appears in several document versions. Duplicates waste tokens and bias the model toward the repeated text. Remove them at query time too, not only at indexing (lesson 20).</li>
+    <li><strong>Deduplication.</strong> The same paragraph often appears in several document versions. Duplicates waste tokens and bias the model toward the repeated text. Remove them at query time too, not only at indexing (lesson 21).</li>
     <li><strong>Context compression.</strong> Keep only the sentences of each chunk that relate to the query. An extractive method picks sentences by score. An LLM-based method rewrites the chunk as a short note. It saves tokens but adds latency and a risk of dropping a key detail.</li>
     <li><strong>Ordering.</strong> Because of the lost-in-the-middle effect, place the strongest chunks at the start and the end of the context. Or sort them in document order, so the text reads naturally. Test both.</li>
     <li><strong>Conflict handling.</strong> When chunks come from different revisions, show the revision date in each chunk header. Tell the model to prefer the newest. Better: filter old revisions out with metadata.</li>
@@ -195,7 +195,7 @@
   <div class="callout industry">A good industrial assistant often routes between three tools: document RAG for manuals ("how do I..."), text-to-SQL for the CMMS database ("how many..."), and a graph or asset hierarchy for relations ("which machines share this part..."). The router is the key component.</div>
 
   <h2>Agentic RAG</h2>
-  <p>In naive RAG, the system searches <em>once</em>, in a fixed order. In <strong>agentic RAG</strong>, the LLM controls the process. It decides <em>whether</em> to search, <em>what</em> to search for, whether the results are good enough, and whether to search again. Search is a <strong>tool</strong> that the LLM calls (lesson 16 covers LLM calls; the pattern is the same as tool use in other agents).</p>
+  <p>In naive RAG, the system searches <em>once</em>, in a fixed order. In <strong>agentic RAG</strong>, the LLM controls the process. It decides <em>whether</em> to search, <em>what</em> to search for, whether the results are good enough, and whether to search again. Search is a <strong>tool</strong> that the LLM calls (lesson 17 covers LLM calls; the pattern is the same as tool use in other agents).</p>
   <p>The loop is: <strong>think</strong> (plan the next step), <strong>search</strong> (call the tool), <strong>read</strong> (look at the results), <strong>decide</strong> (is this enough?). If not, refine the query and repeat. If yes, answer. Press <em>Step</em> in the figure to walk through one example.</p>
 
   <div class="figure">
@@ -224,17 +224,17 @@
     <tr><th>Question</th><th>Long context (stuff everything)</th><th>RAG</th></tr>
     <tr><td>Corpus size</td><td>Works if the whole corpus fits. Many industrial archives do not fit.</td><td>Scales to millions of documents.</td></tr>
     <tr><td>Cost per query</td><td>High: you pay for every token on every query, unless the prefix is cached.</td><td>Low: only a few chunks.</td></tr>
-    <tr><td>Latency</td><td>Long prefill (lesson 16).</td><td>Short prompt, but an extra search step.</td></tr>
+    <tr><td>Latency</td><td>Long prefill (lesson 17).</td><td>Short prompt, but an extra search step.</td></tr>
     <tr><td>Accuracy</td><td>Facts can be lost in a very long prompt. Reasoning over the whole text is possible.</td><td>Fails if retrieval misses the fact. Cannot see the whole text.</td></tr>
     <tr><td>Access control, freshness</td><td>Hard: the prompt holds everything.</td><td>Natural: filter at retrieval time.</td></tr>
     <tr><td>Whole-document tasks (summary, compare two contracts)</td><td>Good fit.</td><td>Poor fit: chunks lose the whole.</td></tr>
   </table>
-  <div class="callout llm">The two approaches combine. For a small, stable document set (one manual), put the whole manual in a <strong>cached prefix</strong>. Prompt caching (lesson 16) means later queries that reuse the same prefix are faster and usually cheaper. Billing rules vary by provider. For a large corpus, use RAG to pick a few <em>whole documents</em> or sections, and give those to a long-context model. Retrieval narrows the corpus. Long context lets the model read the narrowed set in full.</div>
+  <div class="callout llm">The two approaches combine. For a small, stable document set (one manual), put the whole manual in a <strong>cached prefix</strong>. Prompt caching (lesson 17) means later queries that reuse the same prefix are faster and usually cheaper. Billing rules vary by provider. For a large corpus, use RAG to pick a few <em>whole documents</em> or sections, and give those to a long-context model. Retrieval narrows the corpus. Long context lets the model read the narrowed set in full.</div>
 
   <h2>Evaluating a RAG system</h2>
   <p>RAG has two parts, so measure two parts. If you measure only the final answer, you cannot tell which part failed.</p>
   <h3>Retrieval metrics</h3>
-  <p>Recall@k, MRR and nDCG measure whether the right chunks come back and how high they rank. Lesson 18 defines them. For this you need, for each test question, the list of chunks that contain the answer.</p>
+  <p>Recall@k, MRR and nDCG measure whether the right chunks come back and how high they rank. Lesson 19 defines them. For this you need, for each test question, the list of chunks that contain the answer.</p>
   <h3>Generation metrics</h3>
   <table>
     <tr><th>Metric</th><th>Question it answers</th></tr>
@@ -273,14 +273,14 @@
   <div class="callout key"><strong>The correctness test.</strong> What a user can get from the system must be the same as what they could get from a system built <strong>only from the documents they can read</strong>. Any extra fact, name or connection is a leak.</div>
   <ol>
     <li><strong>Everything in the prompt is visible to the user.</strong> The LLM is not a security layer. A prompt that says "do not reveal confidential documents" is not a security control: a clever question, a prompt injection or a plain mistake can break it. Remove forbidden data <em>before</em> the prompt is built.</li>
-    <li><strong>Permissions come from the source system.</strong> Copy each document's access list onto its chunks at ingestion (lesson 20). At query time, get the user's groups from the identity provider. Do not invent a second permission model inside the RAG system: it will drift from the real one.</li>
+    <li><strong>Permissions come from the source system.</strong> Copy each document's access list onto its chunks at ingestion (lesson 21). At query time, get the user's groups from the identity provider. Do not invent a second permission model inside the RAG system: it will drift from the real one.</li>
     <li><strong>Every derived artifact inherits permissions from all its sources.</strong> An extracted relation, a merged entity description, a summary: each one was made from some documents. A user may see the artifact only if they can read <strong>every</strong> source document. This is the <em>intersection</em> of the permissions, not the union.</li>
   </ol>
 
   <h3>Chunks: filter inside the search, not after it</h3>
   <p>For a plain chunk index, the design is simple. Each chunk has one source document and one access list. The search query includes a filter such as "allowed_groups contains any of the user's groups".</p>
   <ul>
-    <li><strong>Pre-filter, do not post-filter.</strong> If you take the top 10 results first and remove forbidden ones after, a user with few permissions can get 0 results, even though good permitted chunks exist at rank 11 to 50. Apply the filter inside the search (metadata filtering, lesson 17), in the vector index <em>and</em> the keyword index.</li>
+    <li><strong>Pre-filter, do not post-filter.</strong> If you take the top 10 results first and remove forbidden ones after, a user with few permissions can get 0 results, even though good permitted chunks exist at rank 11 to 50. Apply the filter inside the search (metadata filtering, lesson 18), in the vector index <em>and</em> the keyword index.</li>
     <li><strong>Very selective filters can slow down or weaken approximate vector search.</strong> The index must skip most of its neighbors. Check recall for your users with the fewest permissions. For hard boundaries (separate companies, separate countries), separate indexes per partition are simpler and safer.</li>
   </ul>
 
@@ -353,7 +353,7 @@
 
   <h3>Other places where data leaks</h3>
   <ul>
-    <li><strong>Caches.</strong> Response caches, semantic caches and prompt or KV prefix caches (lesson 16) can return one user's answer to another. Key every cache by the permission set, or do not share it between users.</li>
+    <li><strong>Caches.</strong> Response caches, semantic caches and prompt or KV prefix caches (lesson 17) can return one user's answer to another. Key every cache by the permission set, or do not share it between users.</li>
     <li><strong>Entity merging.</strong> The extractor may decide that "J. Smith" and "John Smith" are the same person because of a document the user cannot read. This is a small leak. Usually it is acceptable, but decide it on purpose.</li>
     <li><strong>Revoked access and deleted documents.</strong> Permission sync always has a delay. Define a maximum delay, for example 15 minutes, and measure it. For highly sensitive sources, check access against the source system again just before you build the prompt (a <em>late-binding</em> check).</li>
     <li><strong>The answer itself.</strong> Do not say "3 documents matched but you cannot see them". Counts and "access denied" messages reveal that a document exists.</li>
@@ -372,8 +372,8 @@
     <tr><td>Exact codes, part numbers or error codes are missed</td><td>Dense search is weak on rare tokens</td><td>Hybrid search with BM25</td></tr>
     <tr><td>Retrieved chunk is about the wrong machine or revision</td><td>Chunk lacks identity</td><td>Metadata filters, contextual retrieval, section headers in chunks</td></tr>
     <tr><td>Right chunk retrieved but rank 8 of 10</td><td>Weak first-stage ranking</td><td>Cross-encoder reranker</td></tr>
-    <tr><td>Chunk is relevant but the answer needs the sentence before or after</td><td>Chunks too small</td><td>Parent-document or sentence-window retrieval; better chunking (lesson 20)</td></tr>
-    <tr><td>Table rows returned without headers</td><td>Bad parsing and chunking</td><td>Fix ingestion (lesson 20); text-to-SQL for large tables</td></tr>
+    <tr><td>Chunk is relevant but the answer needs the sentence before or after</td><td>Chunks too small</td><td>Parent-document or sentence-window retrieval; better chunking (lesson 21)</td></tr>
+    <tr><td>Table rows returned without headers</td><td>Bad parsing and chunking</td><td>Fix ingestion (lesson 21); text-to-SQL for large tables</td></tr>
     <tr><td>Question needs two or more facts</td><td>Multi-hop</td><td>Query decomposition, agentic loop</td></tr>
     <tr><td>"What are the main themes / trends?"</td><td>Global question</td><td>Hierarchical summaries (RAPTOR), GraphRAG</td></tr>
     <tr><td>"How many / what is the average?"</td><td>Aggregation</td><td>Text-to-SQL</td></tr>

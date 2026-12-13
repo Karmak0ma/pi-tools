@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>20 · Data ingestion pipelines</title>
+  <title>21 · Data ingestion pipelines</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
   <style>
@@ -26,14 +26,14 @@
     .dupdoc b { color: var(--accent); font-family: var(--mono); }
   </style>
 </head>
-<body data-module="20">
+<body data-module="21">
 <nav id="sidebar"></nav>
 <main>
   <h1>Data ingestion pipelines</h1>
   <p class="subtitle">Parsing, cleaning, chunking, metadata, indexing and keeping the index fresh.</p>
 
   <h2>The index is only as good as what you put in</h2>
-  <p>Lesson 19 showed how to retrieve and answer. This lesson covers the work that happens <em>before</em> the first question: <strong>ingestion</strong>. Ingestion turns raw files into an index that a retriever can search.</p>
+  <p>Lesson 20 showed how to retrieve and answer. This lesson covers the work that happens <em>before</em> the first question: <strong>ingestion</strong>. Ingestion turns raw files into an index that a retriever can search.</p>
   <p>Ingestion is where most real RAG projects succeed or fail. A retriever cannot find a table that the parser destroyed. A model cannot answer from a chunk that is cut in half. The rule is old and still true: <strong>garbage in, garbage out</strong>. Teams often spend weeks tuning prompts and rerankers, and then find that the real problem is a PDF parser that drops the third column of every table.</p>
   <div class="callout key">Fix ingestion before you tune retrieval. Retrieval can only rank what the index holds. If the right text is not in the index, or is broken, no model can rescue the answer.</div>
 
@@ -74,7 +74,7 @@
   <h3>Layout analysis</h3>
   <p>A <strong>layout analysis</strong> step finds the regions of a page: title, paragraph, table, figure, caption, header, footer, footnote, and the reading order. Two-column pages are a classic trap. A naive parser reads straight across both columns and mixes the sentences. Modern layout models (vision-based) find the regions first, and then read each region in turn.</p>
   <h3>Tables</h3>
-  <p>Tables hold much of the value in technical documents: torque values, limits, part lists. They break easily. Typical failures are lost column alignment, merged cells read as one blob, and a header that is separated from the rows on the next page. Good practice: extract the table as a structured object. Then store it as Markdown, HTML or CSV text, with the header repeated on each chunk. For very large tables, load them into a database and use text-to-SQL (lesson 19).</p>
+  <p>Tables hold much of the value in technical documents: torque values, limits, part lists. They break easily. Typical failures are lost column alignment, merged cells read as one blob, and a header that is separated from the rows on the next page. Good practice: extract the table as a structured object. Then store it as Markdown, HTML or CSV text, with the header repeated on each chunk. For very large tables, load them into a database and use text-to-SQL (lesson 20).</p>
   <h3>Headers, footers and page furniture</h3>
   <p>Every page of a PDF may repeat "Page 14 of 52 — Pump P-200 Manual — Confidential". This text pollutes the chunks. It also makes unrelated chunks look similar to each other. Detect lines that repeat at the same position on many pages, and remove them. Keep the page number as <em>metadata</em>, because it is useful for citations.</p>
   <h3>Images and diagrams</h3>
@@ -96,7 +96,7 @@
   <p>Real corpora hold many copies. The same manual exists in five revisions. The same email is forwarded ten times. The same disclaimer appears on every page.</p>
   <h3>Why duplicates hurt retrieval</h3>
   <ul>
-    <li><strong>Crowding:</strong> if the top-5 results are five copies of one paragraph, you have wasted four of your five slots (lesson 19: top-k).</li>
+    <li><strong>Crowding:</strong> if the top-5 results are five copies of one paragraph, you have wasted four of your five slots (lesson 20: top-k).</li>
     <li><strong>Bias:</strong> a repeated claim looks more important to the model than a unique one.</li>
     <li><strong>Conflict:</strong> near-duplicates with different numbers (an old and a new revision) give the model contradicting evidence.</li>
     <li><strong>Cost:</strong> you embed and store everything several times.</li>
@@ -120,7 +120,7 @@
       <label>duplicate threshold <input type="range" id="dupT" min="30" max="95" step="5" value="60"><output for="dupT"></output></label>
       <button id="dupSeed">New random hashes</button>
     </div>
-    <div class="caption"><b>Toy documents, live computation.</b> Blue = exact Jaccard. Orange = MinHash estimate. <b>Try:</b> press "New random hashes" with n = 8 and see the orange bars jump. Raise n to 256 and they settle on the blue ones. <b>Notice:</b> A–C (same text plus page furniture) and A–B (one changed number) are found as near-duplicates. A–D has the same <em>meaning</em> in other words, so word shingles miss it. Finding such pairs needs embeddings (lesson 17). Also note: A–B differ in an important fact (8000 vs 6000 hours). Dropping one of them blindly could drop the correct revision.</div>
+    <div class="caption"><b>Toy documents, live computation.</b> Blue = exact Jaccard. Orange = MinHash estimate. <b>Try:</b> press "New random hashes" with n = 8 and see the orange bars jump. Raise n to 256 and they settle on the blue ones. <b>Notice:</b> A–C (same text plus page furniture) and A–B (one changed number) are found as near-duplicates. A–D has the same <em>meaning</em> in other words, so word shingles miss it. Finding such pairs needs embeddings (lesson 18). Also note: A–B differ in an important fact (8000 vs 6000 hours). Dropping one of them blindly could drop the correct revision.</div>
   </div>
   <div class="callout warn">Near-duplicate removal is a <em>decision</em>, not a clean-up. When two versions differ in a number, you must keep the right one, usually the newest. Use document metadata (revision, date) to choose the survivor. Or keep both and let the metadata filter select by revision at query time.</div>
 
@@ -168,7 +168,7 @@
     <li><strong>Small chunks</strong> have one focused idea. Their embedding is sharp, and the match is precise. But they often lack context: "It must be replaced every 8000 hours" does not say what "it" is.</li>
     <li><strong>Large chunks</strong> hold more context. But the embedding is an average of many ideas, so it is diluted. The retriever matches less precisely. Large chunks also cost more prompt tokens.</li>
   </ul>
-  <p>As a <em>common starting point</em>, many teams try chunks of a few hundred tokens (for example 200 to 500) for prose, with small or no overlap, then test. These are not rules. The right size depends on your documents, your embedding model and your questions. Test two or three sizes on your golden set (lesson 19) and compare recall@k (lesson 18).</p>
+  <p>As a <em>common starting point</em>, many teams try chunks of a few hundred tokens (for example 200 to 500) for prose, with small or no overlap, then test. These are not rules. The right size depends on your documents, your embedding model and your questions. Test two or three sizes on your golden set (lesson 20) and compare recall@k (lesson 19).</p>
 
   <div class="figure">
     <canvas id="szCanvas" class="short"></canvas>
@@ -178,7 +178,7 @@
     <div class="readout-line" id="szRead"></div>
     <div class="caption"><b>Schematic, not measured data.</b> The two curves are drawn by hand: context completeness rises with size, embedding focus falls with size. The product (blue) has a peak. Where the peak sits depends on the corpus and the model. The shaded band is a common <em>starting</em> range, to be tested. <b>Try:</b> slide to each end and read the message.</div>
   </div>
-  <div class="callout key">Small-to-big retrieval (lesson 19) lets you avoid the trade-off. Embed small chunks for precise matching. Store the link to the large parent. Return the parent to the model.</div>
+  <div class="callout key">Small-to-big retrieval (lesson 20) lets you avoid the trade-off. Embed small chunks for precise matching. Store the link to the large parent. Return the parent to the model.</div>
 
   <h2>6 · Enrichment and metadata</h2>
   <p>A bare chunk has little context. <strong>Enrichment</strong> adds information around it. There are two kinds.</p>
@@ -188,23 +188,23 @@
     <tr><td>Title, section path ("P-200 manual › 6 Seal replacement › 6.4 Procedure")</td><td>Context for the model. Display in citations.</td></tr>
     <tr><td>Source id, URL or file path, page number</td><td>Citations and traceability.</td></tr>
     <tr><td>Date, revision, version status (current / superseded)</td><td>Filter old revisions. Resolve conflicts.</td></tr>
-    <tr><td>Equipment id, plant, product line, document type</td><td>Filtered search (lesson 17). Prevents "wrong machine" answers.</td></tr>
+    <tr><td>Equipment id, plant, product line, document type</td><td>Filtered search (lesson 18). Prevents "wrong machine" answers.</td></tr>
     <tr><td>Language</td><td>Route to the right model or filter.</td></tr>
     <tr><td>Access rights (groups, roles, classification)</td><td>Enforce permissions at query time.</td></tr>
   </table>
   <h3>Enrichment text (added to what you embed)</h3>
   <ul>
-    <li><strong>Contextual headers.</strong> Put the title and section path in front of the chunk text before embedding. The embedding then "knows" which machine and section the chunk comes from. Lesson 19 describes the stronger variant, <strong>contextual retrieval</strong>, where an LLM writes the context sentence for each chunk.</li>
+    <li><strong>Contextual headers.</strong> Put the title and section path in front of the chunk text before embedding. The embedding then "knows" which machine and section the chunk comes from. Lesson 20 describes the stronger variant, <strong>contextual retrieval</strong>, where an LLM writes the context sentence for each chunk.</li>
     <li><strong>LLM-generated summaries.</strong> A short summary of a long chunk or a table. Embed the summary, and return the original.</li>
-    <li><strong>LLM-generated questions.</strong> For each chunk, an LLM writes the questions that the chunk answers. Embed the questions. A user question matches a stored question better than it matches a manual sentence, because both are written as questions. It narrows the vocabulary gap from lesson 19.</li>
+    <li><strong>LLM-generated questions.</strong> For each chunk, an LLM writes the questions that the chunk answers. Embed the questions. A user question matches a stored question better than it matches a manual sentence, because both are written as questions. It narrows the vocabulary gap from lesson 20.</li>
   </ul>
   <div class="callout warn">Every LLM enrichment step costs money per chunk, and it can add errors (a wrong summary, an invented question). Keep the original text as the source of truth. Sample and check the generated text. And track which model and prompt wrote it, because you will redo it when you change them.</div>
 
   <h2>7 · Embedding</h2>
-  <p>The embedding step turns each chunk (with its header) into a vector (lesson 17). Practical points:</p>
+  <p>The embedding step turns each chunk (with its header) into a vector (lesson 18). Practical points:</p>
   <ul>
     <li><strong>Batching.</strong> Send many chunks per request to the embedding model. It is much faster and cheaper than one call per chunk. Respect the model's maximum input length: a chunk longer than the limit is silently cut, and the cut part is not searchable.</li>
-    <li><strong>Model choice.</strong> Test candidate models on <em>your</em> documents and questions with your golden set. Check language support, the maximum input length, vector size (which drives storage and search cost), and whether the model handles your domain words and part numbers. Pair dense search with BM25 for codes (lesson 18).</li>
+    <li><strong>Model choice.</strong> Test candidate models on <em>your</em> documents and questions with your golden set. Check language support, the maximum input length, vector size (which drives storage and search cost), and whether the model handles your domain words and part numbers. Pair dense search with BM25 for codes (lesson 19).</li>
     <li><strong>Versioning.</strong> Vectors from different models live in different spaces. You cannot compare them. <strong>If you change the embedding model, you must re-embed the whole corpus</strong>, and you cannot mix old and new vectors in one index. Even a new version of "the same" model can differ. Store the model name and version with each vector. Build the new index next to the old one. Switch when it passes the evaluation. Then delete the old one.</li>
     <li><strong>Queries use the same model.</strong> Some models need a different prefix for queries and for documents. Follow the model's documentation.</li>
   </ul>
@@ -212,11 +212,11 @@
   <h2>8 · Indexing and serving</h2>
   <p>A production RAG index is usually <em>three</em> stores that work together:</p>
   <ul>
-    <li>A <strong>vector index</strong> for dense search (HNSW, IVF, ... see lesson 17).</li>
-    <li>A <strong>lexical index</strong> for BM25 (lesson 18).</li>
+    <li>A <strong>vector index</strong> for dense search (HNSW, IVF, ... see lesson 18).</li>
+    <li>A <strong>lexical index</strong> for BM25 (lesson 19).</li>
     <li>A <strong>metadata store</strong> for filters, access control and the raw chunk text. Many databases combine all three in one system. Others use separate systems, which then need careful synchronization.</li>
   </ul>
-  <p>At serving time, the query goes through all three: filter by metadata and permissions, search dense and lexical, fuse the results and rerank (lesson 18). The retrieved chunk text and its metadata then go into the prompt (lesson 19).</p>
+  <p>At serving time, the query goes through all three: filter by metadata and permissions, search dense and lexical, fuse the results and rerank (lesson 19). The retrieved chunk text and its metadata then go into the prompt (lesson 20).</p>
 
   <h2>9 · Keeping the index fresh</h2>
   <p>Documents change. A first full ingestion is easy. The hard part is the daily life of the pipeline.</p>
@@ -249,7 +249,7 @@
   <p><strong>Lineage</strong> means that you can trace every chunk back to where it came from. Store, for each chunk: the source document id, the document version or hash, the page or section, the parser name and version, the chunking settings, the embedding model and version, and the ingestion run id. This gives you three things. Citations that point to the exact page. A way to debug ("this wrong answer came from chunk X, which came from page 14 of revision C, parsed by parser v2.1"). And a way to find exactly which chunks to rebuild when a parser bug is fixed.</p>
 
   <h3>Access control propagation</h3>
-  <p>Copy the permissions of each document onto each of its chunks at ingestion time. At query time, filter by the user's identity <em>before</em> the chunks reach the model (lesson 19). Two traps: permissions that change in the source after ingestion (a person leaves a project), and permissions of attachments or linked pages. Run a permission sync job often. Make it fail closed: if the permission is unknown, do not return the chunk.</p>
+  <p>Copy the permissions of each document onto each of its chunks at ingestion time. At query time, filter by the user's identity <em>before</em> the chunks reach the model (lesson 20). Two traps: permissions that change in the source after ingestion (a person leaves a project), and permissions of attachments or linked pages. Run a permission sync job often. Make it fail closed: if the permission is unknown, do not return the chunk.</p>
 
   <h3>Monitoring</h3>
   <ul>
@@ -262,10 +262,10 @@
   </ul>
 
   <h3>Evaluating the ingestion itself</h3>
-  <p>Do not judge ingestion by the answers alone. Keep a golden set of questions with known source passages (lesson 19). After each ingestion change (a new parser, a new chunk size, a new header format) re-run it and compare <strong>recall@k and MRR</strong> (lesson 18). If recall drops, the change hurt. Add questions that target your hard cases: tables, procedures, scanned pages, values with units. When a user finds a miss in production, add that question to the set.</p>
+  <p>Do not judge ingestion by the answers alone. Keep a golden set of questions with known source passages (lesson 20). After each ingestion change (a new parser, a new chunk size, a new header format) re-run it and compare <strong>recall@k and MRR</strong> (lesson 19). If recall drops, the change hurt. Add questions that target your hard cases: tables, procedures, scanned pages, values with units. When a user finds a miss in production, add that question to the set.</p>
 
   <h3>Cost</h3>
-  <p>Where does the money go? Rough order: (1) <strong>LLM enrichment</strong> (contextual headers, summaries, questions) if you use it: one call per chunk. (2) <strong>Vision and OCR models</strong> for scans and figures: priced per page. (3) <strong>Embedding</strong>: priced per token, usually cheap per chunk but large in total, and repeated whenever you change the model. (4) <strong>Storage and index memory</strong>: vectors take memory (lesson 17). (5) Compute for parsing. Incremental updates, content hashes, and caching of parse and enrichment results are the main tools to keep the cost low. Estimate the cost of a <em>full</em> re-ingest before you start. You will do it more than once.</p>
+  <p>Where does the money go? Rough order: (1) <strong>LLM enrichment</strong> (contextual headers, summaries, questions) if you use it: one call per chunk. (2) <strong>Vision and OCR models</strong> for scans and figures: priced per page. (3) <strong>Embedding</strong>: priced per token, usually cheap per chunk but large in total, and repeated whenever you change the model. (4) <strong>Storage and index memory</strong>: vectors take memory (lesson 18). (5) Compute for parsing. Incremental updates, content hashes, and caching of parse and enrichment results are the main tools to keep the cost low. Estimate the cost of a <em>full</em> re-ingest before you start. You will do it more than once.</p>
   <div class="callout industry">In a plant, documents arrive in bursts: a new revision of a manual, a monthly dump of work orders. A scheduled incremental run (nightly) plus an event-driven path for urgent documents (a new safety bulletin) is a common pattern. Show "last updated" in the answer UI. It helps users to trust the answer, or to doubt it.</div>
 
   <h2>10 · How LLM pre-training data pipelines look</h2>
@@ -288,7 +288,7 @@
     <li><strong>Dedup:</strong> exact (hash) and <strong>near-duplicate</strong> (MinHash with LSH, as in the figure above). It matters here too. Repeated text is memorized more easily, and it wastes training compute. It also removes benchmark text that leaked into the web.</li>
     <li><strong>PII removal:</strong> find and mask personal data (emails, phone numbers, ids), with patterns and small classifiers.</li>
     <li><strong>Toxicity and safety filtering:</strong> classifiers drop or down-weight harmful content. Over-filtering can remove useful text (and some dialects), so teams tune it with care.</li>
-    <li><strong>Tokenization:</strong> text becomes token ids (lesson 14). The result is stored in compact shards for fast loading.</li>
+    <li><strong>Tokenization:</strong> text becomes token ids (lesson 15). The result is stored in compact shards for fast loading.</li>
     <li><strong>Mixture weights:</strong> the corpus is a blend of sources (web, books, code, math, multilingual, domain data). The weights say how often to sample each source. Higher-quality sources are often sampled more than once. The mix is a major design choice, tested with small training runs.</li>
   </ul>
   <div class="callout llm">RAG ingestion and pre-training data pipelines share one lesson: <strong>data quality work often gives more than model changes</strong>. Both need parsing, cleaning, dedup and measurement. They differ in goal. Pre-training wants broad, clean text for learning patterns. RAG ingestion wants accurate, traceable, current <em>facts</em>, with permissions.</div>

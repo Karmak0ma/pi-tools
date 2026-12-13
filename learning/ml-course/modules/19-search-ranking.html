@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>18 · Search and ranking</title>
+  <title>19 · Search and ranking</title>
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/course.js"></script>
   <style>
@@ -25,14 +25,14 @@
     table.met td, table.met th { padding: 4px 8px; text-align: center; font-family: var(--mono); font-size: .85em; }
   </style>
 </head>
-<body data-module="18">
+<body data-module="19">
 <nav id="sidebar"></nav>
 <main>
   <h1>Search and ranking</h1>
   <p class="subtitle">BM25, dense and hybrid search, rerankers, and how to measure search quality.</p>
 
   <h2>The retrieval problem</h2>
-  <p>You have a large set of documents. A user gives a <strong>query</strong>. You must return a short, <strong>ranked</strong> list of the documents that best help the user. This is <strong>retrieval</strong>. In a RAG system (lesson 19), the LLM only sees what retrieval returns. If retrieval misses the right passage, the LLM cannot answer correctly, however strong it is.</p>
+  <p>You have a large set of documents. A user gives a <strong>query</strong>. You must return a short, <strong>ranked</strong> list of the documents that best help the user. This is <strong>retrieval</strong>. In a RAG system (lesson 20), the LLM only sees what retrieval returns. If retrieval misses the right passage, the LLM cannot answer correctly, however strong it is.</p>
   <p>No single method is best for every query. This lesson covers the main tools and how they fit together:</p>
   <div class="pipeline">
     <div class="step">Query<br><small>understand, rewrite</small></div><span class="arrow">→</span>
@@ -87,10 +87,10 @@
     <tr><td>Exact terms: part numbers, error codes, names, function names, rare words<br>Cheap, fast, easy to debug (you can see why a document matched)<br>No training, works on new domains at once</td>
     <td>Synonyms ("squeal" vs "squeak")<br>Paraphrase: a question that shares no words with the answer<br>Language differences, spelling errors<br>It cannot tell that one word has two meanings</td></tr>
   </table>
-  <div class="callout key">Lexical and dense retrieval fail in <strong>different</strong> ways. Lexical search misses meaning without shared words. Dense search (lesson 17) misses exact strings and rare identifiers. This is the reason to combine them.</div>
+  <div class="callout key">Lexical and dense retrieval fail in <strong>different</strong> ways. Lexical search misses meaning without shared words. Dense search (lesson 18) misses exact strings and rare identifiers. This is the reason to combine them.</div>
 
   <h2>Dense, sparse and late-interaction retrieval</h2>
-  <p><strong>Dense retrieval</strong> uses a bi-encoder (lesson 17). The system embeds every document once, offline. At query time it embeds the query and finds the nearest vectors. Strengths: it finds paraphrases, handles synonyms and works across languages. Weaknesses: it can miss exact identifiers, numbers and negation, and it can fail on jargon that the model never saw. Also, it is hard to see <em>why</em> a result came up.</p>
+  <p><strong>Dense retrieval</strong> uses a bi-encoder (lesson 18). The system embeds every document once, offline. At query time it embeds the query and finds the nearest vectors. Strengths: it finds paraphrases, handles synonyms and works across languages. Weaknesses: it can miss exact identifiers, numbers and negation, and it can fail on jargon that the model never saw. Also, it is hard to see <em>why</em> a result came up.</p>
   <p>Two other families sit between the two worlds. Both are active research areas, and you will meet them in tools.</p>
   <ul>
     <li><strong>Learned sparse retrieval</strong> (SPLADE is the best-known example). A neural model reads the text and produces a <em>sparse</em> vector: one weight per vocabulary term, with most weights at zero. It adds useful related terms that the text did not contain ("expansion") and gives each term a learned weight. The result is stored in a normal inverted index, so the search is as simple as BM25, but it can match synonyms.</li>
@@ -125,8 +125,8 @@
     <li><strong>Second stage (reranking):</strong> a slow, accurate model re-scores only these ~100 and keeps the top ~10. Its aim is high <em>precision</em> at the top.</li>
   </ol>
   <h3>Bi-encoder vs cross-encoder</h3>
-  <p>A <strong>bi-encoder</strong> (lesson 17) encodes the query and the document <em>separately</em>. The two vectors only meet at the dot product. That is why the document vectors can be computed in advance and stored in an index.</p>
-  <p>A <strong>cross-encoder</strong> feeds the query and the document <em>together</em> into one transformer, as one text: "[query] [document]". Attention (lesson 15) can then compare every query token with every document token. The model outputs one relevance score. It sees the exact interaction, such as negation or a number next to a unit, so it is usually more accurate. But the score depends on the <em>pair</em>. You cannot compute anything in advance. For each new query, you need one full model pass for each candidate. Reranking a million documents is not possible. Reranking 100 is.</p>
+  <p>A <strong>bi-encoder</strong> (lesson 18) encodes the query and the document <em>separately</em>. The two vectors only meet at the dot product. That is why the document vectors can be computed in advance and stored in an index.</p>
+  <p>A <strong>cross-encoder</strong> feeds the query and the document <em>together</em> into one transformer, as one text: "[query] [document]". Attention (lesson 16) can then compare every query token with every document token. The model outputs one relevance score. It sees the exact interaction, such as negation or a number next to a unit, so it is usually more accurate. But the score depends on the <em>pair</em>. You cannot compute anything in advance. For each new query, you need one full model pass for each candidate. Reranking a million documents is not possible. Reranking 100 is.</p>
   <div class="callout key">The bi-encoder trades accuracy for the ability to <strong>precompute</strong>. The cross-encoder trades the ability to precompute for accuracy. A two-stage system uses each one where it fits. The reranker can only reorder what the first stage found. <strong>It cannot recover a document that the first stage missed.</strong></div>
 
   <div class="figure">
@@ -141,10 +141,10 @@
   </div>
 
   <h3>LLM-based rerankers</h3>
-  <p>An LLM can also act as a reranker, by prompting. There are three common styles. <strong>Pointwise:</strong> the LLM scores each document alone ("How relevant is this passage, from 0 to 3?"). <strong>Pairwise:</strong> the LLM sees a query and two documents and picks the better one. <strong>Listwise:</strong> the LLM sees the query and a whole list of candidates, and returns them in a new order. Listwise needs fewer calls, but the list must fit the context window, and the output order can vary from run to run. All LLM rerankers cost more per document than a small cross-encoder, and they add latency (lesson 16). Use them on a short candidate list.</p>
+  <p>An LLM can also act as a reranker, by prompting. There are three common styles. <strong>Pointwise:</strong> the LLM scores each document alone ("How relevant is this passage, from 0 to 3?"). <strong>Pairwise:</strong> the LLM sees a query and two documents and picks the better one. <strong>Listwise:</strong> the LLM sees the query and a whole list of candidates, and returns them in a new order. Listwise needs fewer calls, but the list must fit the context window, and the output order can vary from run to run. All LLM rerankers cost more per document than a small cross-encoder, and they add latency (lesson 17). Use them on a short candidate list.</p>
 
   <h3>Query understanding and learning to rank</h3>
-  <p>Many gains come before the search step. <strong>Query understanding</strong> includes: spelling correction, adding synonyms or the standard name of a part, detecting filters in the text ("last month", "line 3") and turning them into metadata conditions, and rewriting a vague question into a clear one (lesson 19 shows LLM-based rewriting).</p>
+  <p>Many gains come before the search step. <strong>Query understanding</strong> includes: spelling correction, adding synonyms or the standard name of a part, detecting filters in the text ("last month", "line 3") and turning them into metadata conditions, and rewriting a vague question into a clear one (lesson 20 shows LLM-based rewriting).</p>
   <p><strong>Learning to rank</strong> trains a model on many signals per (query, document) pair: BM25 score, dense score, freshness, document type, popularity. The labels come from judgments or from <strong>click data</strong> (users click useful results). Click data is cheap and large, but it is biased: users click high positions more, only because they see them first. Treat clicks as a noisy signal, not as truth.</p>
 
   <h2>How to measure search quality</h2>
