@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02 · Gradient descent</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="02">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Gradient descent</h1>
+  <p class="subtitle">How a model improves itself one small step at a time.</p>
+
+  <h2>The loss landscape</h2>
+  <p>In lesson 1 you moved two sliders to reduce the loss. The two sliders were the two parameters <span class="m">w</span> and <span class="m">b</span>. For each pair (<span class="m">w</span>, <span class="m">b</span>) there was one loss value.</p>
+  <p>Now imagine a map. The two parameters are the east-west and north-south position. The loss is the <strong>height</strong> of the ground at that position. This map is the <strong>loss landscape</strong>. Training means: find a low point in the landscape.</p>
+  <p>You cannot see the whole landscape. You only know the height and the slope at the place where you stand. This is like walking in fog. The best rule in fog is simple: <strong>take a small step downhill</strong>.</p>
+
+  <h2>The gradient and the update rule</h2>
+  <p>The <strong>gradient</strong> is the slope, written as a list of numbers. It has one number for each parameter. Each number says: "if I increase this parameter a little, how much does the loss go up?" The symbol is <span class="m">∇L</span> (read "nabla L" or "grad L").</p>
+  <p>The gradient points <strong>uphill</strong>, in the direction of steepest increase. So we step in the <strong>opposite</strong> direction. This gives the update rule:</p>
+  <div class="math">θ ← θ − η · ∇L(θ)</div>
+  <p>Here <span class="m">θ</span> (theta) is the list of all parameters. The number <span class="m">η</span> (eta) is the <strong>learning rate</strong>. It sets the size of each step. The arrow <span class="m">←</span> means "replace the old value with the new value". You repeat this rule many times.</p>
+  <div class="callout key">Gradient descent has only three steps, repeated: (1) measure the loss, (2) compute the gradient, (3) move the parameters a small distance against the gradient. Almost all of deep learning uses this loop or a close relative of it.</div>
+  <div class="callout intuition">You stand on a hill in thick fog. You feel the ground with your foot. You find which way goes down fastest. You take one step that way. Then you feel again. The learning rate is the length of your step.</div>
+
+  <h2>Figure 1: the learning rate</h2>
+  <p>We start with one parameter, so the landscape is a simple curve. The loss is <span class="m">L(θ) = ½(θ − 1)²</span>. The gradient is <span class="m">θ − 1</span>. The update is <span class="m">θ ← θ − η(θ − 1)</span>.</p>
+  <p>The learning rate is the most important setting in training. Try the slider. Each time you move it, the ball restarts from the left.</p>
+
+  <div class="figure">
+    <canvas id="lrCanvas"></canvas>
+    <div class="controls">
+      <label>learning rate η <input type="range" id="lrEta" min="0.02" max="2.3" step="0.01" value="0.1"><output for="lrEta"></output></label>
+      <button class="primary" id="lrRestart">Restart</button>
+      <button id="lrStep">One step</button>
+    </div>
+    <div class="readout-line">step <span class="readout" id="lrN"></span> θ = <span class="readout" id="lrTheta"></span> loss = <span class="readout" id="lrLoss"></span> behavior: <span class="readout" id="lrRegime" style="min-width:12em"></span></div>
+    <div class="caption"><b>Try:</b> η = 0.1 (slow but safe), η = 1.0 (one perfect jump for this curve), η = 1.8 (the ball jumps from side to side), η = 2.2 (each jump is bigger than the last, so the loss <i>grows</i>). <b>Notice:</b> for this curve, any η below 2 converges and any η above 2 diverges. The exact limit depends on how curved the landscape is.</div>
+  </div>
+
+  <p>There are three regimes:</p>
+  <ul>
+    <li><strong>Too small:</strong> the ball moves in the right direction but very slowly. Training costs a lot of time.</li>
+    <li><strong>Good:</strong> the ball reaches the bottom in a few steps.</li>
+    <li><strong>Too large:</strong> the ball jumps over the bottom. It may jump from side to side, or it may land higher than it started. When this repeats, the loss grows without limit. This is called <strong>divergence</strong>. In real training you see the loss become <code>NaN</code>.</li>
+  </ul>
+  <div class="callout warn">"A larger learning rate is always faster." No. Above a limit, the training does not get faster. It breaks. A loss that suddenly rises to a huge value or <code>NaN</code> is the first thing to check when a training run fails.</div>
+
+  <h2>Many dimensions, narrow valleys</h2>
+  <p>Real models have many parameters. The landscape then has many dimensions. A problem appears: the landscape is often <strong>much steeper in some directions than in others</strong>. Picture a long, narrow canyon. The walls are steep. The floor slopes very gently towards the exit.</p>
+  <p>Plain gradient descent behaves badly here. The gradient points mostly at the nearest wall, not along the canyon. The ball bounces between the walls and makes slow progress along the floor. The learning rate must stay small to avoid divergence across the canyon. But then the progress along the canyon is tiny.</p>
+
+  <h3>Momentum</h3>
+  <p><strong>Momentum</strong> adds memory. The optimizer keeps a running average of the past gradients, called the <strong>velocity</strong>. It moves along the velocity, not along the latest gradient alone.</p>
+  <div class="math">v ← β·v + ∇L(θ)<br>θ ← θ − η·v</div>
+  <p>Here <span class="m">β</span> is usually 0.9. In the canyon, the sideways gradients point left, then right, then left. They cancel in the average. The small gradients along the floor all point the same way. They add up. So the ball speeds up along the floor, like a heavy ball rolling downhill.</p>
+
+  <h3>Adam</h3>
+  <p><strong>Adam</strong> adds a second idea. It keeps track of how large the gradient has been for <strong>each parameter separately</strong>. Then it divides the step by that size.</p>
+  <div class="math">m ← β₁·m + (1−β₁)·g &nbsp;&nbsp; (average of gradients: momentum)<br>s ← β₂·s + (1−β₂)·g² &nbsp;&nbsp; (average of squared gradients: size)<br>θ ← θ − η · m / (√s + ε)</div>
+  <p>Parameters with big, noisy gradients get small steps. Parameters with small, steady gradients get larger steps. So Adam adapts the step size to each parameter. In short: <strong>Adam = momentum + a separate step size for each parameter</strong>. The tiny number <span class="m">ε</span> only stops division by zero.</p>
+
+  <h2>Figure 2: three optimizers in the same valley</h2>
+  <p>The picture below shows a loss landscape from above, like a map with contour lines. The minimum is at the center. The valley is long and tilted. Three balls start at the same point. All three start together.</p>
+
+  <div class="figure">
+    <canvas id="optCanvas"></canvas>
+    <div class="controls">
+      <button class="primary" id="optReset">Reset</button>
+      <button id="optPause">Pause</button>
+      <label>learning rate × <input type="range" id="optLr" min="0.2" max="2" step="0.05" value="1"><output for="optLr"></output></label>
+    </div>
+    <div class="readout-line"><span style="color:#5fb3ff">SGD</span> loss <span class="readout" id="optL0"></span> · <span style="color:#ffb454">Momentum</span> loss <span class="readout" id="optL1"></span> · <span style="color:#7ee787">Adam</span> loss <span class="readout" id="optL2"></span></div>
+    <div class="caption"><b>Try:</b> click anywhere on the map to choose a new start point. Move the learning-rate slider up to see SGD start to bounce more, and then diverge. <b>Notice:</b> <span class="chip" style="background:#5fb3ff"></span>SGD zigzags across the valley and crawls along it. <span class="chip" style="background:#ffb454"></span>Momentum overshoots and swings, but then it speeds up along the floor. <span class="chip" style="background:#7ee787"></span>Adam goes more directly towards the center, because it scales each direction.</div>
+  </div>
+
+  <div class="callout llm">LLMs are trained with <strong>AdamW</strong>. This is Adam with a better form of weight decay (lesson 3). Adam is popular for transformers because different parameters (embeddings, attention, norms) have very different gradient sizes. A single learning rate for all of them would not work well. Adam keeps two extra numbers per parameter, <span class="m">m</span> and <span class="m">s</span>. So the optimizer state takes <strong>at least twice the memory of the weights</strong>. With 16-bit weights and 32-bit optimizer state (a common setup), it is even more: lesson 12 counts about 16 bytes per parameter for training, against 2 bytes to run the model. This is one reason why training is so much more expensive than running a model.</div>
+
+  <h2>Local minima, saddle points, and high dimensions</h2>
+  <p>A landscape can have several low points. A <strong>local minimum</strong> is a point that is lower than all its neighbors, but not the lowest point overall. Gradient descent stops there, because the gradient is zero. A <strong>saddle point</strong> is a point where the gradient is also zero, but the ground goes up in some directions and down in others, like the middle of a horse saddle. A <strong>global minimum</strong> is the lowest point of all.</p>
+  <p>Old textbooks worry a lot about local minima. In very high dimensions the picture changes:</p>
+  <ul>
+    <li>For a point to be a true local minimum, the ground must curve <strong>up in every one of the millions of directions</strong>. This is very unlikely by chance. Most points with zero gradient are saddles: some directions go down, so there is a way out.</li>
+    <li>In practice, large networks have many different minima that are all about equally good.</li>
+    <li>The real troubles are different: very flat regions (the gradient is tiny, so progress is slow), narrow canyons (above), and noisy gradients.</li>
+  </ul>
+  <div class="callout warn">Do not assume that "the optimizer is stuck in a local minimum" explains a bad result. Common real causes are a bad learning rate, bad data, a bug in the loss, or a model that is too small. Check these first.</div>
+
+  <h2>Stochastic and mini-batch gradient descent</h2>
+  <p>The true loss is an average over <strong>all</strong> training examples. To compute the exact gradient, you must pass all <span class="m">N</span> examples through the model. For an LLM, <span class="m">N</span> is trillions of tokens. One step would take forever.</p>
+  <p>The fix is to use a <strong>random small subset</strong> of the data for each step. This subset is a <strong>mini-batch</strong>. The gradient from a mini-batch is an estimate of the true gradient. It is correct on average, but it has noise. Using one example at a time is called <em>stochastic</em> gradient descent (SGD). In modern usage, "SGD" usually means mini-batch SGD.</p>
+  <div class="math">g_batch = (1/B) · Σ over B random examples of ∇ℓ(xᵢ, yᵢ;θ) &nbsp;≈&nbsp; ∇L(θ)</div>
+  <p>Noise sounds bad, but it has two advantages:</p>
+  <ul>
+    <li><strong>Cost.</strong> Each step is cheap. Many noisy steps in a good direction beat one exact step. The estimate does not need to be perfect to point downhill.</li>
+    <li><strong>Generalization.</strong> The noise shakes the ball. It can jump out of sharp, narrow dips. It tends to settle in wide, flat minima. Many researchers believe that flat minima work better on new data (lesson 3). This idea is plausible and widely observed, but it is not a complete theory.</li>
+  </ul>
+  <p>The batch size <span class="m">B</span> sets the trade-off. The noise falls like <span class="m">1/√B</span>. A larger batch gives a cleaner gradient but costs more per step. A larger batch also fits well on many GPUs at once.</p>
+
+  <h2>Figure 3: full batch versus mini-batch</h2>
+  <p>Here we fit the line <span class="m">ŷ = w·x + b</span> to 200 noisy points, as in lesson 1. The map shows the loss over (<span class="m">w</span>, <span class="m">b</span>). The star is the best fit. Both paths start at the same point and use the same learning rate.</p>
+
+  <div class="figure">
+    <canvas id="sgdCanvas"></canvas>
+    <div class="controls">
+      <label>batch size B <input type="range" id="sgdB" min="1" max="64" step="1" value="4"><output for="sgdB"></output></label>
+      <button class="primary" id="sgdReset">Run again</button>
+    </div>
+    <div class="readout-line"><span style="color:#5fb3ff">full batch</span> loss <span class="readout" id="sgdL0"></span> · <span style="color:#ffb454">mini-batch</span> loss <span class="readout" id="sgdL1"></span> · step <span class="readout" id="sgdN"></span></div>
+    <div class="caption"><b>Try:</b> set B = 1, then B = 64. Press "Run again" each time (a new random draw each time). <b>Notice:</b> <span class="chip" style="background:#5fb3ff"></span>the full-batch path is smooth. <span class="chip" style="background:#ffb454"></span>the mini-batch path is rough and it keeps jittering around the minimum at the end. A bigger B means less jitter. Both reach the same area.</div>
+  </div>
+
+  <h2>Learning-rate schedules</h2>
+  <p>A single fixed learning rate is rarely best. A large rate is good at the start: it makes fast progress. A small rate is good at the end: it removes the jitter and settles into the minimum. So we <strong>change the learning rate during training</strong>. The plan is the <strong>schedule</strong>.</p>
+  <ul>
+    <li><strong>Warmup.</strong> Start with a very small rate. Increase it linearly over the first steps. At the start, the weights are random and Adam's averages are not yet reliable. Large steps now can break training.</li>
+    <li><strong>Decay.</strong> After warmup, lower the rate. A popular shape is <strong>cosine decay</strong>: the rate follows half a cosine wave, from the peak down to a small final value.</li>
+  </ul>
+
+  <div class="figure">
+    <canvas id="schedCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>warmup (% of steps) <input type="range" id="schWarm" min="0" max="30" step="1" value="5"><output for="schWarm"></output></label>
+      <label>final rate (% of peak) <input type="range" id="schMin" min="0" max="50" step="1" value="10"><output for="schMin"></output></label>
+    </div>
+    <div class="caption"><b>Try:</b> move both sliders. <b>Notice:</b> the thin grey line is a constant rate. The orange curve rises quickly (warmup), and then falls smoothly (cosine decay).</div>
+  </div>
+
+  <div class="callout llm">A typical LLM run uses AdamW with a short linear warmup (about 0.1–2% of the steps) and then cosine decay to about 10% of the peak rate. The peak rate is often around 10⁻⁴ to 10⁻³ and gets smaller as the model gets bigger. Loss spikes and divergence in big runs are a well-known pain. Warmup, gradient clipping (cut the gradient if its size is too large) and careful initialization are the main protection.</div>
+
+  <div class="callout industry">In an industrial setting with a small dataset, you often do not need clever optimizers. Adam with a learning rate near 10⁻³ and a decay schedule is a safe default. If the loss does not fall, lower the rate by a factor of 3 or 10 first.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>The loss is a landscape over the parameters. Training walks downhill in this landscape.</li>
+      <li>The gradient points uphill. The update rule <span class="m">θ ← θ − η∇L</span> steps the other way.</li>
+      <li>The learning rate <span class="m">η</span> is critical: too small is slow, too large oscillates or diverges.</li>
+      <li>Momentum averages past gradients. Adam also scales the step for each parameter. LLMs use AdamW.</li>
+      <li>In high dimensions, saddles and flat regions cause more trouble than local minima.</li>
+      <li>Mini-batches give cheap, noisy gradients. The noise is a feature as well as a cost. Warmup and decay schedules complete the recipe.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Shared helper for the two contour-map figures (figures 2 and 3).
+ * Why a helper: both figures draw "a loss landscape seen from above".
+ * We compute loss on a small pixel grid, turn it into a banded colour
+ * image once, and then only re-use that image while the paths animate.
+ * This keeps the animation cheap (one drawImage per frame).
+ */
+const Contour = (function () {
+  const { C } = ML;
+  /**
+   * Build an offscreen canvas holding the map.
+   * f(x,y) -> loss. The colour uses log(1+loss) so that both the steep
+   * walls and the flat floor show visible contour lines.
+   */
+  function build(plot, f, bandScale) {
+    const W = 320, H = 130;
+    const off = document.createElement("canvas");
+    off.width = W; off.height = H;
+    const g = off.getContext("2d");
+    const img = g.createImageData(W, H);
+    const base = parseInt(C.bg.slice(1), 16), hi = parseInt(C.blue.slice(1), 16);
+    for (let j = 0; j < H; j++) {
+      for (let i = 0; i < W; i++) {
+        const x = plot.xmin + (i + 0.5) / W * (plot.xmax - plot.xmin);
+        const y = plot.ymax - (j + 0.5) / H * (plot.ymax - plot.ymin);
+        const lv = Math.log(1 + f(x, y)) * bandScale;
+        const frac = lv - Math.floor(lv);
+        // Thin bright band = contour line. Wider soft fill = height.
+        const line = frac < 0.08 ? 1 : 0;
+        const t = Math.min(0.30, 0.04 + lv * 0.03) + line * 0.22;
+        const k = (j * W + i) * 4;
+        img.data[k]     = ((base >> 16) & 255) * (1 - t) + ((hi >> 16) & 255) * t;
+        img.data[k + 1] = ((base >> 8) & 255) * (1 - t) + ((hi >> 8) & 255) * t;
+        img.data[k + 2] = (base & 255) * (1 - t) + (hi & 255) * t;
+        img.data[k + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return off;
+  }
+  /** Draw the cached map into the plot rectangle. */
+  function paint(plot, off) {
+    const c = plot.ctx;
+    c.imageSmoothingEnabled = true;
+    c.drawImage(off, plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+  }
+  /** Draw a path (array of [x,y]) with a head dot. */
+  function path(plot, pts, color) {
+    const c = plot.ctx;
+    c.save(); plot.clip();
+    c.strokeStyle = color; c.lineWidth = 1.8; c.globalAlpha = 0.9;
+    c.beginPath();
+    pts.forEach((p, i) => { const px = plot.X(p[0]), py = plot.Y(p[1]); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+    c.stroke();
+    c.globalAlpha = 1;
+    const h = pts[pts.length - 1];
+    c.fillStyle = color; c.strokeStyle = "#fff"; c.lineWidth = 1.5;
+    c.beginPath(); c.arc(plot.X(h[0]), plot.Y(h[1]), 5, 0, 7); c.fill(); c.stroke();
+    c.restore();
+  }
+  return { build, paint, path };
+})();
+</script>
+
+<script>
+/*
+ * Figure 1: gradient descent on a 1-D parabola, with a learning-rate slider.
+ * Teaching goal: let the reader SEE four regimes (slow / good / oscillating /
+ * diverging). For L = ½(θ−1)² the update is θ' − 1 = (1 − η)(θ − 1), so the
+ * error is multiplied by (1 − η) every step:
+ *   0<η<1 smooth, η=1 exact, 1<η<2 sign-flipping but shrinking, η>2 growing.
+ * That is why this simple curve is perfect: the maths matches what you see.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider, loop } = ML;
+  const canvas = document.getElementById("lrCanvas");
+  const L = (t) => 0.5 * (t - 1) * (t - 1);
+  const grad = (t) => t - 1;
+  const START = -3.5, MAXSTEPS = 40;
+  let eta = 0.1, theta = START, n = 0, trail = [START], running = true, acc = 0;
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    // y range 0..12 so the start (loss 10.1) fits with some headroom.
+    const p = new Plot(st, -4, 6, 0, 12);
+    p.clear(); p.axes("θ", "loss L(θ)");
+    p.func(L, C.blue, 2.5);
+    const c = p.ctx;
+    c.save(); p.clip();
+    // Trail: dots on the curve joined by a line, so jumps are visible.
+    // Values far outside the plot are clamped to the top edge.
+    const cy = (t) => Math.min(L(t), 12.5);
+    const cx = (t) => Math.max(-4.3, Math.min(6.3, t));
+    c.strokeStyle = C.orange; c.lineWidth = 1.2; c.globalAlpha = 0.7;
+    c.beginPath();
+    trail.forEach((t, i) => { const px = p.X(cx(t)), py = p.Y(cy(t)); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+    c.stroke(); c.globalAlpha = 1;
+    trail.forEach((t, i) => {
+      const last = i === trail.length - 1;
+      c.fillStyle = last ? C.orange : C.dim;
+      c.beginPath(); c.arc(p.X(cx(t)), p.Y(cy(t)), last ? 7 : 3, 0, 7); c.fill();
+    });
+    c.restore();
+    // Minimum marker.
+    p.dot(1, 0, C.green, 4);
+    c.fillStyle = C.green; c.font = "11px system-ui"; c.textAlign = "left";
+    c.fillText("minimum", p.X(1) + 8, p.Y(0) - 6);
+    if (Math.abs(theta) > 8 || !isFinite(theta)) {
+      c.fillStyle = C.red; c.font = "bold 14px system-ui"; c.textAlign = "center";
+      c.fillText("The ball left the plot: the loss is diverging", (p.left + p.right) / 2, p.top + 22);
+    }
+    // Readouts.
+    const q = (id, s) => (document.getElementById(id).textContent = s);
+    q("lrN", n); q("lrTheta", Math.abs(theta) > 1e6 ? "huge" : theta.toFixed(3));
+    q("lrLoss", L(theta) > 1e6 ? "huge" : L(theta).toFixed(3));
+    q("lrRegime", eta < 0.5 ? "slow, smooth" : eta < 1.05 ? "fast, smooth" : eta < 2 ? "oscillating" : "DIVERGING");
+  }
+
+  function step() {
+    if (n >= MAXSTEPS || Math.abs(theta) > 1e6) return;
+    theta = theta - eta * grad(theta);   // the update rule, exactly as in the text
+    n++; trail.push(theta);
+  }
+  function restart() { theta = START; n = 0; trail = [START]; running = true; acc = 0; draw(); }
+
+  // Take about 3 steps per second: slow enough to follow each jump by eye.
+  loop(canvas, (dt) => {
+    if (!running) return;
+    acc += dt;
+    if (acc > 0.33) { acc = 0; step(); draw(); }
+  });
+  slider("lrEta", (v) => { eta = v; restart(); }, (v) => v.toFixed(2));
+  document.getElementById("lrRestart").onclick = restart;
+  document.getElementById("lrStep").onclick = () => { running = false; step(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: SGD vs momentum vs Adam on a rotated, ill-conditioned bowl.
+ * f(p) = ½( λ1·u² + λ2·v² ),  with (u,v) = p rotated by angle PHI.
+ * λ2 >> λ1 means: steep across the valley (v), gentle along it (u).
+ * The valley is ROTATED on purpose: if it were aligned with the axes,
+ * Adam's per-coordinate scaling would look unrealistically perfect.
+ * (No noise here: we want to isolate the geometry, not the batch effect.)
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider, loop } = ML;
+  const canvas = document.getElementById("optCanvas");
+  const PHI = 0.35, L1 = 0.25, L2 = 5;   // L2/L1 = 20: a clearly narrow valley
+  const cs = Math.cos(PHI), sn = Math.sin(PHI);
+  const f = (x, y) => {
+    const u = cs * x + sn * y, v = -sn * x + cs * y;
+    return 0.5 * (L1 * u * u + L2 * v * v);
+  };
+  // Analytic gradient: R^T · diag(λ) · R · p
+  const grad = (x, y) => {
+    const u = cs * x + sn * y, v = -sn * x + cs * y;
+    return [cs * L1 * u - sn * L2 * v, sn * L1 * u + cs * L2 * v];
+  };
+  // Base learning rates are hand-picked so that each method looks
+  // reasonable at slider = 1. SGD is limited by 2/L2 = 0.4 (stability).
+  const BASE = { sgd: 0.2, mom: 0.025, adam: 0.2 };
+  let start = [-4.2, 1.6], mult = 1, paused = false, acc = 0;
+  let sgd, mom, adam;
+  const names = ["sgd", "mom", "adam"], colors = [C.blue, C.orange, C.green];
+
+  function init() {
+    // Each optimizer keeps its own position and internal memory.
+    sgd = { p: start.slice(), path: [start.slice()] };
+    mom = { p: start.slice(), v: [0, 0], path: [start.slice()] };
+    adam = { p: start.slice(), m: [0, 0], s: [0, 0], t: 0, path: [start.slice()] };
+    acc = 0;
+  }
+  function stepAll() {
+    // Plain gradient descent.
+    let g = grad(...sgd.p);
+    sgd.p = [sgd.p[0] - BASE.sgd * mult * g[0], sgd.p[1] - BASE.sgd * mult * g[1]];
+    // Momentum: v is a running sum of gradients (decays by 0.9).
+    g = grad(...mom.p);
+    for (let k = 0; k < 2; k++) { mom.v[k] = 0.9 * mom.v[k] + g[k]; mom.p[k] -= BASE.mom * mult * mom.v[k]; }
+    // Adam with the standard betas and bias correction (the bias correction
+    // fixes the fact that m and s start at 0 and are too small early on).
+    g = grad(...adam.p); adam.t++;
+    for (let k = 0; k < 2; k++) {
+      adam.m[k] = 0.9 * adam.m[k] + 0.1 * g[k];
+      adam.s[k] = 0.999 * adam.s[k] + 0.001 * g[k] * g[k];
+      const mh = adam.m[k] / (1 - Math.pow(0.9, adam.t));
+      const sh = adam.s[k] / (1 - Math.pow(0.999, adam.t));
+      adam.p[k] -= BASE.adam * mult * mh / (Math.sqrt(sh) + 1e-8);
+    }
+    // Keep numbers finite if SGD diverges, and cap path length for speed.
+    for (const o of [sgd, mom, adam]) {
+      o.p = o.p.map((v) => Math.max(-1e3, Math.min(1e3, v)));
+      o.path.push(o.p.slice());
+      if (o.path.length > 600) o.path.shift();
+    }
+  }
+
+  let heat = null, heatKey = "";
+  const st = setupCanvas(canvas, draw);
+  function plot() { return new Plot(st, -5, 5, -2.1, 2.1); }
+  function draw() {
+    const p = plot();
+    // Rebuild the cached map only when the canvas size changes.
+    const key = st.w + "x" + st.h;
+    if (key !== heatKey) { heat = Contour.build(p, f, 2.2); heatKey = key; }
+    p.clear(); Contour.paint(p, heat); p.axes("x₁", "x₂");
+    p.dot(0, 0, "#fff", 4);
+    [sgd, mom, adam].forEach((o, i) => Contour.path(p, o.path, colors[i]));
+    p.dot(start[0], start[1], "#fff", 3);
+    const q = (id, v) => (document.getElementById(id).textContent = v > 1e6 ? "huge" : v.toFixed(4));
+    q("optL0", f(...sgd.p)); q("optL1", f(...mom.p)); q("optL2", f(...adam.p));
+  }
+
+  loop(canvas, (dt) => {
+    if (paused) return;
+    acc += dt;
+    // One optimizer step each 1/20 s: slow enough to watch.
+    while (acc > 1 / 20) { acc -= 1 / 20; stepAll(); }
+    draw();
+  });
+  function reset() { init(); draw(); }
+  document.getElementById("optReset").onclick = () => { paused = false; document.getElementById("optPause").textContent = "Pause"; reset(); };
+  document.getElementById("optPause").onclick = (e) => { paused = !paused; e.target.textContent = paused ? "Resume" : "Pause"; };
+  // Click to choose a start point (converted from pixels to data coordinates).
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect(), p = plot();
+    const x = p.invX(e.clientX - r.left), y = p.invY(e.clientY - r.top);
+    if (x < p.xmin || x > p.xmax || y < p.ymin || y > p.ymax) return;
+    start = [x, y]; paused = false; reset();
+  });
+  canvas.style.cursor = "crosshair";
+  slider("optLr", (v) => { mult = v; }, (v) => "×" + v.toFixed(2));
+  init(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: full-batch vs mini-batch gradient descent on a line fit.
+ * Loss over (w,b) for 200 points. Because the loss is a quadratic we can
+ * draw the contour map from five sums (no loop over data per pixel).
+ * Teaching goal: mini-batch = same direction on average, but jittery.
+ */
+(function () {
+  const { setupCanvas, Plot, C, rng, slider, loop } = ML;
+  const canvas = document.getElementById("sgdCanvas");
+  const N = 200;
+  const r = rng(11);
+  const xs = [], ys = [];
+  for (let i = 0; i < N; i++) { const x = r.range(0, 3); xs.push(x); ys.push(1.5 * x + 0.5 + r.normal() * 1.0); }
+  // Moments for L(w,b) = mean (y - w x - b)^2 =
+  //   Syy - 2w Sxy - 2b Sy + w² Sxx + 2wb Sx + b²   (all means).
+  let Sx = 0, Sy = 0, Sxx = 0, Sxy = 0, Syy = 0;
+  for (let i = 0; i < N; i++) { Sx += xs[i]; Sy += ys[i]; Sxx += xs[i] ** 2; Sxy += xs[i] * ys[i]; Syy += ys[i] ** 2; }
+  Sx /= N; Sy /= N; Sxx /= N; Sxy /= N; Syy /= N;
+  const loss = (w, b) => Syy - 2 * w * Sxy - 2 * b * Sy + w * w * Sxx + 2 * w * b * Sx + b * b;
+  // Exact minimum from the 2x2 normal equations (only to draw the star).
+  const wBest = (Sxy - Sx * Sy) / (Sxx - Sx * Sx), bBest = Sy - wBest * Sx;
+  const lossMin = loss(wBest, bBest);
+
+  const LR = 0.04, STEPS = 220, START = [0.2, -1.2];
+  let B = 4, full, mini, n = 0, acc = 0, rand = rng(5), seedCounter = 5;
+
+  function init() {
+    full = [START.slice()]; mini = [START.slice()]; n = 0; acc = 0;
+    rand = rng(++seedCounter);
+  }
+  function step() {
+    // Full-batch gradient (closed form from the moments).
+    let [w, b] = full[full.length - 1];
+    const gw = -2 * Sxy + 2 * w * Sxx + 2 * b * Sx, gb = -2 * Sy + 2 * w * Sx + 2 * b;
+    full.push([w - LR * gw, b - LR * gb]);
+    // Mini-batch gradient: sample B points with replacement (simple, and
+    // statistically close to without replacement when B << N).
+    [w, b] = mini[mini.length - 1];
+    let aw = 0, ab = 0;
+    for (let k = 0; k < B; k++) {
+      const i = Math.floor(rand() * N), res = ys[i] - (w * xs[i] + b);
+      aw += -2 * xs[i] * res; ab += -2 * res;
+    }
+    mini.push([w - LR * aw / B, b - LR * ab / B]);
+    n++;
+  }
+
+  let heat = null, heatKey = "";
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, -0.5, 3.5, -1.6, 2.4);
+    const key = st.w + "x" + st.h;
+    // Subtract the minimum so the lowest contour is at the star.
+    if (key !== heatKey) { heat = Contour.build(p, (w, b) => loss(w, b) - lossMin, 1.6); heatKey = key; }
+    p.clear(); Contour.paint(p, heat); p.axes("slope w", "intercept b");
+    Contour.path(p, full, C.blue);
+    Contour.path(p, mini, C.orange);
+    // Star at the best fit.
+    const c = p.ctx; c.fillStyle = "#fff"; c.font = "16px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText("★", p.X(wBest), p.Y(bBest));
+    const hd = mini[mini.length - 1], hf = full[full.length - 1];
+    document.getElementById("sgdL0").textContent = (loss(...hf) - lossMin).toFixed(3);
+    document.getElementById("sgdL1").textContent = (loss(...hd) - lossMin).toFixed(3);
+    document.getElementById("sgdN").textContent = n;
+  }
+  // (loss shown above is "excess loss": how much worse than the best fit.)
+  loop(canvas, (dt) => {
+    if (n >= STEPS) return;
+    acc += dt;
+    while (acc > 1 / 40 && n < STEPS) { acc -= 1 / 40; step(); }
+    draw();
+  });
+  slider("sgdB", (v) => { B = v; }, (v) => String(v));
+  document.getElementById("sgdReset").onclick = () => { init(); draw(); };
+  init(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4: warmup + cosine-decay schedule. Static plot, redrawn on slider
+ * input. Purpose: show the typical LLM schedule shape and what its two
+ * knobs mean. T = 1000 steps is only a unit; the shape is what matters.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("schedCanvas");
+  let warm = 0.05, minFrac = 0.1;
+  const lr = (t) => {            // t in [0,1] = fraction of training done
+    if (t < warm) return t / warm;                       // linear warmup
+    const q = (t - warm) / (1 - warm);                   // progress in decay
+    return minFrac + (1 - minFrac) * 0.5 * (1 + Math.cos(Math.PI * q));
+  };
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, 1, 0, 1.1);
+    p.clear(); p.axes("training progress", "learning rate / peak");
+    p.func(() => 1, C.dim, 1.2, 2);              // constant-rate reference
+    p.func(lr, C.orange, 3, 400);
+    const c = p.ctx; c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left";
+    c.fillText("constant rate", p.X(0.62), p.Y(1) - 5);
+  }
+  slider("schWarm", (v) => { warm = Math.max(0.001, v / 100); draw(); }, (v) => v + "%");
+  slider("schMin", (v) => { minFrac = v / 100; draw(); }, (v) => v + "%");
+  draw();
+})();
+</script>
+</body>
+</html>

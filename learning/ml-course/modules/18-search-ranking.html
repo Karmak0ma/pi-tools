@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>18 · Search and ranking</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+  <style>
+    /* Styles for the BM25 explorer rows and the metrics table only.
+       They live here, not in style.css, because only this lesson uses them. */
+    .bm-row { display: grid; grid-template-columns: 26px 1fr 190px 52px; gap: 10px; align-items: center;
+      padding: 7px 8px; border-bottom: 1px solid var(--border); font-size: .85em; }
+    .bm-row .txt { color: var(--text-dim); line-height: 1.35; }
+    .bm-row .txt mark { background: none; font-weight: 700; border-bottom: 2px solid currentColor; }
+    .bm-row .rk { color: var(--text-dim); font-family: var(--mono); }
+    .bm-row .sc { font-family: var(--mono); text-align: right; }
+    .bm-bar { display: flex; height: 16px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+    .bm-bar span { display: block; height: 100%; }
+    .bm-row.zero { opacity: .45; }
+    .terms { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 2px; font-size: .85em; font-family: var(--mono); }
+    .qbox { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: .95em; width: 260px; }
+    .gcell { cursor: pointer; user-select: none; text-align: center; font-weight: 700; border-radius: 4px; }
+    .gcell:hover { outline: 1px solid var(--accent); }
+    table.met td, table.met th { padding: 4px 8px; text-align: center; font-family: var(--mono); font-size: .85em; }
+  </style>
+</head>
+<body data-module="18">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Search and ranking</h1>
+  <p class="subtitle">BM25, dense and hybrid search, rerankers, and how to measure search quality.</p>
+
+  <h2>The retrieval problem</h2>
+  <p>You have a large set of documents. A user gives a <strong>query</strong>. You must return a short, <strong>ranked</strong> list of the documents that best help the user. This is <strong>retrieval</strong>. In a RAG system (lesson 19), the LLM only sees what retrieval returns. If retrieval misses the right passage, the LLM cannot answer correctly, however strong it is.</p>
+  <p>No single method is best for every query. This lesson covers the main tools and how they fit together:</p>
+  <div class="pipeline">
+    <div class="step">Query<br><small>understand, rewrite</small></div><span class="arrow">→</span>
+    <div class="step">Retrievers<br><small>lexical + dense</small></div><span class="arrow">→</span>
+    <div class="step">Fusion<br><small>one list</small></div><span class="arrow">→</span>
+    <div class="step">Reranker<br><small>top-100 → top-10</small></div><span class="arrow">→</span>
+    <div class="step">Results</div>
+  </div>
+  <p>The last part of the lesson shows how to <strong>measure</strong> each step. Without measurement, you cannot tell if a change helps.</p>
+
+  <h2>Lexical search and BM25</h2>
+  <p><strong>Lexical search</strong> matches the <em>words</em> of the query to the words of the documents. It does not use a neural network. The data structure behind it is the <strong>inverted index</strong>. It is like the index at the back of a book. For each <em>term</em> (a word after tokenization), the index stores the list of documents that contain it, with the number of times it occurs. To answer a query, the engine reads the lists of the query terms only. It never scans the whole collection. This is why lexical search is very fast and cheap.</p>
+
+  <h3>From TF-IDF to BM25</h3>
+  <p>Two simple ideas rank the matching documents.</p>
+  <ul>
+    <li><strong>Term frequency (TF):</strong> a document that uses the query term more often is probably more about it.</li>
+    <li><strong>Inverse document frequency (IDF):</strong> a rare term tells you more than a common term. The word "the" is in almost every document. It carries no signal. A part number is in few documents. It carries a lot.</li>
+  </ul>
+  <p><strong>BM25</strong> ("Best Match 25") is the standard improved version. For a query with terms <span class="m">t</span> and a document <span class="m">d</span>:</p>
+  <div class="math">BM25(q, d) = Σₜ IDF(t) · [ tf(t,d) · (k₁ + 1) ] / [ tf(t,d) + k₁ · (1 − b + b · |d| / avgdl) ]</div>
+  <div class="math">IDF(t) = ln( 1 + (N − nₜ + 0.5) / (nₜ + 0.5) )</div>
+  <p>Read it term by term:</p>
+  <ul>
+    <li><span class="m">tf(t,d)</span> is the count of term <span class="m">t</span> in document <span class="m">d</span>. <span class="m">N</span> is the number of documents. <span class="m">nₜ</span> is the number of documents that contain <span class="m">t</span>. <span class="m">|d|</span> is the length of <span class="m">d</span> in terms. <span class="m">avgdl</span> is the average length.</li>
+    <li><strong>IDF</strong> is large when <span class="m">nₜ</span> is small. Rare terms count more.</li>
+    <li><strong>Saturation, set by k₁</strong> (often 1.2 to 2). A plain TF-IDF score grows without limit with <span class="m">tf</span>. In BM25 the fraction <span class="m">tf·(k₁+1) / (tf + …)</span> rises fast for the first few occurrences, then flattens toward <span class="m">k₁ + 1</span>. A document that says "bearing" 20 times is not 20 times better than one that says it twice. A small k₁ saturates early. A large k₁ is closer to raw TF.</li>
+    <li><strong>Length normalization, set by b</strong> (from 0 to 1, often 0.75). A long document has more chances to contain a term by accident. The factor <span class="m">|d| / avgdl</span> makes the denominator larger for long documents, so their score drops. With <span class="m">b = 0</span> length does not matter. With <span class="m">b = 1</span> the full correction applies.</li>
+  </ul>
+  <p>The sum over terms means that each query term adds its own contribution. The figure below shows these contributions as colored bars.</p>
+
+  <div class="figure">
+    <div class="controls">
+      <label>query <input class="qbox" id="bmQuery" type="text" value="bearing noise pump" spellcheck="false"></label>
+      <button data-q="bearing noise pump">bearing noise pump</button>
+      <button data-q="E-217">E-217</button>
+      <button data-q="leaking seal">leaking seal</button>
+      <button data-q="squealing belt">squealing belt</button>
+    </div>
+    <div class="controls">
+      <label>k₁ (saturation) <input type="range" id="bmK1" min="0" max="3" step="0.05" value="1.2"><output for="bmK1"></output></label>
+      <label>b (length norm.) <input type="range" id="bmB" min="0" max="1" step="0.05" value="0.75"><output for="bmB"></output></label>
+    </div>
+    <div class="terms" id="bmTerms"></div>
+    <div id="bmRows"></div>
+    <div class="caption"><b>Toy collection of 8 short maintenance notes.</b> Each bar is split by query term. Longer bars mean higher BM25 score. Try the default query: note 6 has "pump" twice and "noise" once, but it is long, so its score is cut. Set b to 0 and watch note 6 climb. Note 6 says "bearings", which does not match "bearing" (no stemming). Set k₁ to 0 and see that repeated words stop counting (note 1 has "bearing" twice). Try <b>E-217</b>: the exact identifier gives one clear winner. Try <b>squealing belt</b>: note 7 says "squeaks", so it does not match "squealing" at all. Lexical search has no idea that these words are close in meaning. Our toy tokenizer only lowercases. It has no stemming, so "leaking" does not match "leaks".</div>
+  </div>
+
+  <h3>Strengths and weaknesses of lexical search</h3>
+  <table>
+    <tr><th>Strong at</th><th>Weak at</th></tr>
+    <tr><td>Exact terms: part numbers, error codes, names, function names, rare words<br>Cheap, fast, easy to debug (you can see why a document matched)<br>No training, works on new domains at once</td>
+    <td>Synonyms ("squeal" vs "squeak")<br>Paraphrase: a question that shares no words with the answer<br>Language differences, spelling errors<br>It cannot tell that one word has two meanings</td></tr>
+  </table>
+  <div class="callout key">Lexical and dense retrieval fail in <strong>different</strong> ways. Lexical search misses meaning without shared words. Dense search (lesson 17) misses exact strings and rare identifiers. This is the reason to combine them.</div>
+
+  <h2>Dense, sparse and late-interaction retrieval</h2>
+  <p><strong>Dense retrieval</strong> uses a bi-encoder (lesson 17). The system embeds every document once, offline. At query time it embeds the query and finds the nearest vectors. Strengths: it finds paraphrases, handles synonyms and works across languages. Weaknesses: it can miss exact identifiers, numbers and negation, and it can fail on jargon that the model never saw. Also, it is hard to see <em>why</em> a result came up.</p>
+  <p>Two other families sit between the two worlds. Both are active research areas, and you will meet them in tools.</p>
+  <ul>
+    <li><strong>Learned sparse retrieval</strong> (SPLADE is the best-known example). A neural model reads the text and produces a <em>sparse</em> vector: one weight per vocabulary term, with most weights at zero. It adds useful related terms that the text did not contain ("expansion") and gives each term a learned weight. The result is stored in a normal inverted index, so the search is as simple as BM25, but it can match synonyms.</li>
+    <li><strong>Late interaction</strong> (ColBERT is the best-known example). Instead of <em>one</em> vector per text, the model stores <em>one vector per token</em>. At query time, each query token finds its best-matching document token, and the scores are added. This keeps more detail than one pooled vector, so it is often more accurate. The price is a much larger index, because you store many vectors per document.</li>
+  </ul>
+
+  <h2>Hybrid search</h2>
+  <p><strong>Hybrid search</strong> runs a lexical retriever and a dense retriever on the same query, and merges the two result lists. A relevant document often shows up in one list even when the other misses it.</p>
+  <h3>Why you cannot just add the scores</h3>
+  <p>BM25 scores have no fixed range. They may be 3 for one query and 25 for another, and they depend on the collection. Cosine scores lie between −1 and 1 and cluster in a narrow band for each model. If you add them, one of the two will dominate. You can rescale (for example min-max per query), but the result is fragile: one outlier changes the scale for all other documents.</p>
+  <h3>Reciprocal rank fusion (RRF)</h3>
+  <p><strong>Reciprocal rank fusion</strong> ignores the scores and uses only the <em>ranks</em>. Ranks are always comparable. For each document <span class="m">d</span>, add up a small reward from each list where it appears:</p>
+  <div class="math">RRF(d) = Σ over lists L &nbsp; 1 / ( k + rank_L(d) )</div>
+  <p>The constant <span class="m">k</span> is conventionally set to 60. The rank-1 document gets <span class="m">1/61</span>, rank 2 gets <span class="m">1/62</span>, and so on. A large <span class="m">k</span> makes the curve flat, so agreement between lists counts more than the very top rank in one list. A small <span class="m">k</span> rewards the top positions strongly. You can give each list a <em>weight</em>, if you trust one retriever more. A document that is in the top few of both lists gets the highest fused score. A document that is very high in one list and absent in the other still scores well.</p>
+
+  <div class="figure">
+    <canvas id="rrfCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>RRF constant k <input type="range" id="rrfK" min="1" max="100" step="1" value="60"><output for="rrfK"></output></label>
+      <label>weight on BM25 <input type="range" id="rrfW" min="0" max="1" step="0.05" value="0.5"><output for="rrfW"></output></label>
+      <label>highlight <select id="rrfDoc"></select></label>
+    </div>
+    <div class="readout-line" id="rrfRead"></div>
+    <div class="caption"><b>Toy scores, written by hand.</b> Query: "E-217 overcurrent trip on conveyor drive". The first two columns are the two ranked lists (documents with BM25 score 0 are not in the BM25 list). The third column is the weighted RRF result. The fourth column adds raw scores without any scaling, as a bad example: BM25 numbers are much larger than cosine values, so the fourth column simply copies BM25. Highlight D1 (exact identifier, weak in the dense list) and D2 (strong in the dense list, weak in BM25) and see where each lands after fusion. Move the BM25 weight to 0 or 1 and the fused list turns into one of the inputs.</div>
+  </div>
+  <div class="callout industry">Hybrid search is a common default for technical documentation. Users type a mix of natural questions ("why does the drive trip?") and exact strings ("E-217"). Many search engines and vector databases offer hybrid queries and RRF as built-in options. Check how your tool fuses results before you trust the defaults.</div>
+
+  <h2>Retrieve, then rerank</h2>
+  <p>A retriever must look at millions of documents, so it must be cheap per document. A cheap model has limited accuracy. The usual solution is <strong>two stages</strong>:</p>
+  <ol>
+    <li><strong>First stage (retrieval):</strong> a fast retriever (lexical, dense, or hybrid) returns the top ~100 candidates. Its aim is high <em>recall</em>: do not lose the relevant ones.</li>
+    <li><strong>Second stage (reranking):</strong> a slow, accurate model re-scores only these ~100 and keeps the top ~10. Its aim is high <em>precision</em> at the top.</li>
+  </ol>
+  <h3>Bi-encoder vs cross-encoder</h3>
+  <p>A <strong>bi-encoder</strong> (lesson 17) encodes the query and the document <em>separately</em>. The two vectors only meet at the dot product. That is why the document vectors can be computed in advance and stored in an index.</p>
+  <p>A <strong>cross-encoder</strong> feeds the query and the document <em>together</em> into one transformer, as one text: "[query] [document]". Attention (lesson 15) can then compare every query token with every document token. The model outputs one relevance score. It sees the exact interaction, such as negation or a number next to a unit, so it is usually more accurate. But the score depends on the <em>pair</em>. You cannot compute anything in advance. For each new query, you need one full model pass for each candidate. Reranking a million documents is not possible. Reranking 100 is.</p>
+  <div class="callout key">The bi-encoder trades accuracy for the ability to <strong>precompute</strong>. The cross-encoder trades the ability to precompute for accuracy. A two-stage system uses each one where it fits. The reranker can only reorder what the first stage found. <strong>It cannot recover a document that the first stage missed.</strong></div>
+
+  <div class="figure">
+    <canvas id="funCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>first-stage k <input type="range" id="funK" min="10" max="500" step="10" value="100"><output for="funK"></output></label>
+      <button class="primary" id="funReplay">Replay</button>
+      <button id="funNew">New query</button>
+    </div>
+    <div class="readout-line" id="funRead"></div>
+    <div class="caption"><b>Simulation with random toy scores, not a real model.</b> The collection has 1000 documents. Twelve are relevant (<span class="chip" style="background:#7ee787"></span>green). The first stage gives each document a noisy score, so relevant documents tend to score higher but overlap with the rest. The reranker gives a less noisy score, but only to the k candidates. <span class="chip" style="background:#ff7b72"></span>Red dots are relevant documents that the first stage lost: no reranker can bring them back. Slide k down to 10: cost is low, but many relevant documents are lost. Slide k up: recall rises, and the number of reranker calls (the cost) rises one for one.</div>
+  </div>
+
+  <h3>LLM-based rerankers</h3>
+  <p>An LLM can also act as a reranker, by prompting. There are three common styles. <strong>Pointwise:</strong> the LLM scores each document alone ("How relevant is this passage, from 0 to 3?"). <strong>Pairwise:</strong> the LLM sees a query and two documents and picks the better one. <strong>Listwise:</strong> the LLM sees the query and a whole list of candidates, and returns them in a new order. Listwise needs fewer calls, but the list must fit the context window, and the output order can vary from run to run. All LLM rerankers cost more per document than a small cross-encoder, and they add latency (lesson 16). Use them on a short candidate list.</p>
+
+  <h3>Query understanding and learning to rank</h3>
+  <p>Many gains come before the search step. <strong>Query understanding</strong> includes: spelling correction, adding synonyms or the standard name of a part, detecting filters in the text ("last month", "line 3") and turning them into metadata conditions, and rewriting a vague question into a clear one (lesson 19 shows LLM-based rewriting).</p>
+  <p><strong>Learning to rank</strong> trains a model on many signals per (query, document) pair: BM25 score, dense score, freshness, document type, popularity. The labels come from judgments or from <strong>click data</strong> (users click useful results). Click data is cheap and large, but it is biased: users click high positions more, only because they see them first. Treat clicks as a noisy signal, not as truth.</p>
+
+  <h2>How to measure search quality</h2>
+  <p>You cannot improve what you do not measure. The standard method is a <strong>labeled test set</strong>: a list of realistic queries, and for each query the documents (or passages) that are relevant. A person with domain knowledge should write or check the labels. A relevance label may be <em>binary</em> (relevant or not) or <em>graded</em> (for example 0 = irrelevant, 1 = related, 2 = useful, 3 = perfect answer). Fifty to a few hundred good queries are already useful. Take them from real user questions, not from the document text.</p>
+
+  <h3>The metrics</h3>
+  <p>Let the system return a ranked list. Let <span class="m">R</span> be the total number of relevant documents for the query in the whole collection. All metrics use a cutoff <span class="m">k</span>: only the first <span class="m">k</span> results count.</p>
+  <ul>
+    <li><strong>Recall@k</strong> = (relevant documents in the top k) / <span class="m">R</span>. "How many of the good ones did we find?"</li>
+    <li><strong>Precision@k</strong> = (relevant documents in the top k) / <span class="m">k</span>. "How much of what we show is good?"</li>
+    <li><strong>MRR</strong> (mean reciprocal rank). For one query, the reciprocal rank is <span class="m">1 / (rank of the first relevant result)</span>, or 0 if none. MRR is the mean over all queries. It fits cases where one good result is enough.</li>
+    <li><strong>nDCG@k</strong> (normalized discounted cumulative gain). It uses graded labels and rewards putting the best documents first:</li>
+  </ul>
+  <div class="math">DCG@k = Σᵢ₌₁..k (2^gᵢ − 1) / log₂(i + 1) &nbsp;&nbsp;&nbsp; nDCG@k = DCG@k / IDCG@k</div>
+  <p>Here <span class="m">gᵢ</span> is the grade of the result at rank <span class="m">i</span>. The numerator <span class="m">2^g − 1</span> is the <strong>gain</strong>: a grade-3 document is worth 7, a grade-1 document is worth 1. The denominator is the <strong>discount</strong>: rank 1 counts fully, rank 2 counts 0.63, rank 10 counts 0.29. A good document at a low position is worth less, because users and LLM prompts pay less attention there. <span class="m">IDCG</span> is the DCG of the <em>ideal</em> ordering (best grades first). Dividing by it gives a score from 0 to 1, so queries with many good documents and queries with few can be compared.</p>
+
+  <div class="figure">
+    <div id="metTable"></div>
+    <div class="controls">
+      <label>cutoff k <input type="range" id="metK" min="1" max="10" step="1" value="5"><output for="metK"></output></label>
+      <label>relevant docs in collection R <input type="range" id="metR" min="1" max="15" step="1" value="5"><output for="metR"></output></label>
+      <button id="metReset">Reset grades</button>
+    </div>
+    <canvas id="metCanvas" class="short" style="margin-top:12px"></canvas>
+    <div class="readout-line" id="metRead"></div>
+    <div class="caption"><b>Toy ranked list of 10 results.</b> Click a grade cell to cycle it through 0, 1, 2, 3. Rows inside the cutoff k are bright. Blue bars show the discounted gain that each rank contributes. The outlined bars show the ideal ordering. Move the grade-3 result from rank 2 to rank 1 and watch nDCG rise to its best. Notice that precision and recall do not change when you reorder inside the top k. nDCG and MRR do. For simplicity, the ideal ordering here is built from the 10 grades shown. In a real evaluation it comes from all labeled documents.</div>
+  </div>
+
+  <h3>Which metric, and why recall matters for RAG</h3>
+  <p>For a human who reads results from the top, ranking quality at the top matters: use <strong>nDCG</strong> or <strong>MRR</strong>. For a RAG pipeline, the LLM reads a block of retrieved passages, so the order inside the block matters less. What matters is whether the needed passage is in the block at all. So for the <strong>first stage</strong>, track <strong>recall@k</strong> at the k you pass on (for example recall@100 into the reranker). For the <strong>final stage</strong>, track recall and precision of the passages that go into the prompt. Irrelevant passages in the prompt cost tokens and can mislead the model.</p>
+  <div class="callout warn">Report metrics for each stage on its own. If the final answer is wrong, you need to know which stage failed: the retriever (recall@100 low), the reranker (relevant document in the 100 but not in the top 10), or the generator (right passage given, wrong answer). One end-to-end score hides this.</div>
+
+  <h3>Offline and online evaluation</h3>
+  <p><strong>Offline evaluation</strong> uses your fixed labeled test set. It is fast, cheap and repeatable. Use it to compare changes during development. But the test set is only a guess about real use. <strong>Online evaluation</strong> measures real users on the live system: click-through, reformulated queries, thumbs up or down, task success. The standard method is an <strong>A/B test</strong>: send part of the traffic to the new version and part to the old one, and compare a pre-chosen metric. You need enough traffic and time for the difference to be larger than noise. Use offline tests to decide what is worth an A/B test.</p>
+
+  <h3>Synthetic test queries from an LLM</h3>
+  <p>Writing a test set by hand is slow. A common shortcut: give an LLM a passage and ask it to write questions that this passage answers. The passage is then the relevant document for each question. This gives many labeled pairs quickly. Know its limits:</p>
+  <ul>
+    <li>The questions often copy the words of the passage. This <strong>favors lexical and dense methods that match wording</strong>, and the scores look better than real use.</li>
+    <li>Real users write short, vague, misspelled queries, and they ask things that no single passage answers.</li>
+    <li>Only one passage is marked relevant. Other passages may also answer the question, so recall looks lower than it is (<em>false negatives</em>).</li>
+  </ul>
+  <p>Use synthetic queries to get started and to catch regressions. Then mix in real queries, and have a person check a sample.</p>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>BM25 scores documents from an inverted index. IDF favors rare terms, k₁ stops repeated terms from dominating, and b corrects for document length. It is excellent for exact terms and fails on synonyms.</li>
+      <li>Dense retrieval finds paraphrases but can miss identifiers and numbers. Learned sparse (SPLADE) and late interaction (ColBERT) sit between the two.</li>
+      <li>Hybrid search fuses lexical and dense lists. Raw scores are not comparable, so use rank-based fusion such as RRF (<span class="m">1/(k+rank)</span>, k = 60 by convention).</li>
+      <li>Retrieve-then-rerank: a cheap first stage for recall, an expensive cross-encoder for precision. The reranker cannot recover what the first stage missed.</li>
+      <li>Measure with a labeled test set. Use recall@k for the first stage, and nDCG or MRR for ranking quality. Report each stage separately.</li>
+      <li>Offline metrics guide development. A/B tests confirm real gains. LLM-made test queries are useful but biased toward easy wording.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure A: BM25 explorer on a toy collection of 8 maintenance notes.
+ * Purpose: let the reader see each term of the BM25 formula act.
+ * Everything is computed live from the real formula; only the documents
+ * are invented. The tokenizer is deliberately minimal (lowercase, keep
+ * hyphenated identifiers like "e-217" whole, NO stemming) so that the
+ * synonym and word-form failures of lexical search are visible.
+ */
+(function () {
+  const { C, slider } = ML;
+  const DOCS = [
+    "Pump P-101 bearing replaced after loud bearing noise during startup.",
+    "Replaced worn seal on pump P-102. No leak after restart.",
+    "Vibration alarm on compressor C-7. Bearing temperature rising. Inspect lubrication.",
+    "Grinding noise from gearbox. Oil sample shows metal particles. Schedule gearbox inspection and oil change.",
+    "Error E-217 on conveyor drive: overcurrent trip. Motor winding resistance checked and normal.",
+    "Routine lubrication of pump bearings completed. All pumps checked. No abnormal noise, vibration or temperature found during the weekly round of the cooling pump station and the compressor hall.",
+    "Fan belt squeaks at low speed. Belt tension adjusted.",
+    "Hydraulic press leaks oil at the main cylinder seal. Seal kit ordered.",
+  ];
+  const TOKEN = /[a-z0-9]+(?:-[a-z0-9]+)*/g;
+  const tokenize = (s) => s.toLowerCase().match(TOKEN) || [];
+  const toks = DOCS.map(tokenize);
+  const N = DOCS.length;
+  const avgdl = toks.reduce((s, t) => s + t.length, 0) / N;
+  // Distinct colors per query term (first 5; more terms reuse colors).
+  const termColors = [C.blue, C.orange, C.green, C.purple, C.red];
+  let k1 = 1.2, b = 0.75;
+  const queryEl = document.getElementById("bmQuery");
+
+  function render() {
+    // Dedupe query terms: a repeated query word should not count twice here.
+    const q = [...new Set(tokenize(queryEl.value))];
+    // Document frequency and IDF per query term (the formula from the text).
+    const info = q.map((t) => {
+      const n = toks.filter((d) => d.includes(t)).length;
+      return { t, n, idf: Math.log(1 + (N - n + 0.5) / (n + 0.5)) };
+    });
+    const rows = DOCS.map((text, i) => {
+      const dl = toks[i].length;
+      // Length factor: 1 for an average doc, >1 for long docs (penalty).
+      const lenNorm = 1 - b + b * dl / avgdl;
+      const parts = info.map((x) => {
+        const tf = toks[i].filter((w) => w === x.t).length;
+        // Saturating TF: rises quickly, then flattens toward (k1 + 1).
+        // With tf = 0 the numerator is 0, so absent terms add nothing.
+        const sat = tf * (k1 + 1) / (tf + k1 * lenNorm || 1);
+        return x.idf * sat;
+      });
+      return { i, text, dl, parts, score: parts.reduce((s, v) => s + v, 0) };
+    });
+    rows.sort((x, y) => y.score - x.score || x.i - y.i);
+    const scale = Math.max(1, ...rows.map((r) => r.score));
+
+    document.getElementById("bmTerms").innerHTML =
+      `<span style="color:${C.dim}">N = ${N} · avgdl = ${avgdl.toFixed(1)} terms</span>` +
+      info.map((x, j) => `<span style="color:${termColors[j % 5]}">■ ${x.t}: in ${x.n}/${N} docs, IDF ${x.idf.toFixed(2)}</span>`).join("");
+
+    document.getElementById("bmRows").innerHTML = rows.map((r, rank) => {
+      // Highlight query terms inside the document text.
+      const html = r.text.replace(TOKEN, (w) => {
+        const j = q.indexOf(w.toLowerCase());
+        return j >= 0 ? `<mark style="color:${termColors[j % 5]}">${w}</mark>` : w;
+      });
+      const bar = r.parts.map((v, j) => `<span style="width:${v / scale * 100}%;background:${termColors[j % 5]}"></span>`).join("");
+      return `<div class="bm-row${r.score === 0 ? " zero" : ""}"><span class="rk">${rank + 1}</span>` +
+        `<span class="txt"><b style="color:var(--text)">#${r.i + 1}</b> (${r.dl} terms) ${html}</span>` +
+        `<div class="bm-bar">${bar}</div><span class="sc">${r.score.toFixed(2)}</span></div>`;
+    }).join("");
+  }
+
+  slider("bmK1", (v) => { k1 = v; render(); }, (v) => v.toFixed(2));
+  slider("bmB", (v) => { b = v; render(); }, (v) => v.toFixed(2));
+  queryEl.addEventListener("input", render);
+  document.querySelectorAll("button[data-q]").forEach((btn) => {
+    btn.onclick = () => { queryEl.value = btn.dataset.q; render(); };
+  });
+})();
+</script>
+
+<script>
+/*
+ * Figure B: hybrid fusion with weighted reciprocal rank fusion.
+ * The scores below are HAND-WRITTEN TOY NUMBERS (not from a real engine).
+ * They are chosen to show two things:
+ *  - D1 has the exact identifier: top of BM25, weak in dense.
+ *  - D2 is a good paraphrase match: top of dense, weak in BM25.
+ * "bm: 0" means no query term occurs, so the doc is not in the BM25 list.
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("rrfCanvas");
+  const DOCS = [
+    { id: "D1", t: "E-217 reference", bm: 11.8, de: 0.50 },
+    { id: "D2", t: "Overcurrent trips FAQ", bm: 3.1, de: 0.81 },
+    { id: "D3", t: "Drive wiring manual", bm: 6.4, de: 0.66 },
+    { id: "D4", t: "Conveyor drive intro", bm: 5.2, de: 0.74 },
+    { id: "D5", t: "Weekly checklist", bm: 2.5, de: 0.43 },
+    { id: "D6", t: "Winding resistance test", bm: 7.5, de: 0.78 },
+    { id: "D7", t: "E-271 reference", bm: 0, de: 0.58 },   // near-miss identifier
+    { id: "D8", t: "Lubrication schedule", bm: 0, de: 0.31 },
+  ];
+  let K = 60, wB = 0.5, hi = "D1";
+
+  // Fill the highlight selector.
+  const sel = document.getElementById("rrfDoc");
+  sel.innerHTML = DOCS.map((d) => `<option value="${d.id}">${d.id} · ${d.t}</option>`).join("");
+  sel.value = hi;
+  sel.onchange = () => { hi = sel.value; draw(); };
+
+  function compute() {
+    // Ranked lists. BM25 list leaves out documents with score 0.
+    const lb = DOCS.filter((d) => d.bm > 0).sort((a, c) => c.bm - a.bm);
+    const ld = DOCS.slice().sort((a, c) => c.de - a.de);
+    const rb = {}, rd = {};
+    lb.forEach((d, i) => { rb[d.id] = i + 1; });
+    ld.forEach((d, i) => { rd[d.id] = i + 1; });
+    // Weighted RRF: each list adds weight / (k + rank) if the doc is in it.
+    const fused = DOCS.map((d) => ({
+      d, score: (rb[d.id] ? wB / (K + rb[d.id]) : 0) + (1 - wB) / (K + rd[d.id]),
+    })).sort((a, c) => c.score - a.score);
+    // Bad example: add raw scores with no scaling.
+    const raw = DOCS.map((d) => ({ d, score: d.bm + d.de })).sort((a, c) => c.score - a.score);
+    return { lb, ld, fused, raw, rb, rd };
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const R = compute();
+    const gap = 26, colW = (w - 20 - 3 * gap) / 4, top = 38, rowH = (h - top - 10) / 8;
+    const cols = [
+      { title: "BM25 list", items: R.lb.map((d) => ({ d, s: d.bm.toFixed(1) })) },
+      { title: "Dense list (cosine)", items: R.ld.map((d) => ({ d, s: d.de.toFixed(2) })) },
+      { title: "RRF fused", items: R.fused.map((x) => ({ d: x.d, s: (x.score * 1000).toFixed(2) })) },
+      { title: "Raw sum (bad idea)", items: R.raw.map((x) => ({ d: x.d, s: x.score.toFixed(1) })) },
+    ];
+    const pos = cols.map(() => ({})); // doc id -> row index per column
+    cols.forEach((col, ci) => col.items.forEach((it, i) => { pos[ci][it.d.id] = i; }));
+    const X = (ci) => 10 + ci * (colW + gap), Y = (i) => top + i * rowH;
+    c.font = "12px system-ui"; c.textBaseline = "middle";
+    cols.forEach((col, ci) => {
+      c.fillStyle = C.text; c.textAlign = "left"; c.font = "bold 12px system-ui";
+      c.fillText(col.title, X(ci), 16);
+    });
+    // Connecting lines for the highlighted doc: BM25 -> dense -> fused.
+    // Drawn before the boxes so the boxes stay readable.
+    c.strokeStyle = C.orange; c.lineWidth = 2.5;
+    for (let ci = 0; ci < 2; ci++) {
+      if (pos[ci][hi] === undefined || pos[ci + 1][hi] === undefined) continue;
+      const y0 = Y(pos[ci][hi]) + rowH / 2 - 2, y1 = Y(pos[ci + 1][hi]) + rowH / 2 - 2;
+      c.beginPath(); c.moveTo(X(ci) + colW, y0);
+      c.bezierCurveTo(X(ci) + colW + gap / 2, y0, X(ci + 1) - gap / 2, y1, X(ci + 1), y1); c.stroke();
+    }
+    cols.forEach((col, ci) => {
+      col.items.forEach((it, i) => {
+        const x = X(ci), y = Y(i), on = it.d.id === hi;
+        c.fillStyle = on ? "rgba(255,180,84,0.28)" : C.bg;
+        c.strokeStyle = on ? C.orange : C.border; c.lineWidth = on ? 2 : 1;
+        c.beginPath(); c.roundRect ? c.roundRect(x, y, colW, rowH - 4, 5) : c.rect(x, y, colW, rowH - 4);
+        c.fill(); c.stroke();
+        c.fillStyle = on ? "#fff" : C.text; c.textAlign = "left"; c.font = "11px system-ui";
+        const label = `${i + 1}. ${it.d.id} ${it.d.t}`;
+        // Clip long titles to the box so they never overflow into the score.
+        c.save(); c.beginPath(); c.rect(x + 2, y, colW - 44, rowH); c.clip();
+        c.fillText(label, x + 7, y + rowH / 2 - 2); c.restore();
+        c.textAlign = "right"; c.fillStyle = C.dim; c.fillText(it.s, x + colW - 6, y + rowH / 2 - 2);
+      });
+    });
+    const f = (ci) => (pos[ci][hi] === undefined ? "not in list" : "rank " + (pos[ci][hi] + 1));
+    document.getElementById("rrfRead").textContent =
+      `${hi}:  BM25 ${f(0)} · dense ${f(1)} · RRF ${f(2)} · raw sum ${f(3)}   (RRF scores are shown ×1000)`;
+  }
+  slider("rrfK", (v) => { K = v; draw(); }, (v) => String(v));
+  slider("rrfW", (v) => { wB = v; draw(); }, (v) => v.toFixed(2));
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure C: retrieve-then-rerank funnel (simulation).
+ * Scores are RANDOM TOY NUMBERS. The setup:
+ *   first stage : score = 2*relevant + N(0,1)   (noisy, overlapping)
+ *   reranker    : score = 4*relevant + N(0,1)   (same noise, 2x larger gap:
+ *                 a cross-encoder separates the classes better)
+ * Noise is drawn once per query (seeded) so that moving the k slider only
+ * changes WHICH docs are candidates, not their scores. That makes the
+ * effect of k clean to read.
+ * Animation: t runs 0..3.4. Candidates fly from the collection panel to
+ * the middle panel, then the reranked top 10 fly to the right panel.
+ */
+(function () {
+  const { setupCanvas, rng, C, slider, loop, clamp } = ML;
+  const canvas = document.getElementById("funCanvas");
+  const ND = 1000, NREL = 12, TOPN = 10;
+  let seed = 21, K = 100, t = 0, dirty = true;
+  let rel, s1, s2, order1, cand, candSet, top10, base10, rank1;
+
+  function build() {
+    const r = rng(seed);
+    rel = new Array(ND).fill(false);
+    let placed = 0;
+    while (placed < NREL) { const i = Math.floor(r() * ND); if (!rel[i]) { rel[i] = true; placed++; } }
+    s1 = []; s2 = [];
+    for (let i = 0; i < ND; i++) {
+      s1.push((rel[i] ? 2 : 0) + r.normal());
+      s2.push((rel[i] ? 4 : 0) + r.normal());
+    }
+    order1 = [...Array(ND).keys()].sort((a, c) => s1[c] - s1[a]);
+    rank1 = new Array(ND); order1.forEach((id, i) => { rank1[id] = i; });
+    base10 = order1.slice(0, TOPN);
+    derive();
+  }
+  function derive() {
+    cand = order1.slice(0, K);
+    candSet = new Set(cand);
+    // The reranker only sees candidates.
+    top10 = cand.slice().sort((a, c) => s2[c] - s2[a]).slice(0, TOPN);
+  }
+
+  const ease = (x) => x * x * (3 - 2 * x);
+  const st = setupCanvas(canvas, () => { dirty = true; draw(); });
+
+  function draw() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const top = 34, bot = h - 14;
+    const A = { x0: 12, x1: w * 0.40 }, B = { x0: w * 0.45, x1: w * 0.72 }, Cc = { x0: w * 0.77, x1: w - 12 };
+    c.fillStyle = C.text; c.font = "bold 12px system-ui"; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    c.fillText("1. Collection (1000 docs)", A.x0, 18);
+    c.fillText(`2. First-stage top-${K}`, B.x0, 18);
+    c.fillText("3. Reranked top 10", Cc.x0, 18);
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    for (const P of [A, B, Cc]) c.strokeRect(P.x0, top - 6, P.x1 - P.x0, bot - top + 12);
+
+    const p1 = ease(clamp(t, 0, 1)), p2 = ease(clamp(t - 1.4, 0, 1));
+    // Grid positions. A: 40 x 25 cells. B: 20 columns, rows as needed.
+    const aCols = 40, aW = (A.x1 - A.x0 - 10) / aCols, aH = (bot - top - 6) / 25;
+    const bCols = 20, bW = (B.x1 - B.x0 - 10) / bCols, bH = Math.min(aH * 1.2, (bot - top - 6) / Math.ceil(K / bCols));
+    const aPos = (i) => [A.x0 + 6 + (i % aCols + 0.5) * aW, top + (Math.floor(i / aCols) + 0.5) * aH];
+    const bPos = (rank) => [B.x0 + 6 + (rank % bCols + 0.5) * bW, top + (Math.floor(rank / bCols) + 0.5) * bH];
+    const top10Rank = new Map(); top10.forEach((id, i) => top10Rank.set(id, i));
+    const cRowH = (bot - top - 10) / TOPN;
+    const cPos = (rank) => [Cc.x0 + 26, top + 4 + (rank + 0.5) * cRowH];
+
+    // Draw non-relevant dots first, relevant on top so they are never hidden.
+    for (const pass of [false, true]) {
+      for (let i = 0; i < ND; i++) {
+        if (rel[i] !== pass) continue;
+        let [x, y] = aPos(i);
+        let alpha = 1, color = null;
+        const inCand = candSet.has(i);
+        if (inCand) {
+          const [bx, by] = bPos(rank1[i]);
+          x += (bx - x) * p1; y += (by - y) * p1;
+          if (top10Rank.has(i)) {
+            const [cx, cy] = cPos(top10Rank.get(i));
+            x += (cx - x) * p2; y += (cy - y) * p2;
+          } else alpha = 1 - 0.55 * p2; // rejected by the reranker: fade
+        } else {
+          alpha = 1 - 0.8 * p1; // never became a candidate: fade out
+          // A relevant doc that was lost turns red: nobody can bring it back.
+          if (rel[i] && p1 > 0.6) color = C.red, alpha = 1;
+        }
+        c.globalAlpha = alpha;
+        c.fillStyle = rel[i] ? (color || C.green) : "#6b7a90";
+        const rad = (rel[i] ? 3.6 : 1.9) + (top10Rank.has(i) ? 1.6 * p2 : 0); // finalists drawn larger
+        c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill();
+      }
+    }
+    c.globalAlpha = 1;
+    // Rank labels on the right panel once the docs have arrived.
+    if (p2 > 0.9) {
+      c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "right"; c.textBaseline = "middle";
+      for (let i = 0; i < TOPN; i++) c.fillText(String(i + 1), Cc.x0 + 16, cPos(i)[1]);
+    }
+    const relIn = (arr) => arr.filter((i) => rel[i]).length;
+    document.getElementById("funRead").innerHTML =
+      `first-stage recall@${K}: <b>${relIn(cand)}/${NREL}</b> · relevant in final top-10 <b>${relIn(top10)}</b> ` +
+      `(without reranker: ${relIn(base10)}) · reranker calls: <b>${K}</b> (reranking all ${ND} would need ${ND}) · query encodings: 1`;
+  }
+
+  build(); // must run before slider(), which fires its callback at once
+  let anim = null;
+  slider("funK", (v) => { K = v; derive(); t = 0; dirty = true; if (anim) anim.start(); }, (v) => String(v));
+  anim = loop(canvas, (dt) => {
+    // Advance time; once finished, redraw only when something changed.
+    if (t < 3.4) { t = Math.min(3.4, t + dt * 0.7); dirty = true; }
+    if (dirty) { draw(); dirty = false; }
+  });
+  document.getElementById("funReplay").onclick = () => { t = 0; dirty = true; anim.start(); };
+  document.getElementById("funNew").onclick = () => { seed++; build(); t = 0; dirty = true; anim.start(); };
+})();
+</script>
+
+<script>
+/*
+ * Figure D: ranking metrics calculator.
+ * The reader toggles graded relevance (0..3) for each of 10 results and
+ * sees recall@k, precision@k, reciprocal rank, DCG and nDCG update.
+ * Simplification (stated in the caption): the IDEAL ordering for nDCG is
+ * built from the 10 grades shown. A real evaluation builds it from all
+ * labeled documents for the query, including ones the system did not return.
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("metCanvas");
+  const START = [0, 3, 1, 0, 2, 0, 0, 0, 1, 0];
+  let grades = START.slice(), k = 5, R = 5;
+  const gcol = [C.bg, "#3b4a63", "#2f6f9f", "#2f8f5a"]; // cell colors per grade
+  const gain = (g) => Math.pow(2, g) - 1;            // (2^g - 1): big jump for perfect results
+  const disc = (i) => 1 / Math.log2(i + 2);          // i is 0-based; rank i+1 -> 1/log2(rank+1)
+
+  function metrics() {
+    const topk = grades.slice(0, k);
+    const relK = topk.filter((g) => g > 0).length;
+    const relAll = grades.filter((g) => g > 0).length;
+    const Reff = Math.max(R, relAll); // R can never be smaller than what we marked relevant
+    const firstRel = topk.findIndex((g) => g > 0);
+    const dcg = topk.reduce((s, g, i) => s + gain(g) * disc(i), 0);
+    const ideal = grades.slice().sort((a, b) => b - a).slice(0, k);
+    const idcg = ideal.reduce((s, g, i) => s + gain(g) * disc(i), 0);
+    return { relK, Reff, recall: relK / Reff, prec: relK / k, rr: firstRel < 0 ? 0 : 1 / (firstRel + 1), dcg, idcg, ndcg: idcg > 0 ? dcg / idcg : 0, ideal };
+  }
+
+  function renderTable() {
+    let h = '<table class="met"><tr><th>rank</th><th>grade (click)</th><th>gain 2<sup>g</sup>−1</th><th>discount 1/log₂(rank+1)</th><th>gain × discount</th></tr>';
+    grades.forEach((g, i) => {
+      const inside = i < k;
+      h += `<tr style="opacity:${inside ? 1 : 0.4}"><td>${i + 1}</td>` +
+        `<td class="gcell" data-i="${i}" style="background:${gcol[g]}">${g}</td>` +
+        `<td>${gain(g)}</td><td>${disc(i).toFixed(2)}</td><td>${(gain(g) * disc(i)).toFixed(2)}</td></tr>`;
+    });
+    document.getElementById("metTable").innerHTML = h + "</table>";
+    document.querySelectorAll(".gcell").forEach((el) => {
+      // Click cycles 0 -> 1 -> 2 -> 3 -> 0.
+      el.onclick = () => { const i = +el.dataset.i; grades[i] = (grades[i] + 1) % 4; update(); };
+    });
+  }
+
+  const st = setupCanvas(canvas, drawBars);
+  function drawBars() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const m = metrics();
+    const L = 36, B = h - 24, T = 12, bw = (w - L - 10) / 10;
+    const maxV = 7; // largest possible single term: gain 7 * discount 1
+    const Y = (v) => B - v / maxV * (B - T);
+    c.strokeStyle = C.border; c.beginPath(); c.moveTo(L, T); c.lineTo(L, B); c.lineTo(w - 6, B); c.stroke();
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "center"; c.textBaseline = "top";
+    for (let i = 0; i < 10; i++) c.fillText(String(i + 1), L + (i + 0.5) * bw, B + 5);
+    c.textAlign = "right"; c.textBaseline = "middle";
+    for (const v of [0, 3, 7]) c.fillText(String(v), L - 5, Y(v));
+    c.save(); c.translate(12, (T + B) / 2); c.rotate(-Math.PI / 2); c.textAlign = "center"; c.fillText("gain × discount", 0, 0); c.restore();
+    for (let i = 0; i < 10; i++) {
+      const x = L + i * bw + 4, inside = i < k;
+      const v = gain(grades[i]) * disc(i);
+      c.fillStyle = inside ? C.blue : "#2a3242";
+      c.fillRect(x, Y(v), bw - 8, B - Y(v));
+      // Ideal ordering: outline only, so the gap to the actual list is visible.
+      if (inside) {
+        const iv = gain(m.ideal[i] || 0) * disc(i);
+        c.strokeStyle = C.orange; c.lineWidth = 2; c.strokeRect(x, Y(iv), bw - 8, B - Y(iv));
+      }
+    }
+    c.fillStyle = C.orange; c.textAlign = "right"; c.textBaseline = "top";
+    c.fillText("orange outline = ideal ordering", w - 10, 4);
+  }
+
+  function update() {
+    renderTable();
+    const m = metrics();
+    document.getElementById("metRead").innerHTML =
+      `recall@${k} = ${m.relK}/${m.Reff} = <b>${m.recall.toFixed(2)}</b> · precision@${k} = ${m.relK}/${k} = <b>${m.prec.toFixed(2)}</b> · ` +
+      `reciprocal rank = <b>${m.rr.toFixed(2)}</b><br>DCG@${k} = <b>${m.dcg.toFixed(2)}</b> · ideal DCG = ${m.idcg.toFixed(2)} · nDCG@${k} = <b>${m.ndcg.toFixed(2)}</b>`;
+    drawBars();
+  }
+
+  slider("metK", (v) => { k = v; update(); }, (v) => String(v));
+  slider("metR", (v) => { R = v; update(); }, (v) => String(v));
+  document.getElementById("metReset").onclick = () => { grades = START.slice(); update(); };
+  update();
+})();
+</script>
+</body>
+</html>

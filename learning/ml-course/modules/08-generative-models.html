@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08 · Generative models</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="08">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Generative models</h1>
+  <p class="subtitle">Autoencoders, VAEs, GANs and diffusion.</p>
+
+  <h2>Discriminative and generative</h2>
+  <p>Most models in this course so far answer one question: given an input <span class="m">x</span>, what is the label <span class="m">y</span>? In probability words, they learn <span class="m">p(y | x)</span>. These are <strong>discriminative</strong> models. They draw a boundary between classes.</p>
+  <p>A <strong>generative</strong> model learns the data itself: <span class="m">p(x)</span>. It can answer: "how likely is this image?" It can also <strong>make new samples</strong> that look like the training data. Training data is the only source of knowledge. The model must learn what makes a face a face, or a sentence a sentence.</p>
+  <div class="callout key">Generating data is a harder job than labeling it. A generative model must capture <em>all</em> the structure in the data, not only the part that separates two classes. The different families below are different <strong>inductive biases</strong> on how to represent and sample from <span class="m">p(x)</span>.</div>
+  <div class="callout llm">An LLM is a generative model of text. It learns <span class="m">p(x)</span> by splitting it with the chain rule: <span class="m">p(x₁…xₙ) = p(x₁)·p(x₂ | x₁)·p(x₃ | x₁,x₂)…</span>. It samples one token at a time. This is called an <strong>autoregressive</strong> model. It works very well for text, because text is a sequence of discrete tokens. It also works for images (pixel by pixel, or patch by patch), but the generation is slow, because each element needs one network call. The other families in this lesson make the whole sample at once, or refine it in a few steps.</div>
+
+  <h2>Autoencoders: compress, then rebuild</h2>
+  <p>An <strong>autoencoder</strong> has two networks. The <strong>encoder</strong> squeezes the input into a short vector <span class="m">z</span>, the <strong>latent code</strong>. The <strong>decoder</strong> tries to rebuild the input from <span class="m">z</span>. The loss is the reconstruction error, for example the squared difference between input and output.</p>
+  <div class="pipeline">
+    <div class="step">input x<br><small>1,000 numbers</small></div><span class="arrow">→</span>
+    <div class="step">encoder</div><span class="arrow">→</span>
+    <div class="step"><b>z</b><br><small>bottleneck: 10 numbers</small></div><span class="arrow">→</span>
+    <div class="step">decoder</div><span class="arrow">→</span>
+    <div class="step">x̂<br><small>≈ x</small></div>
+  </div>
+  <p>The <strong>bottleneck</strong> is what makes it useful. If <span class="m">z</span> is much smaller than <span class="m">x</span>, the network cannot copy the input. It must keep only the most important structure. <strong>Inductive bias:</strong> the data lies on a low-dimensional surface inside the big space of all possible inputs. A face photo has millions of pixels, but only a few dozen real "degrees of freedom" (pose, light, identity, expression). A linear autoencoder is nearly the same as PCA (lesson 6). A deep one learns curved surfaces.</p>
+  <div class="callout industry"><strong>Anomaly detection.</strong> Train an autoencoder on normal machine data only. It learns to rebuild normal data well. A strange input (a failing bearing) is rebuilt badly, so the reconstruction error is high. Use this error as an alarm score. Lesson 10 shows this in practice.</div>
+  <p>A plain autoencoder is not a good generator. It was never asked to make the latent space neat. Codes of real inputs may sit in separate islands, and the space between them decodes to garbage. If you pick a random <span class="m">z</span>, you often get noise. The next model fixes this.</p>
+
+  <h2>VAEs: a smooth latent space you can sample from</h2>
+  <p>A <strong>variational autoencoder</strong> (VAE) changes two things:</p>
+  <ol>
+    <li>The encoder does not output one code. It outputs a <strong>distribution</strong>: a mean and a spread. We <em>sample</em> <span class="m">z</span> from it. So one input maps to a small cloud of codes, and the decoder must work for the whole cloud.</li>
+    <li>The loss gets a second term, a <strong>KL penalty</strong>. It pulls every cloud toward a standard bell curve <span class="m">N(0, 1)</span>.</li>
+  </ol>
+  <div class="math">loss = reconstruction error + β · KL( encoder distribution ‖ N(0, 1) )</div>
+  <p>Both terms matter. The first says: "keep enough information to rebuild the input." The second says: "keep the codes packed near the center, in the same bell-shaped region." The result is a latent space with no gaps. Nearby codes decode to similar outputs. To <strong>generate</strong>, we skip the encoder: draw <span class="m">z ~ N(0, 1)</span> and run the decoder. We can also walk a straight line between two codes and see one image morph into another.</p>
+  <p>This is the same likelihood idea as in lesson 4. The two terms together form a lower bound on the log-likelihood of the data, called the "ELBO". Training maximizes the ELBO (in practice: it minimizes the negative ELBO as the loss). The weak point: VAE images tend to be <strong>blurry</strong>, because the reconstruction loss averages over all outputs that could fit.</p>
+
+  <h3>Figure 1: a smooth latent space</h3>
+  <p>The figure shows what a good latent space looks like. <strong>Important:</strong> the decoder here is <em>drawn by hand</em> as a formula, as a stand-in for a trained network. The aim is to show the shape of the idea, not to train a model. The decoder takes two numbers and draws a shape. The first number sets the size. The second sets the shape from a circle to a square.</p>
+  <div class="figure">
+    <div class="row">
+      <canvas id="latMap"></canvas>
+      <canvas id="latOut"></canvas>
+    </div>
+    <div class="controls">
+      <button id="latRandom" class="primary">Sample z ~ N(0, 1)</button>
+      <button id="latWalk">Walk between two points</button>
+    </div>
+    <div class="readout-line">latent code z = (<span class="readout" id="latZ"></span>)</div>
+    <div class="caption"><b>Left:</b> the latent plane. Each small tile is what the decoder draws at that place. The white ring is the "bell-shaped" region where a VAE puts most codes. <b>Right:</b> the decoder output at the marked point. <b>Try:</b> click or drag on the left plane. <b>Notice</b> that nearby points give similar shapes, and every point decodes to a valid shape. That is what the KL penalty buys. Press "Sample" a few times: random codes from the center region give sensible shapes, so sampling works. "Walk" moves smoothly from a small circle to a large square. In a plain autoencoder, the places between training codes could be garbage.</div>
+  </div>
+
+  <h2>GANs: a forger and a detective</h2>
+  <p>A <strong>generative adversarial network</strong> (GAN) trains two networks against each other:</p>
+  <ul>
+    <li>The <strong>generator</strong> turns random noise into a fake sample.</li>
+    <li>The <strong>discriminator</strong> gets a mix of real and fake samples. It tries to tell them apart.</li>
+  </ul>
+  <p>The discriminator learns to detect fakes. Then the generator learns to fool the discriminator. Then the discriminator improves again, and so on. Think of a forger and a detective. If the game works, the generator ends up making samples that the discriminator cannot tell from real ones. The discriminator is a <strong>learned loss function</strong>: nobody writes a formula for "looks real".</p>
+  <p>GANs make <strong>sharp</strong> samples and produce them in <strong>one fast forward pass</strong>. They dominated image generation from 2014 to about 2021. But training is hard:</p>
+  <ul>
+    <li><strong>Unstable.</strong> The two networks chase each other. The loss does not simply go down. Training can oscillate or diverge.</li>
+    <li><strong>Mode collapse.</strong> The generator finds a few outputs that fool the discriminator and makes only those. The samples are good, but not diverse. For example, it makes one face again and again.</li>
+  </ul>
+
+  <h3>Figure 2: the GAN game in one dimension</h3>
+  <p>This is a <strong>real, tiny GAN</strong>, but simplified. The data is one number. The generator is only a bell curve with two knobs: its center <span class="m">μ</span> and its width <span class="m">s</span>. The discriminator is a small smooth curve that outputs the probability "this value is real". Both are trained by gradient steps, with the standard GAN losses. A real GAN uses large networks and images, but the game is the same.</p>
+  <div class="figure">
+    <canvas id="ganCanvas"></canvas>
+    <div class="controls">
+      <label>real data
+        <select id="ganData">
+          <option value="one">one bump</option>
+          <option value="two">two bumps</option>
+        </select>
+      </label>
+      <label>discriminator steps per generator step <input type="range" id="ganK" min="1" max="5" step="1" value="1"><output for="ganK"></output></label>
+      <button id="ganPlay" class="primary">Pause</button>
+      <button id="ganReset">Reset</button>
+    </div>
+    <div class="readout-line">steps: <span class="readout" id="ganSteps"></span> · generator center μ = <span class="readout" id="ganMu"></span> width s = <span class="readout" id="ganS"></span></div>
+    <div class="caption"><span class="chip" style="background:#7ee787"></span><b>green:</b> real data density. <span class="chip" style="background:#ffb454"></span><b>orange:</b> generator density. <span class="chip" style="background:#5fb3ff"></span><b>blue:</b> discriminator output (probability that a value is real). <b>Try:</b> with "one bump", watch the orange curve slide onto the green one while the blue curve flattens to about 0.5 around the data (the discriminator can no longer tell). Then choose "two bumps". The generator has only one bell, so it cannot cover both bumps. <b>Notice</b> that it jumps between them, or becomes wide and blurry. This is the same problem as mode collapse: the generator covers part of the data. Reset to run again.</div>
+  </div>
+
+  <h2>Diffusion models: learn to remove noise</h2>
+  <p>Diffusion models, and their close relative flow matching (below), power many current image and video generators (Stable Diffusion, DALL·E 3, Imagen, Sora-style video models). The idea has two parts.</p>
+  <h3>The forward process: destroy data with noise</h3>
+  <p>Take a real image. Add a little Gaussian noise. Add more. After many small steps, nothing is left of the image. It is pure noise. This forward process has <strong>no learning</strong>. It is a fixed recipe. At any step <span class="m">t</span> we can jump directly to the noisy version:</p>
+  <div class="math">xₜ = αₜ · x₀ + σₜ · ε &nbsp;&nbsp;&nbsp; (ε is fresh Gaussian noise; αₜ falls from 1 to 0, σₜ rises from 0 to 1)</div>
+  <h3>The reverse process: learn to undo it</h3>
+  <p>Now train a network to <strong>reverse</strong> each small step. We give it a noisy sample <span class="m">xₜ</span> and the time <span class="m">t</span>. It must predict the noise <span class="m">ε</span> that we added. The loss is simple squared error between the true noise and the predicted noise:</p>
+  <div class="math">loss = ‖ ε − ε<sub>θ</sub>( xₜ , t ) ‖²</div>
+  <p>This is a plain supervised regression problem, with free labels (we made the noise ourselves). It has no adversary and no tricky balance. That is why diffusion training is <strong>stable</strong>. Knowing the noise is the same as knowing the clean image: <span class="m">x₀ ≈ (xₜ − σₜ·ε) / αₜ</span>.</p>
+  <h3>Sampling: start from noise, denoise step by step</h3>
+  <p>To generate, start from pure random noise. Ask the network which part is noise. Remove a little of it. Repeat 20 to 1000 times. Slowly, a clean sample appears. The first steps decide the large layout. The last steps add fine detail.</p>
+  <p>The network that does this is often a <strong>U-Net</strong> (lesson 7), or a transformer. Mathematically, the network estimates the <strong>score</strong>: the direction in which the data becomes more likely. Each step moves the sample a little in that direction, with some noise.</p>
+
+  <h3>Figure 3: noise a shape, then generate it back</h3>
+  <p>The data below is a cloud of 2D points that forms a shape. Move the slider to add noise (the forward process). Press "Generate" to start from pure noise and watch the reverse process build the shape.</p>
+  <p><strong>Honest note:</strong> a real diffusion model <em>learns</em> its denoiser from data. Here we compute the <strong>ideal</strong> denoiser directly from the points. This is possible because the data is only a few hundred points in 2D. A real model learns an approximation of this same function, which also works for images where such a direct formula is not possible.</p>
+  <div class="figure">
+    <canvas id="difCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>shape
+        <select id="difShape">
+          <option value="smiley">smiley</option>
+          <option value="moons">two moons</option>
+          <option value="spiral">spiral</option>
+        </select>
+      </label>
+      <label>noise level t <input type="range" id="difT" min="0" max="1" step="0.01" value="0"><output for="difT"></output></label>
+      <button id="difGen" class="primary">Generate</button>
+      <button id="difArrows">Hide denoiser arrows</button>
+    </div>
+    <div class="readout-line" id="difRead"></div>
+    <div class="caption"><b>Try:</b> drag t from 0 to 1. The shape melts into a round blob of noise. This is the forward process. Now press <b>Generate</b>. The points start as noise (t = 1) and move to the shape as t falls to 0. <b>Notice</b> that the blob first becomes a rough ring, and the sharp details (eyes, mouth, thin lines) appear only in the last steps. The short <span style="color:#d2a8ff">purple lines</span> are the denoiser's guess, for 40 points, of where each point should end up. At high noise the guesses all point to the center of the data. At low noise they point to the nearest piece of the shape. Pick another shape and generate again. Each run is different, because the starting noise is different.</div>
+  </div>
+
+  <h3>Why diffusion won</h3>
+  <ul>
+    <li><strong>Stable training.</strong> One simple regression loss. No game.</li>
+    <li><strong>Diversity.</strong> The model covers all of the data, not only a few modes. It is trained with a likelihood-like objective.</li>
+    <li><strong>Quality.</strong> Many small denoising steps let the model fix its mistakes. Large changes are first, details last.</li>
+    <li><strong>Easy to steer</strong> (see below).</li>
+  </ul>
+  <p>The price is <strong>speed</strong>. Each sample needs many network passes (20 to 50 with good samplers, versus 1 for a GAN). Research on <em>distillation</em> reduces this to 1 to 4 steps.</p>
+
+  <h3>Latent diffusion: diffuse the code, not the pixels</h3>
+  <p>A 1024×1024 image has three million numbers. Running a big network on this many numbers, 50 times, is costly. <strong>Latent diffusion</strong> (the idea behind Stable Diffusion) uses an autoencoder first. A pretrained VAE-style autoencoder compresses the image to a small latent grid (for example 64×64×4, about 50 times fewer numbers). The diffusion model works <strong>in this latent space</strong>. At the end, the decoder turns the clean latent into an image. The autoencoder handles fine pixel detail. The diffusion model handles the overall content.</p>
+
+  <h3>Conditioning and guidance</h3>
+  <p>To make "a red bicycle", the denoiser also gets the text prompt as an input. A text encoder (like the ones in LLMs) turns the prompt into vectors. The denoiser reads them with <strong>cross-attention</strong>: its image positions attend to the prompt tokens.</p>
+  <p>Models trained this way often follow the prompt only loosely. <strong>Classifier-free guidance</strong> makes it stronger. During training, the prompt is dropped at random, so the model learns both "denoise with the prompt" and "denoise with no prompt". At sampling time, we run both and <strong>extrapolate</strong>:</p>
+  <div class="math">ε = ε<sub>no prompt</sub> + w · ( ε<sub>with prompt</sub> − ε<sub>no prompt</sub> )</div>
+  <p>With <span class="m">w = 1</span> this is the normal conditional model. With <span class="m">w &gt; 1</span>, the sample moves further in the direction "that the prompt adds". Higher <span class="m">w</span> follows the prompt more closely, but has less variety and can look oversaturated.</p>
+  <div class="callout llm">Look at the parallel with LLMs. An LLM builds a sample token by token, left to right. A diffusion model builds the whole sample at once and refines it over steps. Both are trained on a simple supervised-like loss with free labels (next token; noise). Both are steered by a prompt. Text diffusion models also exist, but autoregressive models are still ahead for text.</div>
+
+  <h3>Flow matching, briefly</h3>
+  <p><strong>Flow matching</strong> (used in several recent image and video models) is a close relative. Instead of noise prediction, the network predicts a <strong>velocity</strong>: the direction in which to move a point so that noise slowly transforms into data. The training paths are often <em>straight lines</em> from a noise sample to a data sample. The loss is again a plain regression. Sampling means to follow the learned velocity field for a few steps. Straight paths allow fewer steps. In practice it behaves like diffusion, with a simpler formula.</p>
+
+  <h2>Comparison</h2>
+  <table>
+    <tr><th>Family</th><th>Sample quality</th><th>Sampling speed</th><th>Training stability</th><th>Diversity</th><th>Notes</th></tr>
+    <tr><td>Autoregressive (LLMs)</td><td>Excellent for text</td><td>Slow: one pass per token</td><td>Very stable</td><td>High</td><td>Exact likelihood. Best for discrete sequences.</td></tr>
+    <tr><td>Autoencoder</td><td>Not a sampler</td><td>–</td><td>Stable</td><td>–</td><td>Compression, anomaly detection, features</td></tr>
+    <tr><td>VAE</td><td>Often blurry</td><td>Fast: one pass</td><td>Stable</td><td>High</td><td>Smooth latent space. Used as the compressor in latent diffusion.</td></tr>
+    <tr><td>GAN</td><td>Sharp</td><td>Fast: one pass</td><td>Unstable</td><td>Risk of mode collapse</td><td>Learned loss. Still used for real-time and super-resolution.</td></tr>
+    <tr><td>Diffusion / flow matching</td><td>Best for images, video, audio</td><td>Slower: 4–50 passes</td><td>Stable</td><td>High</td><td>Easy to condition. Standard for image generation.</td></tr>
+  </table>
+  <div class="callout industry">Generative models are not only for pictures. In industry they make <strong>synthetic data</strong> when real faults are rare (for example, images of defects), <strong>super-resolution</strong> and denoising of sensor or microscope images, and fast <strong>design proposals</strong> (molecules, shapes). They are also used as learned simulators (lesson 11). Always check that synthetic data is correct before you train on it.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>A <strong>generative</strong> model learns <span class="m">p(x)</span>, the data itself, so it can make new samples. A discriminative model learns <span class="m">p(y | x)</span>. LLMs are autoregressive generative models.</li>
+      <li><strong>Autoencoders</strong> compress through a bottleneck. They are good for features and anomaly detection. <strong>VAEs</strong> add a KL penalty to make the latent space smooth, so that random codes decode to valid samples.</li>
+      <li><strong>GANs</strong> train a generator against a discriminator. They give sharp, fast samples, but training is unstable and can lose diversity (mode collapse).</li>
+      <li><strong>Diffusion</strong> adds noise step by step (fixed), and trains a network to predict that noise. Sampling removes noise step by step. Training is stable and quality is high, but sampling needs many steps.</li>
+      <li><strong>Latent diffusion</strong> works in an autoencoder's small latent space. <strong>Classifier-free guidance</strong> strengthens the prompt. <strong>Flow matching</strong> is a straight-path variant.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: latent space with a HAND-WRITTEN decoder.
+ * Purpose: show what "smooth latent space" means without training
+ * anything. decode(z1, z2) draws a superellipse:
+ *   z1 in [-1,1] -> size,   z2 in [-1,1] -> shape (circle ... square).
+ * A trained VAE decoder would play the same role: take a short code, draw
+ * something. The properties we want the reader to see are (1) nearby codes
+ * give similar outputs and (2) EVERY code gives a valid output.
+ */
+(function () {
+  const { setupCanvas, C, rng, loop, clamp } = ML;
+  const cMap = document.getElementById("latMap"), cOut = document.getElementById("latOut");
+  const off = document.createElement("canvas");
+  const rand = rng(12);
+
+  /**
+   * Render the decoded picture into a g x g ImageData.
+   * Superellipse: (|x|^p + |y|^p)^(1/p) <= a, with p = 2 (circle) ... 10 (square-ish).
+   * Edge is softened over a small band so thumbnails do not look jagged.
+   */
+  function render(z1, z2, g) {
+    const a = 0.28 + 0.6 * (z1 + 1) / 2;        // half-size in [-1,1] image coords
+    const p = 2 + 8 * (z2 + 1) / 2;
+    off.width = g; off.height = g;
+    const o = off.getContext("2d"), img = o.createImageData(g, g);
+    for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) {
+      const x = (i + 0.5) / g * 2 - 1, y = (j + 0.5) / g * 2 - 1;
+      const r = Math.pow(Math.pow(Math.abs(x), p) + Math.pow(Math.abs(y), p), 1 / p);
+      const v = clamp((a - r) * g * 0.5 + 0.5, 0, 1);    // soft edge ~1 pixel wide
+      const k = (j * g + i) * 4;
+      // light shape on dark background, using the course palette (blue-ish)
+      img.data[k] = 20 + v * 75; img.data[k + 1] = 24 + v * 155; img.data[k + 2] = 32 + v * 223; img.data[k + 3] = 255;
+    }
+    o.putImageData(img, 0, 0);
+    return off;
+  }
+
+  let z = [-0.4, 0.2], walking = false, wt = 0;
+  const A = [-0.85, -0.9], B = [0.85, 0.9];     // endpoints of the walk: small circle -> big square
+  let dragging = false;
+
+  const sM = setupCanvas(cMap, draw), sO = setupCanvas(cOut, draw);
+  // Latent plane geometry: a square centred in the canvas.
+  const geo = () => { const s = Math.min(sM.w, sM.h) - 44; return { s, x0: (sM.w - s) / 2 + 8, y0: 8 }; };   // 44px of room below for the axis label
+  const toPix = (g, zz) => [g.x0 + (zz[0] + 1) / 2 * g.s, g.y0 + (1 - (zz[1] + 1) / 2) * g.s];
+
+  function draw() {
+    let c = sM.ctx; c.clearRect(0, 0, sM.w, sM.h);
+    const g = geo(), n = 9, cell = g.s / n;
+    c.imageSmoothingEnabled = true;
+    for (let r = 0; r < n; r++) for (let q = 0; q < n; q++) {
+      const zz1 = (q + 0.5) / n * 2 - 1, zz2 = 1 - (r + 0.5) / n * 2;
+      c.drawImage(render(zz1, zz2, 18), g.x0 + q * cell + 1, g.y0 + r * cell + 1, cell - 2, cell - 2);
+    }
+    // The VAE "prior" region: a ring at radius ~1.6 sigma. We map sigma to 0.5 plane units.
+    const ctr = toPix(g, [0, 0]);
+    c.strokeStyle = "rgba(255,255,255,0.7)"; c.lineWidth = 1.5; c.setLineDash([5, 4]);
+    // radius 0.52 plane units = 1.5 sigma (sigma = 0.35); plane spans 2 units over g.s pixels.
+    const ringR = 0.52 * g.s / 2;
+    c.beginPath(); c.arc(ctr[0], ctr[1], ringR, 0, 7); c.stroke(); c.setLineDash([]);
+    const m = toPix(g, z);
+    c.strokeStyle = C.orange; c.lineWidth = 3; c.beginPath(); c.arc(m[0], m[1], 9, 0, 7); c.stroke();
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "center";
+    c.fillText("z₁ (size) →", g.x0 + g.s / 2, g.y0 + g.s + 14);
+    c.save(); c.translate(g.x0 - 6, g.y0 + g.s / 2); c.rotate(-Math.PI / 2); c.fillText("z₂ (shape) →", 0, 0); c.restore();
+
+    c = sO.ctx; c.clearRect(0, 0, sO.w, sO.h);
+    const s = Math.min(sO.w, sO.h) - 20;
+    c.imageSmoothingEnabled = true;
+    c.drawImage(render(z[0], z[1], 128), (sO.w - s) / 2, (sO.h - s) / 2, s, s);
+    document.getElementById("latZ").textContent = z[0].toFixed(2) + ", " + z[1].toFixed(2);
+  }
+
+  function pick(e) {
+    const r = cMap.getBoundingClientRect(), g = geo();
+    z = [clamp(((e.clientX - r.left - g.x0) / g.s) * 2 - 1, -1, 1), clamp(1 - ((e.clientY - r.top - g.y0) / g.s) * 2, -1, 1)];
+    walking = false; draw();
+  }
+  cMap.addEventListener("pointerdown", (e) => { dragging = true; cMap.setPointerCapture(e.pointerId); pick(e); });
+  cMap.addEventListener("pointermove", (e) => { if (dragging) pick(e); });
+  cMap.addEventListener("pointerup", () => { dragging = false; });
+
+  document.getElementById("latRandom").onclick = () => {
+    // Standard normal with sigma = 0.35 in plane units, clipped to the plane. The ring in the figure marks ~1.5 sigma.
+    walking = false;
+    z = [clamp(rand.normal() * 0.35, -1, 1), clamp(rand.normal() * 0.35, -1, 1)]; draw();
+  };
+  document.getElementById("latWalk").onclick = () => { walking = true; wt = 0; };
+  loop(cMap, (dt) => {
+    if (!walking) return;
+    wt += dt / 3;                                  // 3 seconds end to end
+    const u = Math.min(1, wt);
+    z = [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u];
+    if (u >= 1) walking = false;
+    draw();
+  });
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: a real, tiny GAN in 1-D.
+ *   Generator   G(z) = mu + s*z,  z ~ N(0,1)        (2 parameters: mu, log s)
+ *   Discriminator D(x) = sigmoid( w . phi(x) )       phi = 13 Gaussian bumps + bias
+ * Losses are the standard ones:
+ *   D maximises  log D(real) + log(1 - D(fake))
+ *   G maximises  log D(fake)      ("non-saturating" loss: gives G a useful
+ *                                  gradient even when D is winning)
+ * Why a generator with ONE bell: it cannot represent two bumps. That makes
+ * the failure mode (mode hopping / collapse) visible and honest, not staged.
+ * All gradients are written out by hand so the page needs no library.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, loop, C, sigmoid } = ML;
+  const canvas = document.getElementById("ganCanvas");
+  const rand = rng(5);
+  const centers = [], WID = 0.7;
+  for (let k = -6; k <= 6; k++) centers.push(k * 0.9);     // bumps cover about [-5.4, 5.4]
+  const nF = centers.length + 1;
+
+  // phi(x) and its derivative d phi / dx. The last feature is the bias (constant 1).
+  function phi(x) {
+    const f = new Array(nF);
+    for (let k = 0; k < centers.length; k++) f[k] = Math.exp(-((x - centers[k]) ** 2) / (2 * WID * WID));
+    f[nF - 1] = 1; return f;
+  }
+  function dphi(x) {
+    const f = new Array(nF);
+    for (let k = 0; k < centers.length; k++) f[k] = -(x - centers[k]) / (WID * WID) * Math.exp(-((x - centers[k]) ** 2) / (2 * WID * WID));
+    f[nF - 1] = 0; return f;
+  }
+  const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+
+  let mode = "one", K = 1, w, mu, logs, steps, playing = true;
+  // Real data samplers and densities.
+  const REAL = {
+    one: { sample: () => 1.5 + 0.7 * rand.normal(), pdf: (x) => npdf(x, 1.5, 0.7) },
+    two: { sample: () => (rand() < 0.5 ? -2.2 : 2.2) + 0.5 * rand.normal(), pdf: (x) => 0.5 * npdf(x, -2.2, 0.5) + 0.5 * npdf(x, 2.2, 0.5) },
+  };
+  function npdf(x, m, s) { return Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI)); }
+
+  function reset() {
+    w = new Array(nF).fill(0); mu = -3; logs = Math.log(0.5); steps = 0;
+  }
+
+  const B = 64, LR_D = 0.08, LR_G = 0.04;
+  function trainStep() {
+    // ---- discriminator updates
+    for (let k = 0; k < K; k++) {
+      const gw = new Array(nF).fill(0);
+      for (let i = 0; i < B; i++) {
+        const xr = REAL[mode].sample(), pr = phi(xr), dr = sigmoid(dot(w, pr));
+        const xf = mu + Math.exp(logs) * rand.normal(), pf = phi(xf), df = sigmoid(dot(w, pf));
+        // d/dw [ log D(xr) + log(1 - D(xf)) ] = (1 - D(xr)) phi(xr) - D(xf) phi(xf)
+        for (let j = 0; j < nF; j++) gw[j] += ((1 - dr) * pr[j] - df * pf[j]) / B;
+      }
+      for (let j = 0; j < nF; j++) w[j] += LR_D * gw[j];      // gradient ASCENT on D's objective
+    }
+    // ---- generator update (non-saturating: ascend log D(G(z)))
+    let gmu = 0, gls = 0;
+    const s = Math.exp(logs);
+    for (let i = 0; i < B; i++) {
+      const z = rand.normal(), x = mu + s * z;
+      const d = sigmoid(dot(w, phi(x)));
+      // d log D / dx = (1 - D) * w . phi'(x);  dx/dmu = 1;  dx/dlogs = s*z
+      const dx = (1 - d) * dot(w, dphi(x));
+      gmu += dx / B; gls += dx * s * z / B;
+    }
+    mu += LR_G * gmu; logs += LR_G * gls;
+    logs = Math.max(Math.log(0.08), Math.min(Math.log(3), logs));   // keep the bell on screen and non-degenerate
+    steps++;
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, -6, 6, 0, 1);
+    p.clear(); p.axes("x", "density · P(real)");
+    const c = p.ctx, s = Math.exp(logs);
+    // filled real density
+    c.save(); p.clip();
+    c.fillStyle = "rgba(126,231,135,0.22)";
+    c.beginPath(); c.moveTo(p.X(-6), p.Y(0));
+    for (let i = 0; i <= 240; i++) { const x = -6 + 12 * i / 240; c.lineTo(p.X(x), p.Y(REAL[mode].pdf(x))); }
+    c.lineTo(p.X(6), p.Y(0)); c.fill();
+    c.restore();
+    p.func(REAL[mode].pdf, C.green, 2.5, 240);
+    p.func((x) => npdf(x, mu, s), C.orange, 2.5, 240);
+    // D(x): probability the discriminator says "real". Dashed line at 0.5 = "cannot tell".
+    c.setLineDash([4, 4]); p.func(() => 0.5, C.border, 1, 2); c.setLineDash([]);
+    p.func((x) => sigmoid(dot(w, phi(x))), C.blue, 2.5, 240);
+    document.getElementById("ganSteps").textContent = steps;
+    document.getElementById("ganMu").textContent = mu.toFixed(2);
+    document.getElementById("ganS").textContent = s.toFixed(2);
+  }
+
+  const sel = document.getElementById("ganData");
+  sel.addEventListener("change", () => { mode = sel.value; reset(); draw(); });
+  slider("ganK", (v) => { K = v; });
+  document.getElementById("ganReset").onclick = () => { reset(); draw(); };
+  const btn = document.getElementById("ganPlay");
+  btn.onclick = () => { playing = !playing; btn.textContent = playing ? "Pause" : "Play"; };
+  // 2 training steps per frame: fast enough to see motion, light on CPU (B=64).
+  loop(canvas, () => { if (!playing) return; trainStep(); trainStep(); draw(); });
+  reset(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: diffusion on a 2-D point cloud.
+ *
+ * Forward process (variance preserving):  x_t = a(t) x0 + s(t) eps,
+ *   a = cos(pi t / 2), s = sin(pi t / 2), so a^2 + s^2 = 1 and the cloud
+ *   keeps roughly unit scale while it turns into N(0, I).
+ *
+ * Reverse process: we need E[x0 | x_t]. For a dataset of N points (our
+ * "training set") the OPTIMAL denoiser has a closed form: a softmax-weighted
+ * average of the training points, with weights
+ *     w_i  ∝  exp( -|x_t - a x0_i|^2 / (2 s^2) ).
+ * A real diffusion model never has this formula (for images it would need
+ * every image on Earth, and it would only memorise); it LEARNS a smooth
+ * function that approximates it. Here the exact version lets us show the
+ * whole mechanism with no training. To avoid pure memorisation we add a
+ * small floor h to the noise scale in the weights (a bit of smoothing).
+ *
+ * Sampler: DDIM (deterministic). At each step
+ *   x0_hat = denoiser(x_t, t);   eps_hat = (x_t - a x0_hat)/s;
+ *   x_{t'} = a' x0_hat + s' eps_hat.
+ * That is exactly "predict the noise, remove a bit of it".
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, loop, C, mix } = ML;
+  const canvas = document.getElementById("difCanvas");
+  const rand = rng(31);
+  const N = 360, H = 0.09;
+
+  // ---------- target shapes, standardised to mean 0 / overall std 1 ----------
+  function shape(kind) {
+    const r = rng(7), pts = [];
+    const jit = (s) => r.normal() * s;
+    if (kind === "moons") {
+      for (let i = 0; i < N; i++) {
+        const t = r() * Math.PI, up = i % 2 === 0;
+        pts.push(up ? [Math.cos(t) + jit(0.07), Math.sin(t) + jit(0.07)] : [1 - Math.cos(t) + jit(0.07), 0.5 - Math.sin(t) + jit(0.07)]);
+      }
+    } else if (kind === "spiral") {
+      for (let i = 0; i < N; i++) {
+        const t = 0.3 + 3.2 * Math.sqrt(r()) * Math.PI / 1.2, rad = t / 3.2;
+        pts.push([rad * Math.cos(t * 1.25) + jit(0.04), rad * Math.sin(t * 1.25) + jit(0.04)]);
+      }
+    } else { // smiley: face outline + two eyes + smile
+      for (let i = 0; i < N; i++) {
+        const u = r();
+        if (u < 0.42) { const a = r() * 2 * Math.PI; pts.push([Math.cos(a) + jit(0.03), Math.sin(a) + jit(0.03)]); }
+        else if (u < 0.6) { const e = r() < 0.5 ? -1 : 1; pts.push([e * 0.36 + jit(0.045), 0.3 + jit(0.045)]); }
+        else { const a = Math.PI * (1.18 + 0.64 * r()); pts.push([0.6 * Math.cos(a) + jit(0.03), 0.6 * Math.sin(a) + 0.05 + jit(0.03)]); }
+      }
+    }
+    let mx = 0, my = 0;
+    for (const p of pts) { mx += p[0] / N; my += p[1] / N; }
+    let v = 0;
+    for (const p of pts) v += ((p[0] - mx) ** 2 + (p[1] - my) ** 2) / (2 * N);
+    const sd = Math.sqrt(v);
+    return pts.map((p) => [(p[0] - mx) / sd, (p[1] - my) / sd]);
+  }
+
+  const A = (t) => Math.cos(Math.PI * t / 2), S = (t) => Math.sin(Math.PI * t / 2);
+  let data = shape("smiley");
+  // Fixed noise for the forward slider, so dragging t is smooth (same eps per point).
+  const eps = data.map(() => [rand.normal(), rand.normal()]);
+
+  /** Exact denoiser E[x0 | x_t] for the empirical data distribution. */
+  function denoise(x, t) {
+    const a = A(t), s2 = S(t) ** 2 + H * H;
+    let best = -Infinity; const lg = new Array(N);
+    for (let i = 0; i < N; i++) {
+      const dx = x[0] - a * data[i][0], dy = x[1] - a * data[i][1];
+      lg[i] = -(dx * dx + dy * dy) / (2 * s2);
+      if (lg[i] > best) best = lg[i];
+    }
+    let z = 0, ex = 0, ey = 0;
+    for (let i = 0; i < N; i++) { const w = Math.exp(lg[i] - best); z += w; ex += w * data[i][0]; ey += w * data[i][1]; }   // subtract max: numerically safe softmax
+    return [ex / z, ey / z];
+  }
+
+  // ---------- state ----------
+  const STEPS = 40;               // number of denoising steps
+  let mode = "forward";            // "forward": slider-driven; "gen": reverse animation
+  let tCur = 0, k = 0, pts = [], x0hat = [], acc = 0, showArrows = true;
+  const tOfStep = (i) => Math.min(0.985, 1 - i / STEPS);       // 0.985 ~ almost pure noise (a(t)~0.02)
+
+  function forwardPoints(t) { pts = data.map((p, i) => [A(t) * p[0] + S(t) * eps[i][0], A(t) * p[1] + S(t) * eps[i][1]]); x0hat = []; }
+
+  function startGen() {
+    mode = "gen"; k = 0; tCur = tOfStep(0);
+    // Start: pure Gaussian noise. New random draw each press, so each run differs.
+    pts = data.map(() => [rand.normal(), rand.normal()]);
+    x0hat = pts.map(() => null);
+    setT(tCur);
+  }
+  function genStep() {
+    // one DDIM step from t_k to t_{k+1}
+    const t = tOfStep(k), t2 = k + 1 >= STEPS ? 0 : tOfStep(k + 1);
+    const a = A(t), s = Math.max(S(t), 1e-3), a2 = A(t2), s2 = S(t2);
+    for (let i = 0; i < N; i++) {
+      const x0 = denoise(pts[i], t);
+      x0hat[i] = x0;
+      const ex = (pts[i][0] - a * x0[0]) / s, ey = (pts[i][1] - a * x0[1]) / s;
+      pts[i] = [a2 * x0[0] + s2 * ex, a2 * x0[1] + s2 * ey];
+    }
+    k++; tCur = t2; setT(tCur);
+    if (k >= STEPS) { mode = "done"; x0hat = []; }
+  }
+  function setT(t) {
+    const el = document.getElementById("difT");
+    el.value = t; document.querySelector('output[for="difT"]').textContent = t.toFixed(2);
+  }
+
+  // Equal-scale plot so the shape is not stretched (the canvas is wide).
+  function eqPlot(s, half) {
+    const tmp = new Plot(s, -1, 1, -half, half), asp = (tmp.right - tmp.left) / (tmp.bottom - tmp.top);
+    return new Plot(s, -half * asp, half * asp, -half, half);
+  }
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = eqPlot(st, 3.2), c = p.ctx;
+    p.clear(); p.axes("", "", false);
+    c.save(); p.clip();
+    // Denoiser guesses (only during generation; limited to 40 points to stay readable).
+    if (showArrows && mode === "gen") {
+      c.strokeStyle = "rgba(210,168,255,0.55)"; c.lineWidth = 1.2;
+      for (let i = 0; i < 40; i++) if (x0hat[i]) {
+        c.beginPath(); c.moveTo(p.X(pts[i][0]), p.Y(pts[i][1])); c.lineTo(p.X(x0hat[i][0]), p.Y(x0hat[i][1])); c.stroke();
+      }
+    }
+    // Colour by time: blue = clean, orange = noisy. Gives a feel for "how noisy right now".
+    const col = mix("#5fb3ff", "#ffb454", Math.min(1, tCur));
+    c.fillStyle = col;
+    for (const q of pts) { c.beginPath(); c.arc(p.X(q[0]), p.Y(q[1]), 3, 0, 7); c.fill(); }
+    c.restore();
+    const msg = mode === "gen" ? `denoising: step ${k} of ${STEPS}` : mode === "done" ? "finished: a new sample of the shape" : "forward process: adding noise";
+    document.getElementById("difRead").textContent = `${msg} · t = ${tCur.toFixed(2)} · signal weight α = ${A(tCur).toFixed(2)} · noise weight σ = ${S(tCur).toFixed(2)}`;
+  }
+
+  slider("difT", (v) => { if (mode === "gen") return; tCur = v; mode = "forward"; forwardPoints(v); draw(); }, (v) => v.toFixed(2));
+  // Slider moves by the USER stop a running generation (the slider is also moved by code during generation).
+  document.getElementById("difT").addEventListener("pointerdown", () => { mode = "forward"; });
+  document.getElementById("difT").addEventListener("input", (e) => { if (e.isTrusted) { mode = "forward"; tCur = parseFloat(e.target.value); forwardPoints(tCur); draw(); } });
+  document.getElementById("difShape").addEventListener("change", (e) => { data = shape(e.target.value); mode = "forward"; tCur = 0; setT(0); forwardPoints(0); draw(); });
+  document.getElementById("difGen").onclick = () => { startGen(); acc = 0; draw(); };
+  const arr = document.getElementById("difArrows");
+  arr.onclick = () => { showArrows = !showArrows; arr.textContent = showArrows ? "Hide denoiser arrows" : "Show denoiser arrows"; draw(); };
+  // One denoising step every 0.1 s: 40 steps = 4 s. 360 points x 360 points per step is cheap.
+  loop(canvas, (dt) => { if (mode !== "gen") return; acc += dt; if (acc < 0.1) return; acc = 0; genStep(); draw(); });
+  forwardPoints(0); draw();
+})();
+</script>
+</body>
+</html>

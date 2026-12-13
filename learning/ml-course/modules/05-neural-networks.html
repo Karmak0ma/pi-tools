@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05 · Neural networks and backpropagation</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="05">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Neural networks and backpropagation</h1>
+  <p class="subtitle">Stacking simple functions, and the chain rule that trains them.</p>
+
+  <h2>The neuron</h2>
+  <p>A <strong>neuron</strong> is a very small function. It takes several numbers in. It multiplies each by a weight, adds them up, adds a bias, and then passes the result through a fixed function <span class="m">φ</span> (phi), the <strong>activation function</strong>:</p>
+  <div class="math">a = φ( w₁x₁ + w₂x₂ + … + w<sub>n</sub>x<sub>n</sub> + b ) = φ( w·x + b )</div>
+  <p>The weights <span class="m">w</span> and the bias <span class="m">b</span> are the parameters that training changes. The first part (<span class="m">w·x + b</span>) is the same linear model from lesson 1. The activation <span class="m">φ</span> is new, and it is the important part.</p>
+
+  <h2>Why we need a nonlinearity</h2>
+  <p>Suppose we stack two layers, and the activation does nothing (<span class="m">φ(z) = z</span>). The first layer computes <span class="m">h = W₁x</span>. The second computes <span class="m">y = W₂h</span>. Put them together:</p>
+  <div class="math">y = W₂(W₁x) = (W₂W₁) x = W x</div>
+  <p>Two matrices multiplied give one matrix. The stack is only <strong>one linear layer</strong> in disguise. A hundred linear layers are not more powerful than one. A linear model cannot draw a circle, learn XOR, or recognize a face.</p>
+  <div class="callout key">The nonlinearity between the layers is what makes depth useful. Without it, a deep network collapses to a single linear map.</div>
+
+  <h2>Layers and the multi-layer perceptron</h2>
+  <p>A <strong>layer</strong> is many neurons that read the same input. In matrix form, one layer is <span class="m">h = φ(Wx + b)</span>. The matrix <span class="m">W</span> has one row for each neuron. A <strong>multi-layer perceptron</strong> (MLP) is a stack of such layers:</p>
+  <div class="math">h₁ = φ(W₁x + b₁) &nbsp;→&nbsp; h₂ = φ(W₂h₁ + b₂) &nbsp;→&nbsp; ŷ = W₃h₂ + b₃</div>
+  <p>The layers between the input and the output are the <strong>hidden layers</strong>. Their values are not data and not answers. The network invents them.</p>
+
+  <h3>Activation functions</h3>
+  <table>
+    <tr><th>Name</th><th>Formula</th><th>Shape</th><th>Where it is used</th></tr>
+    <tr><td><strong>Sigmoid</strong></td><td>1 / (1 + e<sup>−z</sup>)</td><td>S-curve from 0 to 1</td><td>Output for yes/no probabilities. Rare in hidden layers today (it saturates).</td></tr>
+    <tr><td><strong>tanh</strong></td><td>(e<sup>z</sup> − e<sup>−z</sup>) / (e<sup>z</sup> + e<sup>−z</sup>)</td><td>S-curve from −1 to 1</td><td>Older networks, recurrent networks, small problems.</td></tr>
+    <tr><td><strong>ReLU</strong></td><td>max(0, z)</td><td>Flat at 0, then a straight line</td><td>Default for many vision and tabular networks. Cheap. Slope is 1 when active.</td></tr>
+    <tr><td><strong>GELU</strong></td><td>z · Φ(z) (Φ = Gaussian CDF)</td><td>A smooth ReLU with a small dip below 0</td><td>Transformers (BERT, GPT-2/3). Variants such as SwiGLU are common in newer LLMs.</td></tr>
+  </table>
+  <div class="callout llm">Every transformer block contains an MLP, applied to each token separately. It has two layers: it expands the vector from size <span class="m">d</span> to about <span class="m">4d</span>, applies GELU (or SwiGLU), and shrinks back to <span class="m">d</span>. Roughly two thirds of the parameters of an LLM sit in these MLPs, not in attention. Everything in this lesson is the machinery inside them.</div>
+
+  <h2>Universal approximation: why this is so flexible</h2>
+  <p>A famous result says: a network with <strong>one</strong> hidden layer and enough neurons can approximate any reasonable continuous function as closely as you want. Here is the intuition for ReLU.</p>
+  <p>One ReLU neuron is a ramp: flat, then a bend, then a straight line going up. If you add several ramps with different bend positions and different heights, you get a <strong>piecewise-linear</strong> curve: many straight segments joined together. With many segments, a piecewise-linear curve can follow any smooth curve closely. Each extra ReLU adds one more bend.</p>
+
+  <h2>Figure 1: building a curve from ramps</h2>
+  <div class="figure">
+    <canvas id="reluCanvas"></canvas>
+    <div class="controls">
+      <label>number of ReLU units <input type="range" id="reluK" min="1" max="20" step="1" value="4"><output for="reluK"></output></label>
+      <label>target curve <select id="reluTarget"><option value="0">sine wave</option><option value="1">bump</option><option value="2">wiggly</option></select></label>
+      <label><input type="checkbox" id="reluShow" checked> show each ReLU unit</label>
+    </div>
+    <div class="readout-line">units: <span class="readout" id="reluN"></span> · largest error: <span class="readout" id="reluErr"></span></div>
+    <div class="caption"><b>Try:</b> start with 1 unit and increase to 20. Switch the target curve. <b>Notice:</b> the <span class="chip" style="background:#ffb454"></span>orange curve is the sum of the <span class="chip" style="background:#d2a8ff"></span>purple ramps (each scaled by its own weight). Each ramp starts bending at one purple dot on the axis. More units give more bends and a smaller error. The error falls roughly like 1/K², where K is the number of units.</div>
+  </div>
+  <div class="callout warn">The theorem says a good network <em>exists</em>. It does not say that gradient descent will <em>find</em> it, that it needs few neurons, or that it will generalize (lesson 3). In practice, <strong>deeper</strong> networks reach the same quality with far fewer neurons than one very wide layer. This is why we stack layers.</div>
+
+  <h2>Hidden layers learn features</h2>
+  <p>Each hidden neuron looks at the input from one angle. In two dimensions, one neuron draws one line (or one bend) across the plane. The next layer combines these lines into shapes: a triangle, a ring, a spiral arm. This is <strong>feature learning</strong>. We do not tell the network which features to use. It discovers the useful ones, because they reduce the loss.</p>
+  <p>In an image network, early layers find edges, middle layers find textures and parts, and late layers find objects. In an LLM, early layers tend to handle word forms and syntax, and later layers handle more abstract meaning.</p>
+
+  <h2>Figure 2: a neural network that trains in your browser</h2>
+  <p>The network below is a real MLP. It reads a point <span class="m">(x₁, x₂)</span> and outputs the probability that the point is <span style="color:#5fb3ff">blue</span> (otherwise <span style="color:#ffb454">orange</span>). The background shows the decision of the network at every position. It trains with the loss from lesson 4 (cross-entropy for two classes), the gradients from backpropagation (next section), and the Adam optimizer from lesson 2. All of this code runs in this page.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="nnCanvas" style="flex:0 0 340px"></canvas>
+      <canvas id="nnLoss"></canvas>
+    </div>
+    <div class="controls">
+      <label>data <select id="nnData"><option value="circles">circles</option><option value="xor">XOR</option><option value="spiral">spiral</option></select></label>
+      <label>hidden layers <select id="nnLayers"><option value="0">0 (linear model)</option><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></label>
+      <label>neurons per layer <input type="range" id="nnH" min="1" max="16" step="1" value="6"><output for="nnH"></output></label>
+      <label>activation <select id="nnAct"><option value="tanh">tanh</option><option value="relu">ReLU</option></select></label>
+      <button class="primary" id="nnToggle">Pause</button>
+      <button id="nnReset">Restart with new random weights</button>
+    </div>
+    <div class="readout-line">step <span class="readout" id="nnStep"></span> · loss <span class="readout" id="nnL"></span> · accuracy <span class="readout" id="nnAcc"></span> · parameters <span class="readout" id="nnP"></span></div>
+    <div class="caption"><b>Try:</b> (1) Circles with <i>0 hidden layers</i>: a linear model cannot separate a ring from its center. (2) Circles with 1 layer and 1, 2, then 4 neurons. (3) XOR. (4) The spiral needs 2–3 layers and more neurons. It may take a minute. Try ReLU as well. <b>Notice:</b> with ReLU, the boundary is made of straight pieces. With tanh it is smooth. A network that is too small stays stuck at a high loss. A larger network reaches a lower loss.</div>
+  </div>
+
+  <h2>Backpropagation</h2>
+  <p>We know how to <em>use</em> a gradient (lesson 2). We still need to <em>compute</em> it. A network can have billions of parameters. We need the gradient of the loss with respect to every one of them.</p>
+  <p>The tool is the <strong>chain rule</strong> from calculus. If <span class="m">L</span> depends on <span class="m">r</span>, and <span class="m">r</span> depends on <span class="m">w</span>, then:</p>
+  <div class="math">∂L/∂w = ∂L/∂r · ∂r/∂w</div>
+  <p>Read it as: "the effect of <span class="m">w</span> on <span class="m">L</span> is the effect of <span class="m">w</span> on <span class="m">r</span>, multiplied by the effect of <span class="m">r</span> on <span class="m">L</span>". If a computation has many steps, you multiply many of these local factors.</p>
+  <p>A computation can be drawn as a <strong>computation graph</strong>: each node is a simple operation (add, multiply, square, ReLU…). The loss is the last node. Backpropagation has two passes:</p>
+  <ol>
+    <li><strong>Forward pass.</strong> Go from the inputs to the loss. Compute and <em>store</em> the value of every node.</li>
+    <li><strong>Backward pass.</strong> Go from the loss back to the inputs. At each node, take the gradient that arrives from the right, multiply it by the node's <em>local derivative</em>, and pass the result to the left.</li>
+  </ol>
+  <p>Take the loss of a tiny model: <span class="m">L = (w·x + b − y)²</span>. Use <span class="m">x = 2</span>, <span class="m">y = 5</span>, and start with <span class="m">w = 1.5</span>, <span class="m">b = 0.5</span>.</p>
+  <table>
+    <tr><th>Step</th><th>Operation</th><th>Value</th><th>Local derivative</th></tr>
+    <tr><td>forward</td><td><span class="m">a = w·x</span></td><td>3.0</td><td>∂a/∂w = x = 2, &nbsp;∂a/∂x = w</td></tr>
+    <tr><td>forward</td><td><span class="m">z = a + b</span></td><td>3.5</td><td>∂z/∂a = 1, &nbsp;∂z/∂b = 1</td></tr>
+    <tr><td>forward</td><td><span class="m">r = z − y</span></td><td>−1.5</td><td>∂r/∂z = 1</td></tr>
+    <tr><td>forward</td><td><span class="m">L = r²</span></td><td>2.25</td><td>∂L/∂r = 2r = −3</td></tr>
+  </table>
+  <p>Backward: <span class="m">∂L/∂r = −3</span>. Then <span class="m">∂L/∂z = −3 · 1 = −3</span>. Then <span class="m">∂L/∂b = −3 · 1 = −3</span> and <span class="m">∂L/∂a = −3</span>. Finally <span class="m">∂L/∂w = ∂L/∂a · x = −3 · 2 = −6</span>. The negative sign means: "increase <span class="m">w</span> to reduce the loss". This is correct, because the prediction 3.5 is too low. Now see it in the figure.</p>
+
+  <h2>Figure 3: forward and backward on a graph</h2>
+  <div class="figure">
+    <canvas id="graphCanvas"></canvas>
+    <div class="controls">
+      <button class="primary" id="gStep">Step ▶</button>
+      <button id="gReset">Reset</button>
+      <button id="gUpdate">Gradient step (η = 0.1)</button>
+      <label>w <input type="range" id="gW" min="-1" max="4" step="0.05" value="1.5"><output for="gW"></output></label>
+      <label>b <input type="range" id="gB" min="-2" max="4" step="0.05" value="0.5"><output for="gB"></output></label>
+    </div>
+    <div class="readout-line" id="gMsg" style="min-height:3.2em;white-space:normal"></div>
+    <div class="caption"><b>Try:</b> press "Step" nine times. Blue numbers are values from the forward pass. Red numbers are gradients from the backward pass. Then press "Gradient step" and run the passes again. <b>Notice:</b> the loss gets smaller. Change <i>w</i> with the slider and watch the gradients change: they are zero when the prediction is exactly right.</div>
+  </div>
+
+  <div class="callout key">One backward pass gives the gradient for <strong>all</strong> parameters at once. It costs about the same as two forward passes. The alternative, nudging each parameter and measuring the change in loss, would need one full forward pass <em>per parameter</em>: billions of passes. Backpropagation is what makes training large networks possible.</div>
+
+  <h3>Automatic differentiation</h3>
+  <p>Nobody writes the backward pass by hand today. Frameworks such as <strong>PyTorch</strong> and <strong>JAX</strong> do <strong>automatic differentiation</strong> ("autodiff"). Every basic operation (add, matmul, softmax, ReLU…) knows its own local derivative. When you run the forward code, PyTorch records the graph. When you call <code>loss.backward()</code>, it walks the graph backwards and applies the chain rule. JAX does the same by transforming the function (<code>jax.grad</code>). You only write the forward pass. This is exact, not an approximation like numerical differences.</p>
+  <div class="callout llm">The backward pass needs the values from the forward pass. So training must <strong>store the activations</strong> of every layer. For an LLM with a long context, this memory is often bigger than the weights. One trick is <em>activation checkpointing</em>: store only some activations and recompute the others during the backward pass. It trades extra compute for less memory.</div>
+
+  <h2>Vanishing and exploding gradients</h2>
+  <p>The backward pass <strong>multiplies</strong> one local derivative per layer. In a deep network, this is a long product. A product of many numbers is dangerous:</p>
+  <ul>
+    <li>If each factor is a little below 1, the product goes to zero. The early layers get almost no gradient and do not learn. This is the <strong>vanishing gradient</strong>. The sigmoid is a bad case: its slope is at most 0.25. After 20 layers, the product is at most <span class="m">0.25²⁰ ≈ 10⁻¹²</span>.</li>
+    <li>If each factor is a little above 1, the product grows without limit. The updates become huge and the loss becomes <code>NaN</code>. This is the <strong>exploding gradient</strong>.</li>
+  </ul>
+  <p>Four tools keep the factors close to 1:</p>
+  <ul>
+    <li><strong>Good activations.</strong> ReLU and GELU have a slope near 1 for positive inputs. They do not saturate there.</li>
+    <li><strong>Careful initialization.</strong> Start the weights with a random scale that keeps the signal size stable from layer to layer. Xavier and He initialization set the weight variance to about <span class="m">1/n</span> or <span class="m">2/n</span>, where <span class="m">n</span> is the number of inputs of the layer. Weights that start too large or too small make the signal explode or vanish at step 0.</li>
+    <li><strong>Normalization.</strong> <strong>LayerNorm</strong> rescales the vector of each example: subtract the mean over its features, divide by their standard deviation, then apply a learned scale and shift. This keeps the size of the activations stable, whatever the layers before did. (BatchNorm does something similar across a batch, and is common in image models.)</li>
+    <li><strong>Residual connections.</strong> Instead of <span class="m">y = F(x)</span>, compute <span class="m">y = x + F(x)</span>. The derivative is <span class="m">∂y/∂x = 1 + ∂F/∂x</span>. The "1" gives the gradient a direct path to the early layers, like a highway, even if <span class="m">F</span> has a tiny gradient.</li>
+  </ul>
+  <div class="callout llm">A transformer block is built from exactly these tools. It is <span class="m">x → x + Attention(LayerNorm(x))</span>, followed by <span class="m">x → x + MLP(LayerNorm(x))</span>. The residual path lets very deep stacks (80–120 layers) train. The LayerNorm keeps the size of values stable. Careful initialization, warmup (lesson 2) and gradient clipping complete the recipe. When you hear that "transformers are easy to scale", this is a large part of why.</div>
+
+  <h2>Depth versus width</h2>
+  <p><strong>Width</strong> is the number of neurons in a layer. <strong>Depth</strong> is the number of layers.</p>
+  <ul>
+    <li>A wider layer gives more features at the same level of abstraction.</li>
+    <li>A deeper network builds features out of features: edges, then shapes, then objects. Some functions need exponentially many neurons in a shallow network, but only a few in a deep one.</li>
+    <li>Deeper networks are harder to train (the problems above), and they are slower, because the layers run one after the other.</li>
+  </ul>
+  <p>In practice, you scale both together. LLM families grow width and depth in a fixed ratio, with rules of thumb found by experiment. Compare the two in figure 2: for the spiral, increase the width first, then try adding layers.</p>
+  <div class="callout industry">For tabular industrial data (sensor tables, process logs), a small MLP with 2–3 layers is usually enough. Gradient-boosted trees (lesson 6) often match or beat it. Deeper, specialized networks pay off for images, sequences, and signals, where the structure of the data helps (lesson 7).</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>A neuron is a weighted sum followed by a nonlinearity. Without the nonlinearity, any stack of layers collapses to one linear map.</li>
+      <li>An MLP stacks layers. With enough ReLU units, it can build any piecewise-linear shape, so it can approximate any reasonable function.</li>
+      <li>Hidden layers learn useful features from data. We do not design them by hand.</li>
+      <li>Backpropagation is the chain rule on the computation graph: a forward pass stores values, a backward pass multiplies local derivatives. One pass gives all gradients.</li>
+      <li>Autodiff (PyTorch, JAX) does this for you for any code you write.</li>
+      <li>Deep networks need care: good activations, initialization, LayerNorm and residual connections keep gradients healthy. Transformer blocks combine all of them.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: a piecewise-linear curve as a SUM OF RELU UNITS.
+ * This is the constructive proof of universal approximation, done
+ * numerically: pick K+1 equally spaced knots x_0..x_K on the target f,
+ * connect them with straight segments, and note that such a curve equals
+ *     g(x) = f(x_0) + Σ_k c_k · ReLU(x − x_k),   k = 0..K-1
+ * where c_k = (slope of segment k) − (slope of segment k−1), and the slope
+ * "before" the first segment is 0. Each ReLU switches on at its knot and
+ * adds exactly the change of slope there. So a one-hidden-layer ReLU net
+ * with K units CAN draw this curve; no training is needed in this figure.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("reluCanvas");
+  const X0 = -3, X1 = 3;
+  const targets = [
+    (x) => 1.6 * Math.sin(1.4 * x),
+    (x) => 2.2 * Math.exp(-x * x * 0.8) - 1,
+    (x) => 0.9 * Math.sin(2.6 * x) + 0.45 * x,
+  ];
+  let K = 4, tIdx = 0, showUnits = true;
+
+  /** Returns {bias, knots, coefs} for the current target and K. */
+  function build() {
+    const f = targets[tIdx], knots = [], ys = [];
+    for (let i = 0; i <= K; i++) { knots.push(X0 + (X1 - X0) * i / K); ys.push(f(knots[i])); }
+    const coefs = []; let prev = 0;
+    for (let k = 0; k < K; k++) {
+      const slope = (ys[k + 1] - ys[k]) / (knots[k + 1] - knots[k]);
+      coefs.push(slope - prev); prev = slope;
+    }
+    return { bias: ys[0], knots: knots.slice(0, K), coefs };
+  }
+  const relu = (z) => Math.max(0, z);
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const net = build();
+    const g = (x) => net.coefs.reduce((s, c, k) => s + c * relu(x - net.knots[k]), net.bias);
+    const p = new Plot(st, X0, X1, -3, 3);
+    p.clear(); p.axes("x", "y");
+    const c = p.ctx;
+    if (showUnits) {
+      // Individual units, raised by the bias so they sit in the same range as g.
+      // Thin and translucent: they are explanation, not the result.
+      for (let k = 0; k < K; k++) {
+        c.globalAlpha = 0.55;
+        p.func((x) => net.bias + net.coefs[k] * relu(x - net.knots[k]), C.purple, 1.3, 120);
+        c.globalAlpha = 1;
+      }
+      for (let k = 0; k < K; k++) p.dot(net.knots[k], -3, C.purple, 3.5);
+    }
+    p.func(targets[tIdx], C.blue, 2, 300);
+    p.func(g, C.orange, 3, 300);
+    c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillStyle = C.blue; c.fillText("target curve", p.left + 8, p.top + 4);
+    c.fillStyle = C.orange; c.fillText("sum of ReLU units", p.left + 8, p.top + 20);
+    if (showUnits) { c.fillStyle = C.purple; c.fillText("single ReLU units (shifted by the bias)", p.left + 8, p.top + 36); }
+    let err = 0;
+    for (let i = 0; i <= 300; i++) { const x = X0 + (X1 - X0) * i / 300; err = Math.max(err, Math.abs(g(x) - targets[tIdx](x))); }
+    document.getElementById("reluN").textContent = K;
+    document.getElementById("reluErr").textContent = err.toFixed(3);
+  }
+  slider("reluK", (v) => { K = v; draw(); }, (v) => String(v));
+  document.getElementById("reluTarget").onchange = (e) => { tIdx = +e.target.value; draw(); };
+  document.getElementById("reluShow").onchange = (e) => { showUnits = e.target.checked; draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: a small MLP classifier, forward and backward written by hand.
+ *
+ * Design choices (why):
+ *  - Plain Float64Arrays and loops, no library: the point of the figure is
+ *    that backprop is a few lines of arithmetic, and the reader can read it.
+ *  - Full-batch Adam on 200 points: converges quickly and smoothly, so the
+ *    boundary visibly "grows" without the SGD noise of lesson 2.
+ *  - Output = sigmoid, loss = binary cross-entropy. For this pair the
+ *    gradient w.r.t. the output logit is simply (p - y) (lesson 4), which
+ *    keeps the backward code short.
+ *  - Inputs are the raw (x1, x2). No hand-made features, so the network
+ *    has to learn them: that is the "feature learning" the text talks about.
+ */
+(function () {
+  const { setupCanvas, Plot, C, rng, loop, mix } = ML;
+  const canvas = document.getElementById("nnCanvas"), lossCanvas = document.getElementById("nnLoss");
+  const $ = (id) => document.getElementById(id);
+
+  // ---------------- data ----------------
+  // Class 1 = blue, class 0 = orange. 200 points per dataset.
+  let X = [], Y = [];
+  function makeData(kind) {
+    const r = rng(3); X = []; Y = [];
+    const add = (x, y, c) => { X.push([x, y]); Y.push(c); };
+    if (kind === "circles") {
+      for (let i = 0; i < 100; i++) {
+        let a = r.range(0, 2 * Math.PI), q = 0.55 * Math.sqrt(r());   // inner disc, uniform in area
+        add(q * Math.cos(a), q * Math.sin(a), 1);
+        a = r.range(0, 2 * Math.PI); q = r.range(0.9, 1.25);           // outer ring
+        add(q * Math.cos(a), q * Math.sin(a), 0);
+      }
+    } else if (kind === "xor") {
+      // Quadrants 1 and 3 are blue, 2 and 4 orange. A small gap near the axes keeps it learnable.
+      while (X.length < 200) {
+        const x = r.range(-1.3, 1.3), y = r.range(-1.3, 1.3);
+        if (Math.abs(x) < 0.12 || Math.abs(y) < 0.12) continue;
+        add(x, y, x * y > 0 ? 1 : 0);
+      }
+    } else {
+      // Two interleaved spiral arms, 1.5 turns each.
+      for (let k = 0; k < 2; k++) for (let i = 0; i < 100; i++) {
+        const t = i / 99, rad = 0.12 + 1.15 * t, ang = t * 3 * Math.PI + k * Math.PI;
+        add(rad * Math.cos(ang) + 0.05 * r.normal(), rad * Math.sin(ang) + 0.05 * r.normal(), k);
+      }
+    }
+  }
+
+  // ---------------- network ----------------
+  let net = null, act = "tanh", step = 0, history = [], lastAcc = 0, lastLoss = 0.7, seed = 1;
+  const phi = (z) => (act === "tanh" ? Math.tanh(z) : Math.max(0, z));
+  // Derivative written in terms of the OUTPUT a = phi(z), so we only need to store a.
+  const dphi = (a) => (act === "tanh" ? 1 - a * a : a > 0 ? 1 : 0);
+
+  function initNet() {
+    const nHid = +$("nnLayers").value, H = +$("nnH").value;
+    const sizes = [2, ...Array(nHid).fill(H), 1];
+    const r = rng(seed);
+    const layers = [];
+    for (let l = 0; l < sizes.length - 1; l++) {
+      const nin = sizes[l], nout = sizes[l + 1], last = l === sizes.length - 2;
+      // Xavier-style scale for tanh, He-style for ReLU (see "vanishing gradients" in the text):
+      // keeps the size of the signal stable from layer to layer.
+      const scale = Math.sqrt((act === "relu" && !last ? 2 : 1) / nin);
+      const W = new Float64Array(nout * nin).map(() => r.normal() * scale);
+      const z = (n) => new Float64Array(n);
+      layers.push({ nin, nout, W, b: z(nout), gW: z(nout * nin), gb: z(nout),
+        mW: z(nout * nin), vW: z(nout * nin), mb: z(nout), vb: z(nout) });
+    }
+    // A[l] = activations that enter layer l (A[0] is the input); D[l] = gradient at the output of layer l.
+    const A = sizes.map((n) => new Float64Array(n));
+    const D = layers.map((L) => new Float64Array(L.nout));
+    net = { layers, A, D, t: 0, nParams: layers.reduce((s, L) => s + L.W.length + L.b.length, 0) };
+    step = 0; history = [];
+    $("nnP").textContent = net.nParams;
+  }
+
+  /** Forward pass for one point. Returns P(class 1). */
+  function forward(x1, x2) {
+    const { layers, A } = net;
+    A[0][0] = x1; A[0][1] = x2;
+    for (let l = 0; l < layers.length; l++) {
+      const L = layers[l], inp = A[l], out = A[l + 1], last = l === layers.length - 1;
+      for (let o = 0; o < L.nout; o++) {
+        let s = L.b[o];
+        for (let i = 0; i < L.nin; i++) s += L.W[o * L.nin + i] * inp[i];
+        out[o] = last ? s : phi(s);            // the last layer stays linear: a logit
+      }
+    }
+    return 1 / (1 + Math.exp(-A[layers.length][0]));
+  }
+
+  /** One full-batch training step: forward, backward, Adam update. */
+  function trainStep() {
+    const { layers, A, D } = net, n = X.length;
+    for (const L of layers) { L.gW.fill(0); L.gb.fill(0); }
+    let loss = 0, correct = 0;
+    for (let s = 0; s < n; s++) {
+      const p = forward(X[s][0], X[s][1]), y = Y[s];
+      loss -= y ? Math.log(Math.max(p, 1e-9)) : Math.log(Math.max(1 - p, 1e-9));
+      if ((p > 0.5) === (y === 1)) correct++;
+      // ---- backward pass ----
+      D[layers.length - 1][0] = p - y;         // dLoss/dlogit for sigmoid + cross-entropy
+      for (let l = layers.length - 1; l >= 0; l--) {
+        const L = layers[l], inp = A[l], d = D[l];
+        for (let o = 0; o < L.nout; o++) {
+          L.gb[o] += d[o];
+          for (let i = 0; i < L.nin; i++) L.gW[o * L.nin + i] += d[o] * inp[i];   // dL/dW = delta * input
+        }
+        if (l > 0) {                           // send the gradient to the layer below
+          const dl = D[l - 1];
+          for (let i = 0; i < L.nin; i++) {
+            let g = 0;
+            for (let o = 0; o < L.nout; o++) g += L.W[o * L.nin + i] * d[o];      // chain rule through W
+            dl[i] = g * dphi(inp[i]);                                              // ...and through the activation
+          }
+        }
+      }
+    }
+    // Adam update (lesson 2), learning rate 0.02. Gradients are averaged over the batch.
+    net.t++;
+    const lr = 0.02, b1 = 0.9, b2 = 0.999, c1 = 1 - Math.pow(b1, net.t), c2 = 1 - Math.pow(b2, net.t);
+    const upd = (P, G, M, V) => {
+      for (let k = 0; k < P.length; k++) {
+        const g = G[k] / n;
+        M[k] = b1 * M[k] + (1 - b1) * g; V[k] = b2 * V[k] + (1 - b2) * g * g;
+        P[k] -= lr * (M[k] / c1) / (Math.sqrt(V[k] / c2) + 1e-8);
+      }
+    };
+    for (const L of layers) { upd(L.W, L.gW, L.mW, L.vW); upd(L.b, L.gb, L.mb, L.vb); }
+    step++; lastLoss = loss / n; lastAcc = correct / n;
+    history.push(lastLoss);
+  }
+
+  // ---------------- drawing ----------------
+  const G = 40;                                   // heatmap grid: 40×40 = 1600 forward passes per frame
+  const off = document.createElement("canvas"); off.width = G; off.height = G;
+  const og = off.getContext("2d"), img = og.createImageData(G, G);
+  const bg = parseInt(C.bg.slice(1), 16);
+  const orange = parseInt(C.orange.slice(1), 16), blue = parseInt(C.blue.slice(1), 16);
+  const R = 1.5;                                  // plot covers [-R, R]²
+
+  const st = setupCanvas(canvas, draw), st2 = setupCanvas(lossCanvas, drawLoss);
+  function draw() {
+    const p = new Plot(st, -R, R, -R, R, 8);
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const x = -R + (i + 0.5) / G * 2 * R, y = R - (j + 0.5) / G * 2 * R;
+      const pr = forward(x, y);
+      // Blend orange→blue by probability, then fade 45% toward the page
+      // background so the data points stay readable on top.
+      const k = (j * G + i) * 4, t = 0.55;
+      for (let ch = 0; ch < 3; ch++) {
+        const sh = 16 - 8 * ch;
+        const a = (orange >> sh) & 255, b = (blue >> sh) & 255, g0 = (bg >> sh) & 255;
+        img.data[k + ch] = ((a * (1 - pr) + b * pr) * t + g0 * (1 - t));
+      }
+      img.data[k + 3] = 255;
+    }
+    og.putImageData(img, 0, 0);
+    const c = p.ctx;
+    c.clearRect(0, 0, st.w, st.h);
+    c.imageSmoothingEnabled = true;
+    c.drawImage(off, p.left, p.top, p.right - p.left, p.bottom - p.top);
+    // Faint zero axes for orientation.
+    c.strokeStyle = "rgba(255,255,255,0.15)"; c.beginPath();
+    c.moveTo(p.X(0), p.top); c.lineTo(p.X(0), p.bottom); c.moveTo(p.left, p.Y(0)); c.lineTo(p.right, p.Y(0)); c.stroke();
+    for (let s = 0; s < X.length; s++) p.dot(X[s][0], X[s][1], Y[s] ? C.blue : C.orange, 3.5, "#fff");
+    $("nnStep").textContent = step; $("nnL").textContent = lastLoss.toFixed(3);
+    $("nnAcc").textContent = (lastAcc * 100).toFixed(0) + "%";
+  }
+  function drawLoss() {
+    const maxX = Math.max(300, step);
+    const p = new Plot(st2, 0, maxX, 0, 0.8);
+    p.clear(); p.axes("step", "training loss");
+    if (history.length > 1) {
+      // Thin the series to ≤ 400 points: enough for the eye, cheap to draw.
+      const stride = Math.max(1, Math.floor(history.length / 400)), xs = [], ys = [];
+      for (let i = 0; i < history.length; i += stride) { xs.push(i + 1); ys.push(Math.min(0.8, history[i])); }
+      p.line(xs, ys, C.green, 2.5);
+    }
+    // Reference: the loss of a model that always says 50% is ln 2 = 0.693.
+    const c = p.ctx;
+    c.setLineDash([4, 4]); c.strokeStyle = C.dim; c.beginPath(); c.moveTo(p.left, p.Y(0.693)); c.lineTo(p.right, p.Y(0.693)); c.stroke(); c.setLineDash([]);
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "right"; c.fillText("guessing (ln 2)", p.right - 4, p.Y(0.693) - 4);
+  }
+
+  // ---------------- control flow ----------------
+  let running = true;
+  loop(canvas, () => {
+    // Stop after 5000 steps: the loss is flat by then, and it keeps CPU use and the history array bounded.
+    if (running && step >= 5000) { running = false; $("nnToggle").textContent = "Done (restart to run again)"; }
+    if (running) for (let k = 0; k < 6; k++) trainStep();   // 6 steps per frame ≈ 360 steps/s
+    draw(); drawLoss();
+  });
+  function restart() { seed++; initNet(); running = true; $("nnToggle").textContent = "Pause"; draw(); drawLoss(); }
+  $("nnData").onchange = (e) => { makeData(e.target.value); restart(); };
+  $("nnLayers").onchange = restart;
+  $("nnAct").onchange = (e) => { act = e.target.value; restart(); };
+  ML.slider("nnH", () => { if (net) restart(); }, (v) => String(v));
+  $("nnReset").onclick = restart;
+  $("nnToggle").onclick = (e) => { if (step >= 5000) return; running = !running; e.target.textContent = running ? "Pause" : "Resume"; };
+  makeData("circles"); initNet(); draw(); drawLoss();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: computation graph of L = (w·x + b − y)², with a step button.
+ * Teaching goal: make the two passes concrete. Forward fills in blue
+ * values left to right; backward fills in red gradients right to left, each
+ * one = (gradient arriving from the right) × (local derivative of the node).
+ * Stages 1–4 = forward, 5–9 = backward. Nodes carry the stage at which
+ * their value / gradient becomes visible.
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("graphCanvas");
+  const X = 2, Y = 5, ETA = 0.1;
+  let w = 1.5, b = 0.5, stage = 0;
+
+  // Compute every value and gradient from the current w and b.
+  function calc() {
+    const a = w * X, z = a + b, r = z - Y, L = r * r;
+    const gL = 1, gr = 2 * r * gL, gz = gr, ga = gz, gb = gz, gw = ga * X;
+    return { a, z, r, L, gL, gr, gz, ga, gb, gw };
+  }
+  // fv = stage when the forward value appears (0 = always),
+  // gv = stage when the gradient appears (null = no gradient shown).
+  const nodes = [
+    { id: "w", name: "w", cx: 0.08, cy: 0.22, kind: "param", fv: 0, gv: 9, val: (v) => w, grad: (v) => v.gw },
+    { id: "x", name: "x", cx: 0.08, cy: 0.55, kind: "data", fv: 0, gv: null, val: () => X },
+    { id: "b", name: "b", cx: 0.30, cy: 0.85, kind: "param", fv: 0, gv: 8, val: () => b, grad: (v) => v.gb },
+    { id: "a", name: "a = w·x", sym: "a", cx: 0.30, cy: 0.38, kind: "op", fv: 1, gv: 8, val: (v) => v.a, grad: (v) => v.ga },
+    { id: "z", name: "z = a + b", sym: "z", cx: 0.52, cy: 0.55, kind: "op", fv: 2, gv: 7, val: (v) => v.z, grad: (v) => v.gz },
+    { id: "y", name: "y", cx: 0.52, cy: 0.85, kind: "data", fv: 0, gv: null, val: () => Y },
+    { id: "r", name: "r = z − y", sym: "r", cx: 0.73, cy: 0.55, kind: "op", fv: 3, gv: 6, val: (v) => v.r, grad: (v) => v.gr },
+    { id: "L", name: "L = r²", sym: "L", cx: 0.92, cy: 0.55, kind: "op", fv: 4, gv: 5, val: (v) => v.L, grad: (v) => v.gL },
+  ];
+  const edges = [["w", "a"], ["x", "a"], ["a", "z"], ["b", "z"], ["z", "r"], ["y", "r"], ["r", "L"]];
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+  const f2 = (v) => v.toFixed(2);
+  function message(v) {
+    return [
+      "Start. <b>w</b> and <b>b</b> (orange border) are parameters. <b>x</b> and <b>y</b> are data. Press Step to run the <b>forward pass</b>.",
+      `Forward 1: a = w·x = ${f2(w)} × ${X} = <b style="color:#5fb3ff">${f2(v.a)}</b>.`,
+      `Forward 2: z = a + b = ${f2(v.a)} + ${f2(b)} = <b style="color:#5fb3ff">${f2(v.z)}</b>. This is the prediction ŷ.`,
+      `Forward 3: r = z − y = ${f2(v.z)} − ${Y} = <b style="color:#5fb3ff">${f2(v.r)}</b>. This is the error.`,
+      `Forward 4: L = r² = <b style="color:#5fb3ff">${f2(v.L)}</b>. The forward pass is done. Next: the <b>backward pass</b>, from L back to w and b.`,
+      `Backward 1: the gradient of L with respect to itself is <b style="color:#ff7b72">1</b>. This starts the backward pass.`,
+      `Backward 2: L = r², local derivative 2r = ${f2(2 * v.r)}. So ∂L/∂r = 1 × 2r = <b style="color:#ff7b72">${f2(v.gr)}</b>.`,
+      `Backward 3: r = z − y, local derivative ∂r/∂z = 1. So ∂L/∂z = ${f2(v.gr)} × 1 = <b style="color:#ff7b72">${f2(v.gz)}</b>.`,
+      `Backward 4: z = a + b. A "+" node passes the gradient unchanged to both inputs: ∂L/∂a = ∂L/∂b = <b style="color:#ff7b72">${f2(v.gz)}</b>.`,
+      `Backward 5: a = w·x, local derivative ∂a/∂w = x = ${X}. So ∂L/∂w = ${f2(v.ga)} × ${X} = <b style="color:#ff7b72">${f2(v.gw)}</b>. Done: we have the gradient for both parameters. A gradient step moves them against it.`,
+    ][stage];
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const { ctx: c, w: W, h: H } = st;
+    const v = calc();
+    c.clearRect(0, 0, W, H);
+    const bw = Math.min(118, W * 0.15), bh = 74;
+    const pos = (n) => ({ x: n.cx * W, y: n.cy * H });
+    // Edges first, so boxes sit on top. Blue = forward value has flowed through,
+    // red (offset, arrow pointing back) = gradient has flowed back.
+    for (const [from, to] of edges) {
+      const A = byId[from], B = byId[to], pa = pos(A), pb = pos(B);
+      const x1 = pa.x + bw / 2, y1 = pa.y, x2 = pb.x - bw / 2, y2 = pb.y;
+      const fwdOn = stage >= B.fv && B.fv > 0;
+      c.strokeStyle = fwdOn ? C.blue : C.border; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+      arrow(c, x1, y1, x2, y2, fwdOn ? C.blue : C.border);
+      if (A.gv !== null && stage >= A.gv) {            // gradient has reached the source node
+        c.strokeStyle = C.red; c.lineWidth = 1.5; c.setLineDash([5, 3]);
+        c.beginPath(); c.moveTo(x2, y2 + 7); c.lineTo(x1, y1 + 7); c.stroke(); c.setLineDash([]);
+        arrow(c, x2, y2 + 7, x1, y1 + 7, C.red);
+      }
+    }
+    for (const n of nodes) {
+      const p = pos(n), x = p.x - bw / 2, y = p.y - bh / 2;
+      c.fillStyle = C.bg; c.strokeStyle = n.kind === "param" ? C.orange : n.kind === "data" ? C.dim : C.border; c.lineWidth = n.kind === "op" ? 1.5 : 2;
+      c.beginPath(); c.roundRect(x, y, bw, bh, 8); c.fill(); c.stroke();
+      c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillStyle = C.dim; c.font = "12px system-ui";
+      c.fillText(n.name + (n.kind === "param" ? "  (parameter)" : n.kind === "data" ? "  (data)" : ""), p.x, y + 13);
+      if (stage >= n.fv) { c.fillStyle = C.blue; c.font = "bold 16px system-ui"; c.fillText(f2(n.val(v)), p.x, y + 38); }
+      if (n.gv !== null && stage >= n.gv) {
+        c.fillStyle = C.red; c.font = "13px system-ui";
+        c.fillText("∂L/∂" + (n.sym || n.name) + " = " + f2(n.grad(v)), p.x, y + 60);
+      }
+    }
+    c.fillStyle = C.dim; c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillStyle = C.blue; c.fillText("■ forward value", 12, H - 44);
+    c.fillStyle = C.red; c.fillText("■ backward gradient", 12, H - 26);
+    document.getElementById("gMsg").innerHTML = message(v);
+  }
+  function arrow(c, x1, y1, x2, y2, col) {
+    const a = Math.atan2(y2 - y1, x2 - x1);
+    c.fillStyle = col; c.beginPath();
+    c.moveTo(x2, y2); c.lineTo(x2 - 8 * Math.cos(a - 0.4), y2 - 8 * Math.sin(a - 0.4)); c.lineTo(x2 - 8 * Math.cos(a + 0.4), y2 - 8 * Math.sin(a + 0.4)); c.fill();
+  }
+
+  const wEl = slider("gW", (val) => { w = val; draw(); }, (val) => val.toFixed(2));
+  const bEl = slider("gB", (val) => { b = val; draw(); }, (val) => val.toFixed(2));
+  document.getElementById("gStep").onclick = () => { stage = Math.min(9, stage + 1); draw(); };
+  document.getElementById("gReset").onclick = () => { stage = 0; draw(); };
+  document.getElementById("gUpdate").onclick = () => {
+    // One real gradient-descent step using the gradients shown in the graph.
+    const v = calc(); w -= ETA * v.gw; b -= ETA * v.gb; stage = 0;
+    wEl.value = w; bEl.value = b;
+    document.querySelector('output[for="gW"]').textContent = w.toFixed(2);
+    document.querySelector('output[for="gB"]').textContent = b.toFixed(2);
+    draw();
+  };
+  draw();
+})();
+</script>
+</body>
+</html>

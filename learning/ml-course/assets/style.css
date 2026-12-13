@@ -1,0 +1,246 @@
+/*
+ * Shared style for the whole course.
+ *
+ * Design intent:
+ * - One file, no build step, no external fonts. The course must open
+ *   directly from disk (file://) and work offline.
+ * - A dark, low-contrast background makes the canvas animations stand out,
+ *   because the animations carry most of the intuition.
+ * - The color variables below are ALSO read by course.js (via
+ *   getComputedStyle) so that the canvas drawings and the text use the
+ *   same palette. If you change a color here, the plots follow.
+ */
+:root {
+  --bg: #0f1218;
+  --bg-soft: #161b24;
+  --bg-card: #1b212c;
+  --border: #2a3242;
+  --text: #dfe5ee;
+  --text-dim: #9aa6b8;
+  --accent: #5fb3ff;     /* main data / model color */
+  --accent-2: #ffb454;   /* second series, highlights */
+  --accent-3: #7ee787;   /* "good" / training / success */
+  --accent-4: #ff7b72;   /* "bad" / error / test loss */
+  --accent-5: #d2a8ff;   /* extra series */
+  --radius: 10px;
+  --sidebar-w: 270px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.65;
+}
+
+/* ---------- Layout: fixed sidebar + readable content column ---------- */
+
+#sidebar {
+  position: fixed;
+  top: 0; left: 0; bottom: 0;
+  width: var(--sidebar-w);
+  overflow-y: auto;
+  background: var(--bg-soft);
+  border-right: 1px solid var(--border);
+  padding: 20px 16px 40px;
+  font-size: 14px;
+}
+#sidebar .brand {
+  display: block;
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--text);
+  text-decoration: none;
+  margin-bottom: 18px;
+}
+#sidebar .part {
+  margin: 18px 0 6px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  font-size: 11px;
+}
+#sidebar a.mod {
+  display: block;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--text-dim);
+  text-decoration: none;
+}
+#sidebar a.mod:hover { background: var(--bg-card); color: var(--text); }
+#sidebar a.mod.active { background: var(--bg-card); color: var(--accent); font-weight: 600; }
+#sidebar a.mod .num { display: inline-block; width: 24px; opacity: .6; }
+
+main {
+  margin-left: var(--sidebar-w);
+  padding: 40px 48px 80px;
+  max-width: calc(var(--sidebar-w) + 900px);
+}
+main > * { max-width: 860px; }
+
+@media (max-width: 900px) {
+  #sidebar { position: static; width: auto; border-right: none; border-bottom: 1px solid var(--border); }
+  main { margin-left: 0; padding: 24px 18px 60px; }
+}
+
+/* ---------- Typography ---------- */
+
+h1 { font-size: 2.1em; line-height: 1.2; margin: 0 0 .2em; }
+h2 { font-size: 1.45em; margin: 2.2em 0 .6em; padding-top: .4em; border-top: 1px solid var(--border); }
+h3 { font-size: 1.15em; margin: 1.6em 0 .4em; color: var(--accent); }
+.subtitle { color: var(--text-dim); font-size: 1.1em; margin-bottom: 2em; }
+a { color: var(--accent); }
+strong { color: #fff; }
+code { font-family: var(--mono); font-size: .9em; background: var(--bg-card); padding: 1px 5px; border-radius: 4px; }
+ul, ol { padding-left: 1.4em; }
+li { margin: .25em 0; }
+hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }
+
+/* Math is written in plain HTML (no MathJax) so the course works offline.
+   .math centers a formula on its own line; .m is an inline formula. */
+.math {
+  display: block;
+  text-align: center;
+  font-family: "Cambria Math", "STIX Two Math", Georgia, serif;
+  font-size: 1.2em;
+  margin: 1em 0;
+  padding: .6em;
+  background: var(--bg-soft);
+  border-radius: var(--radius);
+}
+.m { font-family: "Cambria Math", "STIX Two Math", Georgia, serif; font-style: italic; }
+
+/* ---------- Callout boxes ---------- */
+/* Each kind has one job, so the reader learns to scan for them:
+   .key = the one idea to remember, .intuition = an analogy,
+   .warn = a common mistake, .industry = a real-world use. */
+.callout {
+  border-left: 4px solid var(--accent);
+  background: var(--bg-card);
+  padding: 12px 16px;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  margin: 1.4em 0;
+}
+.callout::before { display: block; font-weight: 700; font-size: .8em; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+.callout.key { border-color: var(--accent); }
+.callout.key::before { content: "Key idea"; color: var(--accent); }
+.callout.intuition { border-color: var(--accent-5); }
+.callout.intuition::before { content: "Intuition"; color: var(--accent-5); }
+.callout.warn { border-color: var(--accent-4); }
+.callout.warn::before { content: "Common mistake"; color: var(--accent-4); }
+.callout.industry { border-color: var(--accent-2); }
+.callout.industry::before { content: "In industry"; color: var(--accent-2); }
+.callout.llm { border-color: var(--accent-3); }
+.callout.llm::before { content: "Link to LLMs"; color: var(--accent-3); }
+
+/* ---------- Interactive figures ---------- */
+
+.figure {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin: 1.6em 0;
+}
+.figure canvas {
+  display: block;
+  width: 100%;
+  height: 340px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+.figure canvas.short { height: 240px; }
+.figure canvas.tall { height: 440px; }
+.figure .caption { color: var(--text-dim); font-size: .9em; margin-top: 10px; }
+.figure .caption b { color: var(--text); }
+.figure .row { display: flex; gap: 12px; flex-wrap: wrap; }
+.figure .row > canvas { flex: 1 1 300px; min-width: 0; }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: .9em;
+}
+.controls label { display: flex; align-items: center; gap: 8px; color: var(--text-dim); }
+.controls input[type=range] { width: 140px; accent-color: var(--accent); }
+.controls output, .readout { font-family: var(--mono); color: var(--text); min-width: 3.5em; display: inline-block; }
+.readout-line { font-family: var(--mono); font-size: .85em; color: var(--text-dim); margin-top: 8px; }
+
+button {
+  background: var(--bg-soft);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font: inherit;
+  font-size: .9em;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); color: #0b1020; border-color: var(--accent); font-weight: 600; }
+select { background: var(--bg-soft); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font: inherit; font-size: .9em; }
+
+/* Small colored legend chips used in captions. */
+.chip { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 2px; vertical-align: middle; }
+
+/* ---------- Tables ---------- */
+table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: .92em; }
+th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+th { background: var(--bg-soft); }
+
+/* ---------- Diagrams built from HTML boxes (pipelines) ---------- */
+.pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 1.4em 0; }
+.pipeline .step {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: .9em;
+  text-align: center;
+}
+.pipeline .arrow { color: var(--text-dim); }
+
+/* ---------- Summary box and prev/next ---------- */
+.summary { background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 20px; margin-top: 2.5em; }
+.summary h2 { border: none; margin-top: .6em; }
+
+.pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 3em; }
+.pager a {
+  flex: 1;
+  padding: 12px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-decoration: none;
+  color: var(--text);
+}
+.pager a:hover { border-color: var(--accent); }
+.pager a small { display: block; color: var(--text-dim); }
+.pager a.next { text-align: right; }
+
+/* ---------- Index page cards ---------- */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin: 1em 0 2em; }
+.card {
+  display: block;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  text-decoration: none;
+  color: var(--text);
+}
+.card:hover { border-color: var(--accent); }
+.card .num { color: var(--accent); font-weight: 700; font-size: .85em; }
+.card .t { font-weight: 600; display: block; margin: 2px 0 4px; }
+.card .d { color: var(--text-dim); font-size: .88em; }

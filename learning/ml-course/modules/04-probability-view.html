@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04 · The probability view</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="04">
+<nav id="sidebar"></nav>
+<main>
+  <h1>The probability view</h1>
+  <p class="subtitle">Likelihood, softmax and cross-entropy: where loss functions come from.</p>
+
+  <h2>A model that gives probabilities</h2>
+  <p>In lesson 1 the loss was a rule that somebody chose: "use squared error", "use cross-entropy". This lesson shows that these rules are not random. They come from one idea.</p>
+  <p>The idea: a model does not give one answer. It gives a <strong>probability distribution over answers</strong>. We write it as</p>
+  <div class="math">p(y | x ; θ)</div>
+  <p>Read it as: "the probability of the output <span class="m">y</span>, given the input <span class="m">x</span>, for a model with parameters <span class="m">θ</span>". The bar "|" means "given". The semicolon separates the input from the parameters.</p>
+  <ul>
+    <li>For <strong>regression</strong>, the model says: "the answer is probably near <span class="m">ŷ</span>, with some spread". This is a bell curve (a Gaussian distribution) centered on <span class="m">ŷ</span>.</li>
+    <li>For <strong>classification</strong>, the model gives one probability for each class. The probabilities are positive and add up to 1.</li>
+  </ul>
+  <div class="callout llm">An LLM is exactly this. Given the text so far, it outputs <span class="m">p(next token | previous tokens)</span>: one probability for each of the ~100,000 tokens in the vocabulary. The "answer" is a distribution. Text generation means sampling from it.</div>
+
+  <h2>Maximum likelihood</h2>
+  <p>Once the model gives probabilities, a natural training goal appears: <strong>choose the parameters under which the observed data was most probable</strong>. If the model gives a very low probability to the real data, it is a bad model. If it gives a high probability, it is a good model.</p>
+  <p>The training examples are assumed independent. So the probability of the whole dataset is the product of the probabilities of each example. This product is the <strong>likelihood</strong>:</p>
+  <div class="math">Likelihood(θ) = p(y₁|x₁;θ) · p(y₂|x₂;θ) · … · p(y<sub>N</sub>|x<sub>N</sub>;θ)</div>
+  <p><strong>Maximum likelihood estimation</strong> (MLE) picks the <span class="m">θ</span> with the largest likelihood. In practice we do not use the product. We use the <strong>logarithm</strong> of it, for three reasons:</p>
+  <ul>
+    <li><strong>Products become sums.</strong> <span class="m">log(a·b) = log a + log b</span>. A sum is easy to differentiate and easy to average over mini-batches.</li>
+    <li><strong>No underflow.</strong> A product of a million probabilities (each below 1) is a number so small that the computer rounds it to zero. A sum of a million logs is a normal number.</li>
+    <li><strong>The log has a useful shape.</strong> It punishes very wrong answers much more strongly. You will see this in figure 3.</li>
+  </ul>
+  <p>The log is increasing, so the best <span class="m">θ</span> does not change. By convention, optimizers <em>minimize</em>. So we minimize the <strong>negative log-likelihood</strong> (NLL):</p>
+  <div class="math">NLL(θ) = − Σᵢ log p(yᵢ | xᵢ ; θ)</div>
+  <div class="callout key">Most loss functions are a negative log-likelihood. Choose a family of distributions for the output, and the loss follows. A Gaussian output gives squared error. A categorical output gives cross-entropy.</div>
+
+  <h2>Why squared error: the Gaussian case</h2>
+  <p>Assume the real value is the model output plus random noise. The noise is a Gaussian with spread <span class="m">σ</span> (sigma): <span class="m">y = f(x;θ) + noise</span>. Then the model's distribution is the bell curve:</p>
+  <div class="math">p(y|x;θ) = 1/√(2πσ²) · exp( −(y − f(x;θ))² / (2σ²) )</div>
+  <p>Now take the log. Do it in three small steps.</p>
+  <ol>
+    <li>The log of one example: <span class="m">log p = −½·log(2πσ²) − (y − f)² / (2σ²)</span>.</li>
+    <li>Add over all <span class="m">N</span> examples: <span class="m">log-likelihood = −(N/2)·log(2πσ²) − (1/(2σ²)) · Σ (yᵢ − f(xᵢ))²</span>.</li>
+    <li>The first term does not contain <span class="m">θ</span>. The factor <span class="m">1/(2σ²)</span> is a positive constant. So to <em>maximize</em> the log-likelihood, you must <em>minimize</em> <span class="m">Σ (yᵢ − f(xᵢ))²</span>.</li>
+  </ol>
+  <div class="callout key">Minimizing mean squared error <strong>is</strong> maximum likelihood, if you assume Gaussian noise of constant size. Squared error was not an arbitrary choice. It encodes a belief about the noise. If the noise has heavy tails (many outliers), a different assumption fits better. For example, a Laplace distribution gives the absolute error instead.</div>
+
+  <h2>Figure 1: a bell curve at every point</h2>
+  <p>Below, the model is a line. At each point, the line gives the <em>center</em> of a bell curve. The curve shows how probable each <span class="m">y</span> value is. The orange horizontal line shows the probability density that the model gave to the real <span class="m">y</span>. The log-likelihood is built from these heights.</p>
+
+  <div class="figure">
+    <canvas id="gaussCanvas"></canvas>
+    <div class="controls">
+      <label>slope w <input type="range" id="gw" min="-0.5" max="2" step="0.01" value="0.2"><output for="gw"></output></label>
+      <label>intercept b <input type="range" id="gb" min="-2" max="4" step="0.01" value="2.5"><output for="gb"></output></label>
+      <label>noise σ <input type="range" id="gs" min="0.3" max="1.5" step="0.01" value="0.6"><output for="gs"></output></label>
+      <button class="primary" id="gBest">Set best fit</button>
+      <button id="gNew">New data</button>
+    </div>
+    <div class="readout-line">sum of squared errors <span class="readout" id="gSSE"></span> · log-likelihood <span class="readout" id="gLL"></span> · best possible log-likelihood <span class="readout" id="gBestLL"></span></div>
+    <div class="caption"><b>Try:</b> move <i>w</i> and <i>b</i> by hand. Watch the two numbers. Then press "Set best fit". <b>Notice:</b> when the sum of squared errors goes <i>down</i>, the log-likelihood goes <i>up</i>. They move together, always. The best line is the same for every noise size σ. Changing σ only changes how sharply the likelihood punishes a bad line.</div>
+  </div>
+
+  <h2>Classification: from scores to probabilities</h2>
+  <p>For classification, the model must output valid probabilities. A network's raw outputs are just numbers, positive or negative, called <strong>logits</strong> (or scores). We need a function that turns them into probabilities.</p>
+
+  <h3>Two classes: the sigmoid</h3>
+  <p>For yes/no problems, the model computes one logit <span class="m">z</span>. The <strong>sigmoid</strong> function squeezes it into the range 0 to 1:</p>
+  <div class="math">σ(z) = 1 / (1 + e<sup>−z</sup>)</div>
+  <p>A large positive <span class="m">z</span> gives a probability near 1. A large negative <span class="m">z</span> gives a probability near 0. <span class="m">z = 0</span> gives exactly 0.5. A model <span class="m">p(y=1|x) = σ(w·x + b)</span> is called <strong>logistic regression</strong>.</p>
+
+  <h3>Many classes: the softmax</h3>
+  <p>For <span class="m">K</span> classes, the model gives <span class="m">K</span> logits. The <strong>softmax</strong> turns them into <span class="m">K</span> probabilities:</p>
+  <div class="math">p<sub>i</sub> = exp(z<sub>i</sub>) / Σ<sub>j</sub> exp(z<sub>j</sub>)</div>
+  <p>It does two things. The exponential makes every number positive and makes big scores much bigger. The division by the sum makes the total equal 1. The sigmoid is the special case of softmax with two classes.</p>
+  <p>The <strong>cross-entropy loss</strong> for one example is the negative log of the probability that the model gave to the <em>correct</em> class:</p>
+  <div class="math">loss = − log p<sub>correct</sub></div>
+  <p>This is just the NLL from above, for a categorical distribution. If the correct class has probability 1, the loss is 0. If it has a small probability, the loss is large. The gradient with respect to the logits is very simple: it is <span class="m">p − (1 for the correct class, 0 for others)</span>. Each logit is pushed by exactly the size of its error.</p>
+
+  <h2>Temperature</h2>
+  <p>Before the softmax, we can divide the logits by a number <span class="m">T</span>, the <strong>temperature</strong>:</p>
+  <div class="math">p<sub>i</sub> = exp(z<sub>i</sub> / T) / Σ<sub>j</sub> exp(z<sub>j</sub> / T)</div>
+  <ul>
+    <li><span class="m">T = 1</span>: the normal softmax.</li>
+    <li><span class="m">T → 0</span>: the largest logit takes all the probability. The choice is always the top class.</li>
+    <li><span class="m">T large</span>: all probabilities become almost equal. The distribution is flat.</li>
+  </ul>
+
+  <h2>Figure 2: softmax, temperature and loss</h2>
+  <p>Four candidate next tokens follow the text "The capital of France is". Each has a logit. Change the logits and the temperature. Choose which token is the correct one.</p>
+
+  <div class="figure">
+    <canvas id="smCanvas"></canvas>
+    <div class="controls">
+      <label>" Paris" <input type="range" id="z0" min="-5" max="5" step="0.1" value="3"><output for="z0"></output></label>
+      <label>" London" <input type="range" id="z1" min="-5" max="5" step="0.1" value="1.5"><output for="z1"></output></label>
+      <label>" the" <input type="range" id="z2" min="-5" max="5" step="0.1" value="0.5"><output for="z2"></output></label>
+      <label>" banana" <input type="range" id="z3" min="-5" max="5" step="0.1" value="-2"><output for="z3"></output></label>
+    </div>
+    <div class="controls">
+      <label>temperature T <input type="range" id="temp" min="0.1" max="3" step="0.05" value="1"><output for="temp"></output></label>
+      <label>correct token <select id="correct"><option value="0">" Paris"</option><option value="1">" London"</option><option value="2">" the"</option><option value="3">" banana"</option></select></label>
+    </div>
+    <div class="readout-line">p(correct) = <span class="readout" id="smP"></span> · cross-entropy loss = −ln p = <span class="readout" id="smLoss"></span> · entropy of the distribution = <span class="readout" id="smH"></span></div>
+    <div class="caption"><b>Try:</b> (1) Make " Paris" correct and raise its logit: the loss falls towards 0. (2) Make " banana" the correct token: the loss is large. (3) Lower T to 0.1, then raise it to 3. <b>Notice:</b> at low T one bar takes everything: confident, but if it is the wrong bar, the loss for the correct token is huge. At high T the bars are flat and the loss is about ln 4 = 1.39 for every choice. The entropy is a measure of how spread the distribution is.</div>
+  </div>
+
+  <div class="callout llm"><strong>Sampling an LLM.</strong> When you set the "temperature" of a chat model, you change <span class="m">T</span> in the formula above, at generation time only. <span class="m">T = 0</span> (or near 0) means greedy: always pick the most likely token. This is stable but repetitive. A higher <span class="m">T</span> gives more varied, more "creative" text, and also more mistakes. Training always uses <span class="m">T = 1</span>. Top-k and top-p ("nucleus") sampling are other ways to cut off the unlikely tail.</div>
+
+  <h2>Why the log? Confidence is punished</h2>
+  <p>Look at the shape of <span class="m">−log p</span>. When <span class="m">p</span> is close to 1, the loss is near 0. When <span class="m">p</span> is close to 0, the loss goes to infinity. A model that says "99.9% sure it is class A" and is wrong pays a very large loss. A model that says "60% class A" and is wrong pays a small loss.</p>
+  <p>This is what we want. It forces the model to <strong>be honest about its uncertainty</strong>. The best strategy is to say what you really believe. Squared error on the probability would be too mild: even a totally wrong, confident answer costs at most 1.</p>
+
+  <h2>Figure 3: the loss as the probability falls</h2>
+  <div class="figure">
+    <canvas id="logCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>p(correct class) <input type="range" id="logP" min="0.005" max="1" step="0.005" value="0.5"><output for="logP"></output></label>
+    </div>
+    <div class="readout-line">cross-entropy −ln p = <span class="readout" id="logCE"></span> · squared error (1−p)² = <span class="readout" id="logSE"></span></div>
+    <div class="caption"><b>Try:</b> drag the slider (or click in the plot) from p = 1 down to p = 0.01. <b>Notice:</b> the <span class="chip" style="background:#ff7b72"></span>cross-entropy curve rises steeply near p = 0. The <span class="chip" style="background:#9aa6b8"></span>squared error saturates at 1. Cross-entropy keeps a strong gradient exactly where the model is confidently wrong, so it learns fast from its worst errors.</div>
+  </div>
+
+  <h2>Perplexity</h2>
+  <p>LLM papers report <strong>perplexity</strong>. It is the exponential of the average cross-entropy per token:</p>
+  <div class="math">perplexity = exp( average of −ln p<sub>correct</sub> over all tokens )</div>
+  <p>The meaning: a perplexity of 20 says that the model is as unsure as if it had to choose between 20 equally likely tokens at every step. Lower is better. A perfect model has a perplexity of 1. A model that guesses uniformly over a 50,000-token vocabulary has a perplexity of 50,000. So perplexity is only a re-scaling of the loss. It is easier to read than a raw number such as 2.9.</p>
+
+  <h2>Priors and regularization</h2>
+  <p>Maximum likelihood looks only at the data. But we often have a belief about the parameters <em>before</em> we see data: "weights should be small". This belief is a <strong>prior</strong> distribution <span class="m">p(θ)</span>. Bayes' rule combines the prior and the data:</p>
+  <div class="math">p(θ | data) ∝ p(data | θ) · p(θ)</div>
+  <p>Choosing the <span class="m">θ</span> that maximizes this is called <strong>MAP</strong> (maximum a posteriori). Take the negative log:</p>
+  <div class="math">loss = NLL(data) − log p(θ)</div>
+  <p>If the prior is a Gaussian centered at zero, then <span class="m">−log p(θ)</span> is proportional to <span class="m">Σθ²</span>. This is exactly the <strong>L2 penalty</strong> (weight decay) from lesson 3. So weight decay is not an ad-hoc trick. It is a "small weights are more likely" belief, written as a loss term. A stronger belief (a narrower prior) means a larger <span class="m">λ</span>.</p>
+
+  <h2>Calibration: do the probabilities mean something?</h2>
+  <p>A model is <strong>calibrated</strong> if its probabilities match reality. Among all cases where it says "80%", it should be right about 80% of the time. The training loss encourages this, but modern deep networks are often <strong>overconfident</strong>: they say 99% and are right only 90% of the time. A common cheap fix is to fit one temperature <span class="m">T</span> on a validation set (<em>temperature scaling</em>).</p>
+  <div class="callout industry">Calibration matters when the probability feeds a decision. Example: a model estimates a 5% chance that a bearing fails within a week. A maintenance planner compares this with the cost of an early stop. If the true chance is 25%, the planner makes the wrong choice. For a visual inspection system, you set a threshold: "stop the line if P(defect) &gt; 0.3". The threshold has meaning only if the probabilities are calibrated. A model with high accuracy but poor probabilities is hard to use in such a process.</div>
+  <div class="callout llm">A pre-trained LLM's token probabilities can be quite well calibrated on some tasks. For example, the GPT-4 technical report (OpenAI, 2023) showed this on a multiple-choice benchmark, and it also showed that later tuning (RLHF, lesson 13) made calibration worse. This varies by model and task, so do not assume it. Also, a high probability on a token does not mean the <em>statement</em> is true. The model is confident that the text is likely, not that it is correct.</div>
+  <div class="callout warn">Do not read a softmax output as "how sure the model is about the world". The softmax must add to 1, so it always names a winner, even for an input far from anything in the training data. A model that never saw a cat may still say "dog, 97%". A softmax cannot say "I do not know". Special methods for uncertainty (ensembles, out-of-distribution detection) exist for this purpose.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>A model can be seen as a distribution <span class="m">p(y|x;θ)</span>. Training by maximum likelihood means: make the observed data as probable as possible.</li>
+      <li>We minimize the negative log-likelihood. The log turns products into sums, avoids underflow, and punishes confident mistakes.</li>
+      <li>Mean squared error equals maximum likelihood under Gaussian noise. Cross-entropy equals maximum likelihood for categorical outputs.</li>
+      <li>Softmax turns logits into probabilities. Temperature rescales the logits and controls how sharp the distribution is. LLM sampling uses this directly.</li>
+      <li>Perplexity is the exponential of the cross-entropy: the "effective number of choices".</li>
+      <li>A Gaussian prior on the weights gives L2 regularization. Calibration tells whether the probabilities can be trusted for decisions.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: Gaussian likelihood of a line fit.
+ * Teaching goal: show that "maximize likelihood" and "minimize squared
+ * error" are the SAME thing. The two readouts move in lockstep because
+ *   logLik = -N/2 * ln(2πσ²) - SSE / (2σ²).
+ * The bells are drawn sideways (growing to the right of each point) so they
+ * do not hide the data and the reader sees density as a horizontal length.
+ */
+(function () {
+  const { setupCanvas, Plot, C, rng, slider } = ML;
+  const canvas = document.getElementById("gaussCanvas");
+  let w = 0.2, b = 2.5, sigma = 0.6;
+  let xs = [], ys = [], bestW = 0, bestB = 0, seed = 2;
+  const N = 8;
+
+  function makeData() {
+    const r = rng(seed);
+    xs = []; ys = [];
+    // Evenly spaced x: bells at neighbouring points then never overlap.
+    for (let i = 0; i < N; i++) { xs.push(0.5 + i * 0.7); ys.push(0.8 * xs[i] + 1 + 0.6 * r.normal()); }
+    const mx = xs.reduce((a, v) => a + v, 0) / N, my = ys.reduce((a, v) => a + v, 0) / N;
+    let sxy = 0, sxx = 0;
+    for (let i = 0; i < N; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+    bestW = sxy / sxx; bestB = my - bestW * mx;
+  }
+  const sse = (w, b) => xs.reduce((a, x, i) => a + (ys[i] - (w * x + b)) ** 2, 0);
+  const logLik = (w, b, s) => -N / 2 * Math.log(2 * Math.PI * s * s) - sse(w, b) / (2 * s * s);
+  const pdf = (d, s) => Math.exp(-d * d / (2 * s * s)) / (s * Math.sqrt(2 * Math.PI));
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, 6.2, -1, 8);
+    p.clear(); p.axes("x", "y");
+    const c = p.ctx;
+    p.func((x) => w * x + b, C.blue, 2.5);
+    // Pixel length for density 1/(0.3·√2π) is ~44 px: a fixed scale across
+    // all σ values, so a narrow (confident) bell really looks taller.
+    const K = 44 * 0.3 * Math.sqrt(2 * Math.PI);
+    c.save(); p.clip();
+    for (let i = 0; i < N; i++) {
+      const yh = w * xs[i] + b, x0 = p.X(xs[i]);
+      // The bell: density as a function of y, drawn sideways.
+      c.beginPath();
+      const lo = yh - 3 * sigma, hi = yh + 3 * sigma;
+      for (let k = 0; k <= 40; k++) {
+        const y = lo + (hi - lo) * k / 40;
+        const px = x0 + pdf(y - yh, sigma) * K, py = p.Y(y);
+        k ? c.lineTo(px, py) : c.moveTo(px, py);
+      }
+      c.lineTo(x0, p.Y(hi)); c.lineTo(x0, p.Y(lo)); c.closePath();
+      c.fillStyle = "rgba(95,179,255,0.18)"; c.fill();
+      c.strokeStyle = C.blue; c.lineWidth = 1; c.stroke();
+      // The density at the REAL y value: this is the number that enters the likelihood.
+      const len = pdf(ys[i] - yh, sigma) * K;
+      c.strokeStyle = C.orange; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(x0, p.Y(ys[i])); c.lineTo(x0 + len, p.Y(ys[i])); c.stroke();
+    }
+    c.restore();
+    for (let i = 0; i < N; i++) p.dot(xs[i], ys[i], C.orange, 5, "#fff");
+    const q = (id, v) => (document.getElementById(id).textContent = v);
+    q("gSSE", sse(w, b).toFixed(2));
+    q("gLL", logLik(w, b, sigma).toFixed(2));
+    q("gBestLL", logLik(bestW, bestB, sigma).toFixed(2));
+  }
+
+  const wEl = slider("gw", (v) => { w = v; draw(); }, (v) => v.toFixed(2));
+  const bEl = slider("gb", (v) => { b = v; draw(); }, (v) => v.toFixed(2));
+  slider("gs", (v) => { sigma = v; draw(); }, (v) => v.toFixed(2));
+  function setSliders() {
+    wEl.value = w; bEl.value = b;
+    document.querySelector('output[for="gw"]').textContent = w.toFixed(2);
+    document.querySelector('output[for="gb"]').textContent = b.toFixed(2);
+  }
+  document.getElementById("gBest").onclick = () => { w = bestW; b = bestB; setSliders(); draw(); };
+  document.getElementById("gNew").onclick = () => { seed++; makeData(); draw(); };
+  makeData(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: softmax with temperature and the cross-entropy loss.
+ * Teaching goal: connect three things the reader sees in LLMs: logits,
+ * temperature, and the training loss. Everything is computed with the
+ * numerically stable form (subtract the max logit before exp): without it
+ * exp(z) overflows for large logits, which is what real code must avoid too.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("smCanvas");
+  const names = [" Paris", " London", " the", " banana"];
+  const z = [3, 1.5, 0.5, -2];
+  let T = 1, correct = 0;
+
+  function softmax(zs, T) {
+    const m = Math.max(...zs);
+    const e = zs.map((v) => Math.exp((v - m) / T));
+    const s = e.reduce((a, v) => a + v, 0);
+    return e.map((v) => v / s);
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = softmax(z, T);
+    const pl = new Plot(st, 0, 4, 0, 1.08, 40);
+    pl.clear(); pl.axes("", "probability", false);
+    const c = pl.ctx;
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "right"; c.textBaseline = "middle";
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      c.fillText(t.toFixed(2), pl.left - 5, pl.Y(t));
+      c.strokeStyle = C.border; c.globalAlpha = 0.4; c.beginPath(); c.moveTo(pl.left, pl.Y(t)); c.lineTo(pl.right, pl.Y(t)); c.stroke(); c.globalAlpha = 1;
+    }
+    for (let i = 0; i < 4; i++) {
+      const x0 = pl.X(i + 0.2), x1 = pl.X(i + 0.8), y0 = pl.Y(0), y1 = pl.Y(p[i]);
+      c.fillStyle = i === correct ? C.green : C.blue;
+      c.fillRect(x0, y1, x1 - x0, y0 - y1);
+      // Value above the bar, token name and scaled logit below.
+      c.fillStyle = C.text; c.textAlign = "center"; c.textBaseline = "bottom"; c.font = "13px system-ui";
+      c.fillText((p[i] * 100).toFixed(1) + "%", (x0 + x1) / 2, y1 - 4);
+      c.textBaseline = "top"; c.fillStyle = i === correct ? C.green : C.text;
+      c.fillText('"' + names[i] + '"' + (i === correct ? "  ✓ correct" : ""), (x0 + x1) / 2, y0 + 5);
+      c.fillStyle = C.dim; c.font = "11px system-ui";
+      c.fillText("z/T = " + (z[i] / T).toFixed(1), (x0 + x1) / 2, y0 + 21);
+    }
+    const loss = -Math.log(Math.max(p[correct], 1e-12));
+    const H = -p.reduce((a, v) => a + (v > 0 ? v * Math.log(v) : 0), 0);
+    document.getElementById("smP").textContent = p[correct].toFixed(4);
+    document.getElementById("smLoss").textContent = loss.toFixed(3);
+    document.getElementById("smH").textContent = H.toFixed(3) + " (max " + Math.log(4).toFixed(2) + ")";
+  }
+  for (let i = 0; i < 4; i++) slider("z" + i, (v) => { z[i] = v; draw(); }, (v) => v.toFixed(1));
+  slider("temp", (v) => { T = v; draw(); }, (v) => v.toFixed(2));
+  document.getElementById("correct").onchange = (e) => { correct = +e.target.value; draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: -ln p versus squared error (1-p)^2.
+ * Teaching goal: show why cross-entropy is a strong teacher when the model
+ * is confidently wrong. The y axis is capped at 5 (p = 0.0067) so the
+ * explosion is visible but the flat part still has resolution.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("logCanvas");
+  let pv = 0.5, sliderEl;
+  const st = setupCanvas(canvas, draw);
+  const mkPlot = () => new Plot(st, 0, 1, 0, 5);
+  function draw() {
+    const p = mkPlot();
+    p.clear(); p.axes("p", "loss");
+    p.func((x) => -Math.log(x), C.red, 3, 400);
+    p.func((x) => (1 - x) * (1 - x), C.dim, 2, 100);
+    const ce = -Math.log(pv), se = (1 - pv) ** 2, c = p.ctx;
+    // Dashed guide from the point to both axes.
+    c.setLineDash([4, 4]); c.strokeStyle = C.dim; c.beginPath();
+    c.moveTo(p.X(pv), p.bottom); c.lineTo(p.X(pv), p.Y(Math.min(ce, 5))); c.moveTo(p.X(pv), p.Y(Math.min(ce, 5))); c.lineTo(p.left, p.Y(Math.min(ce, 5))); c.stroke(); c.setLineDash([]);
+    p.dot(pv, Math.min(ce, 5), C.red, 6, "#fff");
+    p.dot(pv, se, C.dim, 5, "#fff");
+    c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "bottom";
+    c.fillStyle = C.red; c.fillText("cross-entropy  −ln p", p.X(0.12), p.Y(4.6));
+    c.fillStyle = C.dim; c.fillText("squared error  (1−p)²", p.X(0.45), p.Y(1.4));
+    document.getElementById("logCE").textContent = ce.toFixed(3);
+    document.getElementById("logSE").textContent = se.toFixed(3);
+  }
+  sliderEl = slider("logP", (v) => { pv = v; draw(); }, (v) => v.toFixed(3));
+  // Click/drag in the plot also sets p: direct manipulation feels more natural than a slider here.
+  function pick(e) {
+    const r = canvas.getBoundingClientRect(), p = mkPlot();
+    pv = ML.clamp(p.invX(e.clientX - r.left), 0.005, 1);
+    sliderEl.value = pv; document.querySelector('output[for="logP"]').textContent = pv.toFixed(3); draw();
+  }
+  let down = false;
+  canvas.addEventListener("pointerdown", (e) => { down = true; pick(e); });
+  window.addEventListener("pointerup", () => { down = false; });
+  canvas.addEventListener("pointermove", (e) => { if (down) pick(e); });
+  canvas.style.cursor = "ew-resize";
+  draw();
+})();
+</script>
+</body>
+</html>

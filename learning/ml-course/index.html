@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ML from the ground up</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/course.js"></script>
+</head>
+<body>
+  <nav id="sidebar"></nav>
+  <main>
+    <h1>Machine learning from the ground up</h1>
+    <p class="subtitle">A theory course with interactive figures. For readers who know what a transformer is and want to see the whole field.</p>
+
+    <h2>How this course works</h2>
+    <p>Each lesson explains one idea in simple words, then shows it in an <strong>interactive figure</strong>. Move the sliders. Press the buttons. The figures run small, real algorithms in your browser. They are not videos.</p>
+    <p>Look for these boxes:</p>
+    <div class="callout key">The one idea to remember from a section.</div>
+    <div class="callout intuition">An analogy or mental picture.</div>
+    <div class="callout warn">A mistake that many people make.</div>
+    <div class="callout industry">How the idea is used in real industrial systems.</div>
+    <div class="callout llm">How the idea connects to what you already know about LLMs.</div>
+
+    <h2>The map</h2>
+    <p>Machine learning has a small core and a big zoo. The <strong>core</strong> is the same for every model: data, a model with parameters, a loss that measures error, and an optimizer that reduces the loss. The <strong>zoo</strong> is a set of models. Each model makes different assumptions about the structure of the data. When you understand the core, the zoo is much easier to learn.</p>
+    <div class="pipeline">
+      <div class="step">Part 1<br><b>Foundations</b><br><small>the core</small></div><span class="arrow">→</span>
+      <div class="step">Part 2<br><b>Model zoo</b><br><small>the assumptions</small></div><span class="arrow">→</span>
+      <div class="step">Part 3<br><b>Real world</b><br><small>industry & physics</small></div><span class="arrow">→</span>
+      <div class="step">Part 4<br><b>Building</b><br><small>training & fine-tuning</small></div><span class="arrow">→</span>
+      <div class="step">Part 5<br><b>Inside LLMs</b><br><small>attention & inference</small></div><span class="arrow">→</span>
+      <div class="step">Part 6<br><b>Retrieval</b><br><small>vectors, search, RAG</small></div>
+    </div>
+
+    <div id="toc"></div>
+
+    <h2>Prerequisites</h2>
+    <ul>
+      <li><strong>Functions and derivatives.</strong> You must know what a derivative means (the slope). Lesson 2 reviews gradients.</li>
+      <li><strong>Vectors and matrices.</strong> Matrix times vector. Nothing more advanced.</li>
+      <li><strong>Basic probability.</strong> Probability distributions, mean, variance, the normal distribution.</li>
+    </ul>
+  </main>
+</body>
+</html>

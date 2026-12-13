@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03 · Generalization and overfitting</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="03">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Generalization and overfitting</h1>
+  <p class="subtitle">Why fitting the training data is the easy part.</p>
+
+  <h2>The real goal: new data</h2>
+  <p>Lesson 2 showed how to push the training loss down. But nobody wants a model that is good only on the data it has already seen. A table that stores all training answers has zero training error. It is useless on any new input.</p>
+  <p>The real goal is <strong>low error on new data</strong>: data that the model has never seen, but that comes from the same source. The ability to do well on new data is called <strong>generalization</strong>. The difference between the error on new data and the error on training data is the <strong>generalization gap</strong>.</p>
+  <div class="callout key">Training error tells you how well the model <em>memorized</em>. Only error on new data tells you how well it <em>learned</em>. The whole craft of ML is to make these two numbers both small.</div>
+  <div class="callout intuition">A student who memorizes last year's exam gets 100% on last year's exam. A student who understands the subject gets a good grade on a new exam. Both have the same "training error". Only a new exam can tell them apart.</div>
+
+  <h2>Train, validation and test sets</h2>
+  <p>We cannot measure "new data" directly. So we <strong>hide part of the data</strong> and use it as a stand-in. We split the data into three parts:</p>
+  <table>
+    <tr><th>Set</th><th>Used for</th><th>How often you use it</th></tr>
+    <tr><td><strong>Training set</strong></td><td>Computing gradients. The model learns from it.</td><td>Every step.</td></tr>
+    <tr><td><strong>Validation set</strong></td><td>Making choices: model size, learning rate, when to stop.</td><td>Many times.</td></tr>
+    <tr><td><strong>Test set</strong></td><td>One final honest measurement of the finished model.</td><td><strong>Once.</strong></td></tr>
+  </table>
+  <p>Why do we need two held-out sets? Every time you use the validation set to make a choice, you leak a little information from it into your decisions. After many choices, the model is slightly tuned to the validation set. Its validation score is now too optimistic. The test set stays untouched, so its score is still honest.</p>
+  <div class="callout warn">Do not look at the test set to improve the model. If you see a bad test score and then change the model, the test set has become a validation set. You now have no honest estimate. Many published results are weak for this reason.</div>
+
+  <h2>Underfitting and overfitting</h2>
+  <p>Two things can go wrong:</p>
+  <ul>
+    <li><strong>Underfitting.</strong> The model is too simple to capture the pattern. Error is high on both training and new data. Example: a straight line through a curve.</li>
+    <li><strong>Overfitting.</strong> The model is so flexible that it fits the <em>noise</em> in the training points, not only the pattern. Training error is very low. Error on new data is high.</li>
+  </ul>
+  <p>The flexibility of a model family is its <strong>capacity</strong>. A polynomial of degree 1 has low capacity (2 parameters). A polynomial of degree 14 has high capacity (15 parameters). The next figure uses polynomials because you can <em>see</em> the curve. The same ideas hold for neural networks.</p>
+
+  <h2>Figure 1: capacity and the U-shaped curve</h2>
+  <p>The true pattern is a smooth wave (grey dashed). We only see 15 noisy <span style="color:#5fb3ff">training points</span>. We also have many <span style="color:#ffb454">held-out test points</span> from the same source. The blue curve is the best polynomial of the chosen degree, fitted to the training points only.</p>
+  <p>The right plot shows the average squared error of the fit on both sets, for every degree. The scale is logarithmic, so each grid line is 10 times larger than the one below.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="polyFit" class="short"></canvas>
+      <canvas id="polyErr" class="short"></canvas>
+    </div>
+    <div class="controls">
+      <label>polynomial degree <input type="range" id="degree" min="0" max="14" step="1" value="3"><output for="degree"></output></label>
+      <button class="primary" id="resample1">Resample the data</button>
+    </div>
+    <div class="readout-line">train error <span class="readout" id="trErr1"></span> · test error <span class="readout" id="teErr1"></span></div>
+    <div class="caption"><b>Try:</b> move the degree from 0 to 14. Then press "Resample" several times at degree 12. <b>Notice:</b> at low degree both errors are high (underfitting). Training error keeps falling as the degree grows. Test error falls, then <i>rises</i>: the U-shape. At high degree the curve passes through every training point and swings wildly between them. Each resample gives a <b>very different</b> curve. This sensitivity to the exact sample is called <strong>variance</strong>.</div>
+  </div>
+
+  <h3>Bias and variance</h3>
+  <p>The test error has two sources that you can separate in your mind. Both come from the idea that the training set is only one random sample.</p>
+  <ul>
+    <li><strong>Bias</strong> is error from a model that is too simple. Even with infinite data, a straight line cannot become a wave. Its errors are <em>systematic</em>.</li>
+    <li><strong>Variance</strong> is error from a model that is too sensitive to the particular sample. A new sample gives a very different model. Its errors are <em>erratic</em>.</li>
+  </ul>
+  <div class="math">expected test error = bias² + variance + irreducible noise</div>
+  <p>The <strong>irreducible noise</strong> is the randomness in the data itself. No model can remove it. In figure 1, it is the green level of 0.06 (the noise has a standard deviation of 0.25). Simple models have high bias and low variance. Complex models have low bias and high variance. This is the <strong>bias–variance trade-off</strong>. The best model is somewhere in the middle.</p>
+
+  <h2>Regularization: restrain a flexible model</h2>
+  <p>A different strategy is to take a flexible model and <strong>make it harder for it to be wild</strong>. This is <strong>regularization</strong>. Any method that lowers overfitting, often at the cost of slightly worse training error, is a form of regularization.</p>
+
+  <h3>L2 regularization (weight decay)</h3>
+  <p>A wildly wiggling curve needs very large weights. The idea: add a penalty on the size of the weights to the loss.</p>
+  <div class="math">L<sub>total</sub>(θ) = L<sub>data</sub>(θ) + λ · Σ θⱼ²</div>
+  <p>The number <span class="m">λ</span> (lambda) is a hyperparameter. It sets how much we care about small weights. With <span class="m">λ = 0</span> there is no penalty. With a very large <span class="m">λ</span> all weights go to zero and the model is flat. In the gradient descent update this penalty becomes a small shrink of each weight at every step, so it is also called <strong>weight decay</strong>.</p>
+
+  <h2>Figure 2: the regularization strength</h2>
+  <p>Here we use a fixed, flexible model: a polynomial of degree 12 with only 15 training points. Without the penalty it overfits. We change only <span class="m">λ</span>.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="regFit" class="short"></canvas>
+      <canvas id="regErr" class="short"></canvas>
+    </div>
+    <div class="controls">
+      <label>strength λ <input type="range" id="lambda" min="-8" max="1.5" step="0.1" value="-8"><output for="lambda"></output></label>
+      <button id="resample2">Resample the data</button>
+    </div>
+    <div class="readout-line">train error <span class="readout" id="trErr2"></span> · test error <span class="readout" id="teErr2"></span></div>
+    <div class="caption"><b>Try:</b> start with λ = 0 and slowly increase it. <b>Notice:</b> the wild curve smooths out. Test error goes down, reaches a minimum, and then goes up again when the curve becomes too stiff (underfitting). Training error only goes up. The right plot has the same U-shape as figure 1, but the knob is now the <i>strength of the restraint</i> instead of the size of the model.</div>
+  </div>
+
+  <h3>Early stopping</h3>
+  <p>Training is a process in time. Early in training the model learns the broad pattern. Later it starts to memorize the noise. So we can watch the <strong>validation loss</strong> during training and stop when it stops improving. We keep the weights from the best epoch. An <strong>epoch</strong> is one full pass over the training data.</p>
+  <p>The setting <strong>patience</strong> says how many epochs we wait without improvement before we stop. Validation loss is noisy, so a patience of 1 would stop too early.</p>
+
+  <h2>Figure 3: early stopping</h2>
+  <p>This figure uses a made-up but typical shape of training curves. Press "Train" to watch the epochs go by.</p>
+
+  <div class="figure">
+    <canvas id="esCanvas"></canvas>
+    <div class="controls">
+      <button class="primary" id="esRun">Train</button>
+      <label>patience <input type="range" id="patience" min="2" max="40" step="1" value="10"><output for="patience"></output></label>
+    </div>
+    <div class="readout-line">epoch <span class="readout" id="esEp"></span> · best validation loss <span class="readout" id="esBest"></span> at epoch <span class="readout" id="esBestEp"></span> · <span class="readout" id="esMsg" style="min-width:16em"></span></div>
+    <div class="caption"><b>Try:</b> run with patience 3, then with patience 30. <b>Notice:</b> the <span class="chip" style="background:#7ee787"></span>training loss keeps falling forever. The <span class="chip" style="background:#ff7b72"></span>validation loss falls, reaches a minimum, and then rises. Early stopping picks the weights at the minimum (white line). A tiny patience can stop on a noisy bump, before the real minimum.</div>
+  </div>
+
+  <h3>Other ways to reduce overfitting</h3>
+  <ul>
+    <li><strong>More data.</strong> The most reliable cure. A high-capacity model needs many points before noise averages out.</li>
+    <li><strong>Data augmentation.</strong> Make new training examples by changing the old ones in ways that keep the label: flip, crop or rotate an image; add noise to a sensor signal. This teaches the model what <em>should not</em> matter.</li>
+    <li><strong>Dropout.</strong> During training, randomly set a fraction of the neuron outputs to zero at every step. No single neuron can be relied on, so the network cannot memorize with a fragile team of neurons. At test time, all neurons are used.</li>
+    <li><strong>Smaller model, or simpler model.</strong> Lower capacity means less room for noise.</li>
+  </ul>
+
+  <h2>Cross-validation</h2>
+  <p>With a small dataset, a single validation split is wasteful and noisy. <strong>K-fold cross-validation</strong> reuses the data. Split the data into K parts (folds), for example K = 5. Train K times. Each time, hold out a different fold as the validation set. Average the K scores. You get a more stable estimate, at K times the cost. For large neural networks, this is too expensive, and one validation split is the norm. It is most useful for classical models on small data (lesson 6).</p>
+
+  <h2>Data leakage</h2>
+  <p><strong>Data leakage</strong> means that information from the validation or test data reaches the model during training, by a side path. The scores then look great, and the model fails in real use. It is the most common cause of "too good to be true" results.</p>
+  <div class="callout industry"><strong>Time series.</strong> You predict machine failure from sensor data. You split the rows <em>randomly</em> into train and test. A row at 10:01 is in training and a row at 10:02 is in test. Their sensor values are almost the same. The model has seen the future of the test row. The test score is very high. In real use, the model only sees the past, and it does worse. <strong>Fix: split by time</strong> (train on the earlier data, test on the later data), or by machine (all rows of one machine stay in the same set).</div>
+  <p>Other common leaks:</p>
+  <ul>
+    <li><strong>Near-duplicates:</strong> the same photo, same part or same patient appears in both train and test.</li>
+    <li><strong>Preprocessing before the split:</strong> you compute the mean and standard deviation on all data, then split. The test data has influenced the scaling. Always compute statistics on the training set only.</li>
+    <li><strong>A feature that contains the answer</strong> in disguise, for example a "maintenance done" flag that is only set after a failure.</li>
+  </ul>
+  <div class="callout llm">LLMs have a large-scale version of this: <strong>benchmark contamination</strong>. The training text from the web may include the benchmark questions and answers. The model then looks better on the benchmark than it really is. This is why labs try to remove benchmark text from the training data, and why new, private test sets matter.</div>
+
+  <h2>Distribution shift</h2>
+  <p>All of the above assumes that new data comes from <strong>the same source</strong> as the training data. In the real world, this often fails. The data source changes over time: a new sensor model, a new supplier, a changed season, a new camera light. The input distribution moves away from the training distribution. This is <strong>distribution shift</strong>. A model that generalized well on the test set can still fail after deployment.</p>
+  <p>You cannot prevent shift. You can <strong>monitor</strong> for it (compare live inputs with training inputs, and track live error when labels arrive) and <strong>retrain</strong> when needed. Lesson 12 covers this.</p>
+
+  <h2>Why do huge models still generalize?</h2>
+  <p>Our polynomial story says: more parameters than data points leads to overfitting. But modern LLMs and vision networks have far more parameters than training examples, or they are trained for many epochs, and they generalize very well. Classical theory does not explain this fully.</p>
+  <p>Researchers have found a pattern called <strong>double descent</strong>. As model size grows, test error first follows the U-shape. It peaks near the point where the model is just big enough to fit the training data exactly. Then, with <em>even bigger</em> models, test error goes <em>down again</em>. Among the many ways to fit the data exactly, gradient descent seems to favor the simple ones. The noise in SGD and the weight decay help too.</p>
+  <div class="callout llm">This is partly an open research question. There are good partial explanations (implicit bias of gradient descent, flat minima, the structure of real data). There is no single accepted theory that predicts when a given large model will generalize. The practical lesson is: for large models, <strong>bigger usually helps</strong> if you also have more data, but you still must measure on held-out data, and you still must watch for leakage and shift.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>The goal is low error on <strong>new</strong> data. Low training error alone proves nothing.</li>
+      <li>Use train / validation / test sets. Touch the test set once, at the end.</li>
+      <li>Too simple means underfitting (high bias). Too flexible means overfitting (high variance). The best capacity is in between.</li>
+      <li>Regularization restrains flexible models: weight decay (L2), early stopping, dropout, augmentation, and above all more data.</li>
+      <li>Leakage and distribution shift make good scores wrong. Split by time or by group when rows are related.</li>
+      <li>Very large models can generalize despite classical warnings. This is only partly understood.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Shared polynomial toolkit for figures 1 and 2.
+ *
+ * Design choices (why):
+ * - x lives in [-1, 1] and we use the CHEBYSHEV basis T_k(x) instead of
+ *   x^k. Plain powers of x give an almost singular least-squares problem
+ *   at degree ~10+, which would show numerical noise instead of the
+ *   statistical overfitting we want the reader to see. Chebyshev
+ *   polynomials span the same function family (degree-d polynomials), so
+ *   the lesson is unchanged, but the numbers stay well-behaved.
+ * - Ridge regression (L2) adds lam to the diagonal of the normal equations.
+ *   A tiny lam of 1e-10 is always added so that degree 14 with 15 points
+ *   (an exact interpolation) does not hit a singular matrix.
+ * - The true function is a gentle wave and the noise has std 0.25, so the
+ *   noise floor of the MSE is 0.0625 (drawn as a green line).
+ */
+const Poly = (function () {
+  const { C, Plot, rng } = ML;
+  const SIGMA = 0.25, NOISE_FLOOR = SIGMA * SIGMA;
+  const truth = (x) => 0.8 * Math.sin(Math.PI * x);
+
+  function basis(x, deg) {
+    const t = [1, x];
+    for (let k = 2; k <= deg; k++) t.push(2 * x * t[k - 1] - t[k - 2]);
+    return t.slice(0, deg + 1);
+  }
+  /** Draw train/test sets. 15 training points, 150 test points. */
+  function makeData(seed) {
+    const r = rng(seed), mk = (n) => {
+      const xs = [], ys = [];
+      for (let i = 0; i < n; i++) { const x = r.range(-1, 1); xs.push(x); ys.push(truth(x) + SIGMA * r.normal()); }
+      return { xs, ys };
+    };
+    return { train: mk(15), test: mk(150) };
+  }
+  /** Ridge least squares by the normal equations + Gaussian elimination. */
+  function fit(xs, ys, deg, lam) {
+    const m = deg + 1, A = [];
+    for (let i = 0; i < m; i++) A.push(new Array(m + 1).fill(0));
+    for (let n = 0; n < xs.length; n++) {
+      const b = basis(xs[n], deg);
+      for (let i = 0; i < m; i++) { for (let j = 0; j < m; j++) A[i][j] += b[i] * b[j]; A[i][m] += b[i] * ys[n]; }
+    }
+    for (let i = 0; i < m; i++) A[i][i] += lam + 1e-10;
+    for (let c = 0; c < m; c++) {                       // forward elimination with pivoting
+      let p = c;
+      for (let r = c + 1; r < m; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]];
+      for (let r = c + 1; r < m; r++) { const f = A[r][c] / A[c][c]; for (let k = c; k <= m; k++) A[r][k] -= f * A[c][k]; }
+    }
+    const w = new Array(m).fill(0);
+    for (let i = m - 1; i >= 0; i--) { let s = A[i][m]; for (let j = i + 1; j < m; j++) s -= A[i][j] * w[j]; w[i] = s / A[i][i]; }
+    return w;
+  }
+  const evalPoly = (w, x) => { const b = basis(x, w.length - 1); let s = 0; for (let i = 0; i < w.length; i++) s += w[i] * b[i]; return s; };
+  const mse = (w, d) => d.xs.reduce((a, x, i) => a + (d.ys[i] - evalPoly(w, x)) ** 2, 0) / d.xs.length;
+
+  /** Left panel: data, truth, fitted curve. */
+  function drawFit(st, data, w) {
+    const p = new Plot(st, -1, 1, -1.6, 1.6);
+    p.clear(); p.axes("x", "y");
+    const c = p.ctx;
+    c.setLineDash([5, 4]); p.func(truth, C.dim, 1.5, 100); c.setLineDash([]);
+    for (let i = 0; i < data.test.xs.length; i++) {
+      c.globalAlpha = 0.35; p.dot(data.test.xs[i], data.test.ys[i], C.orange, 2.5); c.globalAlpha = 1;
+    }
+    p.func((x) => evalPoly(w, x), C.blue, 2.5, 300);
+    for (let i = 0; i < data.train.xs.length; i++) p.dot(data.train.xs[i], data.train.ys[i], C.blue, 5, "#fff");
+  }
+  /**
+   * Right panel: train/test error against a swept knob, on a LOG y axis.
+   * Log scale because test error at high capacity is 100x larger than at
+   * the optimum; on a linear axis the U-shape would look like a wall.
+   */
+  function drawErr(st, xs, tr, te, curIdx, xlabel, xfmt) {
+    const LO = -2, HI = 1.5;
+    const p = new Plot(st, xs[0], xs[xs.length - 1], LO, HI, 38);
+    p.clear(); p.axes("", "", false);
+    const c = p.ctx;
+    c.fillStyle = C.dim; c.font = "11px system-ui";
+    // Custom tick labels: the axis stores log10(error).
+    c.textAlign = "right"; c.textBaseline = "middle";
+    for (let e = -2; e <= 1; e++) {
+      c.fillText(String(Math.pow(10, e)), p.left - 5, p.Y(e));
+      c.strokeStyle = C.border; c.globalAlpha = 0.5; c.beginPath(); c.moveTo(p.left, p.Y(e)); c.lineTo(p.right, p.Y(e)); c.stroke(); c.globalAlpha = 1;
+    }
+    c.textAlign = "center"; c.textBaseline = "top";
+    for (const t of ML.niceTicks(xs[0], xs[xs.length - 1], 6)) c.fillText(xfmt(t), p.X(t), p.bottom + 4);
+    // x label centered under the tick labels (the default spot would overlap the curves).
+    c.fillText(xlabel, (p.left + p.right) / 2, p.bottom + 18);
+    // Noise floor.
+    const nf = Math.log10(NOISE_FLOOR);
+    c.setLineDash([4, 4]); c.strokeStyle = C.green; c.beginPath(); c.moveTo(p.left, p.Y(nf)); c.lineTo(p.right, p.Y(nf)); c.stroke(); c.setLineDash([]);
+    c.fillStyle = C.green; c.textAlign = "left"; c.textBaseline = "bottom"; c.fillText("noise level", p.left + 6, p.Y(nf) - 3);
+    const cl = (v) => Math.max(LO, Math.min(HI, Math.log10(Math.max(v, 1e-9))));
+    c.save(); p.clip();
+    p.line(xs, tr.map(cl), C.blue, 2.5);
+    p.line(xs, te.map(cl), C.orange, 2.5);
+    c.restore();
+    p.dot(xs[curIdx], cl(tr[curIdx]), C.blue, 5, "#fff");
+    p.dot(xs[curIdx], cl(te[curIdx]), C.orange, 5, "#fff");
+    c.font = "12px system-ui"; c.textAlign = "right"; c.textBaseline = "top";
+    c.fillStyle = C.blue; c.fillText("train error", p.right - 4, p.top + 2);
+    c.fillStyle = C.orange; c.fillText("test error", p.right - 4, p.top + 18);
+  }
+  return { makeData, fit, evalPoly, mse, drawFit, drawErr, NOISE_FLOOR };
+})();
+</script>
+
+<script>
+/*
+ * Figure 1: polynomial degree vs train/test error.
+ * The error curves for ALL degrees are recomputed whenever the data is
+ * resampled (15 tiny fits: cheap). The slider only moves the marker and the
+ * left plot, which is instant.
+ */
+(function () {
+  const { setupCanvas, slider } = ML;
+  const fitC = document.getElementById("polyFit"), errC = document.getElementById("polyErr");
+  let seed = 7, deg = 3, data, tr = [], te = [], fits = [];
+  const degrees = Array.from({ length: 15 }, (_, i) => i);
+
+  function recompute() {
+    data = Poly.makeData(seed);
+    fits = degrees.map((d) => Poly.fit(data.train.xs, data.train.ys, d, 0));
+    tr = fits.map((w) => Poly.mse(w, data.train));
+    te = fits.map((w) => Poly.mse(w, data.test));
+  }
+  recompute();   // data must exist before any draw() (slider() and the resize observer both call it)
+  const s1 = setupCanvas(fitC, draw), s2 = setupCanvas(errC, draw);
+  function draw() {
+    Poly.drawFit(s1, data, fits[deg]);
+    Poly.drawErr(s2, degrees, tr, te, deg, "degree", (t) => String(t));
+    document.getElementById("trErr1").textContent = tr[deg].toFixed(3);
+    document.getElementById("teErr1").textContent = te[deg] > 1e3 ? ">1000" : te[deg].toFixed(3);
+  }
+  slider("degree", (v) => { deg = v; draw(); }, (v) => String(v));
+  document.getElementById("resample1").onclick = () => { seed += 1; recompute(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: L2 strength with a fixed degree-12 model.
+ * The slider value s is log10(lambda); the lowest value (-8) means
+ * "no regularization" (lambda = 0), because on a log axis zero does not exist.
+ */
+(function () {
+  const { setupCanvas, slider } = ML;
+  const fitC = document.getElementById("regFit"), errC = document.getElementById("regErr");
+  const DEG = 12;
+  const grid = [];                                  // swept values of log10(lambda)
+  for (let s = -8; s <= 1.5001; s += 0.25) grid.push(s);
+  let seed = 21, cur = -8, data, tr = [], te = [];
+  const lamOf = (s) => (s <= -8 ? 0 : Math.pow(10, s));
+
+  function recompute() {
+    data = Poly.makeData(seed);
+    tr = []; te = [];
+    for (const s of grid) {
+      const w = Poly.fit(data.train.xs, data.train.ys, DEG, lamOf(s));
+      tr.push(Poly.mse(w, data.train)); te.push(Poly.mse(w, data.test));
+    }
+  }
+  recompute();
+  const s1 = setupCanvas(fitC, draw), s2 = setupCanvas(errC, draw);
+  function draw() {
+    const w = Poly.fit(data.train.xs, data.train.ys, DEG, lamOf(cur));
+    Poly.drawFit(s1, data, w);
+    // Nearest grid index for the marker.
+    const idx = Math.max(0, Math.min(grid.length - 1, Math.round((cur + 8) / 0.25)));
+    Poly.drawErr(s2, grid, tr, te, idx, "log₁₀ λ  (left end = no penalty)", (t) => String(t));
+    document.getElementById("trErr2").textContent = Poly.mse(w, data.train).toFixed(3);
+    document.getElementById("teErr2").textContent = Poly.mse(w, data.test).toFixed(3);
+  }
+  slider("lambda", (v) => { cur = v; draw(); }, (v) => (v <= -8 ? "0" : "10^" + v.toFixed(1)));
+  document.getElementById("resample2").onclick = () => { seed += 1; recompute(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: early stopping on SYNTHETIC curves.
+ * We invent the curves instead of training a real network because the
+ * lesson is the shape and the role of patience, not any specific model.
+ *   train(t): decays to a low floor (the model keeps memorizing).
+ *   val(t):   decays like train at first, then a slowly growing penalty
+ *             term takes over (overfitting). A little seeded noise makes
+ *             the curve bumpy, so a tiny patience can stop too early.
+ */
+(function () {
+  const { setupCanvas, Plot, C, rng, slider, loop } = ML;
+  const canvas = document.getElementById("esCanvas");
+  const T = 150, r = rng(4);
+  const train = [], val = [];
+  for (let t = 0; t <= T; t++) {
+    train.push(0.08 + 1.3 * Math.exp(-t / 28) + 0.01 * r.normal());
+    val.push(0.42 + 0.95 * Math.exp(-t / 22) + 0.00008 * t * t + 0.025 * r.normal());
+  }
+  let patience = 10, epoch = 0, running = false, stopped = false;
+  let best = Infinity, bestEp = 0, sinceBest = 0, acc = 0;
+
+  function reset() { epoch = 0; best = Infinity; bestEp = 0; sinceBest = 0; stopped = false; running = false; acc = 0; draw(); }
+  function stepEpoch() {
+    if (stopped || epoch >= T) { running = false; return; }
+    epoch++;
+    // Early-stopping rule: remember the best validation loss; stop after
+    // `patience` epochs without a new best.
+    if (val[epoch] < best) { best = val[epoch]; bestEp = epoch; sinceBest = 0; } else sinceBest++;
+    if (sinceBest >= patience) { stopped = true; running = false; }
+  }
+  // Seed the best value from epoch 0 so the readout is meaningful at once.
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, T, 0, 2.5);
+    p.clear(); p.axes("epoch", "loss");
+    const c = p.ctx;
+    const xs = [], a = [], b = [];
+    for (let t = 0; t <= epoch; t++) { xs.push(t); a.push(train[t]); b.push(val[t]); }
+    if (epoch >= 1) { p.line(xs, a, C.green, 2.5); p.line(xs, b, C.red, 2.5); }
+    else { p.dot(0, train[0], C.green, 4); p.dot(0, val[0], C.red, 4); }
+    if (bestEp > 0) {
+      c.strokeStyle = "#fff"; c.setLineDash([5, 4]); c.beginPath();
+      c.moveTo(p.X(bestEp), p.top); c.lineTo(p.X(bestEp), p.bottom); c.stroke(); c.setLineDash([]);
+      c.fillStyle = "#fff"; c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+      c.fillText("best epoch (weights we keep)", p.X(bestEp) + 6, p.top + 4);
+    }
+    if (stopped) {
+      c.strokeStyle = C.orange; c.beginPath(); c.moveTo(p.X(epoch), p.top); c.lineTo(p.X(epoch), p.bottom); c.stroke();
+      c.fillStyle = C.orange; c.textAlign = "left"; c.fillText("stop (patience used up)", p.X(epoch) + 6, p.top + 22);
+    }
+    c.font = "12px system-ui"; c.textAlign = "right"; c.textBaseline = "top";
+    c.fillStyle = C.green; c.fillText("training loss", p.right - 4, p.top + 4);
+    c.fillStyle = C.red; c.fillText("validation loss", p.right - 4, p.top + 20);
+    const q = (id, s) => (document.getElementById(id).textContent = s);
+    q("esEp", epoch); q("esBest", isFinite(best) ? best.toFixed(3) : "–"); q("esBestEp", bestEp);
+    q("esMsg", stopped ? "STOPPED" : running ? "training…" : epoch ? "paused / finished" : "ready");
+  }
+  loop(canvas, (dt) => {
+    if (!running) return;
+    acc += dt;
+    while (acc > 1 / 30) { acc -= 1 / 30; stepEpoch(); }   // 30 epochs per second
+    draw();
+  });
+  document.getElementById("esRun").onclick = () => { reset(); running = true; };
+  slider("patience", (v) => { patience = v; }, (v) => String(v));
+  reset();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>13 · Fine-tuning</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="13">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Fine-tuning</h1>
+  <p class="subtitle">Transfer learning, LoRA, instruction tuning, RLHF and DPO.</p>
+
+  <h2>Why not start from zero?</h2>
+  <p>Lesson 12 showed how to train a model from scratch. For large models this is very costly. It needs huge data, many GPUs, and weeks of time. Most teams cannot do it, and most teams do not need to.</p>
+  <p>The key fact: a model that was trained on a large, general dataset has already learned <strong>general features</strong>. A vision model knows edges, textures and shapes. A language model knows grammar, facts and reasoning patterns. These skills are useful for many tasks.</p>
+  <p><strong>Fine-tuning</strong> means: start from a <em>pretrained</em> model, and continue training it on a small, specific dataset. The model moves a short distance from its starting point. This is called <strong>transfer learning</strong>: knowledge moves from the general task to your task.</p>
+  <div class="callout key">Fine-tuning needs far less data and compute than training from scratch, because the model does not learn the basics again. It only <em>adapts</em> what it already knows.</div>
+  <div class="callout intuition">A trained chef who learns your restaurant's menu needs a week. A person who never cooked needs years. Pretraining is the years. Fine-tuning is the week.</div>
+
+  <h2>Transfer learning in vision: the classic case</h2>
+  <p>Take a CNN or vision transformer pretrained on millions of photos (lesson 7). The early layers detect simple things: edges, corners, colors. The middle layers detect parts: textures, circles, wheels. Only the last layers are specific to the original labels (cat, dog, car).</p>
+  <p>The standard recipe has two phases:</p>
+  <ol>
+    <li><strong>Freeze the backbone, train a new head.</strong> Remove the old output layer. Add a new small layer for your classes. Train <em>only</em> this head. The backbone weights do not change. This is fast and safe. Training only a linear head on frozen features is called a <strong>linear probe</strong>.</li>
+    <li><strong>Optionally unfreeze, with a low learning rate.</strong> Now train the whole network, but with a learning rate 10–100× smaller than usual. The new head is already good, so the large errors that would damage the backbone are gone. Often the early layers get an even lower rate than the late ones.</li>
+  </ol>
+  <div class="callout industry">You need a detector for scratches on metal parts. You have <strong>200 labeled images</strong>. Training a CNN from scratch on 200 images would overfit badly (lesson 3). A pretrained backbone with a new head, plus augmentation, often reaches useful accuracy. The labeling effort is a few hours, not months.</div>
+
+  <h2>The ladder of options: from cheapest to most expensive</h2>
+  <p>Fine-tuning is not the first thing to try. There is a ladder of methods. Start at the top. Move down only when the step above is not good enough.</p>
+  <table>
+    <tr><th>Level</th><th>What changes</th><th>Data needed</th><th>Cost</th><th>Use when</th></tr>
+    <tr><td><strong>1. Prompting / in-context learning</strong></td><td>Nothing in the model. You write instructions and a few examples in the prompt.</td><td>0–20 examples</td><td>Very low</td><td>The model can already do the task. You need the right format or tone.</td></tr>
+    <tr><td><strong>2. RAG</strong> (retrieval-augmented generation)</td><td>Nothing in the model. A search step finds relevant documents and puts them in the prompt.</td><td>A document collection</td><td>Low</td><td>The model lacks <em>facts</em>: private, new or changing knowledge.</td></tr>
+    <tr><td><strong>3. Linear probe / new head</strong></td><td>Only a small new output layer.</td><td>Hundreds</td><td>Low</td><td>Classification on top of good features.</td></tr>
+    <tr><td><strong>4. Parameter-efficient fine-tuning</strong> (adapters, prefix tuning, <strong>LoRA</strong>, QLoRA)</td><td>A small set of added parameters. The base stays frozen.</td><td>Hundreds to tens of thousands</td><td>Medium</td><td>You need a new <em>behavior, style or skill</em>.</td></tr>
+    <tr><td><strong>5. Full fine-tuning</strong></td><td>All weights.</td><td>Thousands and more</td><td>High</td><td>Large domain shift, enough data and GPUs.</td></tr>
+    <tr><td><strong>6. Continued pretraining</strong></td><td>All weights, on a large raw corpus of the new domain, with the same next-token loss.</td><td>Billions of tokens</td><td>Very high</td><td>A whole new domain or language (law, chemistry, a rare language).</td></tr>
+  </table>
+  <div class="callout llm">
+    <strong>RAG is often the right answer, and it is not fine-tuning.</strong> Fine-tuning teaches <em>how</em> to behave. It is a poor way to teach <em>facts</em>: the model learns facts unreliably, and you must retrain when the facts change. RAG gives the model the facts at question time, lets you cite sources, and updates when you update the documents. A good rule: <strong>knowledge problem → RAG. Behavior problem → fine-tuning.</strong> You can also combine them.
+  </div>
+
+  <h3>The adapter family, in short</h3>
+  <ul>
+    <li><strong>Adapters:</strong> insert small new layers inside each transformer block. Train only those.</li>
+    <li><strong>Prefix / prompt tuning:</strong> learn a few extra "virtual token" vectors that are put before the input. The model itself is unchanged.</li>
+    <li><strong>LoRA:</strong> add a small <em>low-rank</em> change to existing weight matrices. This is the most popular method. The next sections explain it.</li>
+  </ul>
+  <p>All of these are called <strong>PEFT</strong> (parameter-efficient fine-tuning): they train a tiny share of the parameters.</p>
+
+  <h2>What gets trained? A picture</h2>
+  <p>The same 7-billion-parameter model can be trained in very different ways. Choose a method. The colored boxes show which parts are trainable. The table gives the number of trainable parameters and a rough training memory estimate.</p>
+
+  <div class="figure">
+    <div class="controls" style="margin-top:0">
+      <label>method
+        <select id="methodSel">
+          <option value="probe">Linear probe (new head only)</option>
+          <option value="lora" selected>LoRA</option>
+          <option value="qlora">QLoRA (LoRA + 4-bit base)</option>
+          <option value="full">Full fine-tuning</option>
+        </select>
+      </label>
+      <label>LoRA rank r <select id="rankSel"><option>4</option><option>8</option><option selected>16</option><option>64</option></select></label>
+    </div>
+    <div id="stack" style="display:flex;flex-direction:column;gap:6px;margin-top:12px;align-items:stretch"></div>
+    <table style="margin-bottom:0">
+      <tr><th>Trainable parameters</th><td id="mParams"></td><th>Share of the model</th><td id="mShare"></td></tr>
+      <tr><th>Training memory (approx.)</th><td id="mMem"></td><th>Storage per new task</th><td id="mStore"></td></tr>
+    </table>
+    <div class="readout-line" id="mNote"></div>
+    <div class="caption">Model: a Llama-like 7B network, with 32 blocks, width 4096, MLP width 11008. LoRA is applied to <em>all</em> linear layers (q, k, v, o, and the three MLP matrices). Memory counts weights, gradients and optimizer state, but not activations. <b>Try:</b> switch from Full to LoRA and watch the memory drop from a cluster-size number to a single-GPU number. Then switch to QLoRA. The storage column is the key practical point: with LoRA you keep <em>one</em> base model and many small task files.</div>
+  </div>
+
+  <h2>LoRA: low-rank adaptation</h2>
+  <p>Take a weight matrix <span class="m">W</span> of size <span class="m">d × d</span> in a transformer layer. Full fine-tuning learns a change <span class="m">ΔW</span> of the same size, so <span class="m">d²</span> new numbers. For <span class="m">d = 4096</span> this is 16.8 million numbers per matrix.</p>
+  <p><strong>LoRA</strong> makes a bet: the useful change <span class="m">ΔW</span> is <strong>simple</strong>. It has low <em>rank</em>. The rank of a matrix is the number of independent patterns in it. A matrix of rank 1 is an outer product: one column times one row. LoRA writes the change as a product of two thin matrices:</p>
+  <div class="math">W′ = W + ΔW = W + (α / r) · B · A &nbsp;&nbsp; with &nbsp; B: d × r, &nbsp; A: r × d, &nbsp; r ≪ d</div>
+  <p>The matrix <span class="m">W</span> stays frozen. Only <span class="m">A</span> and <span class="m">B</span> are trained. The number <span class="m">α</span> is a fixed scale. <span class="m">B</span> starts at zero, so at the first step the model is identical to the pretrained model. The number of trainable values per matrix is:</p>
+  <div class="math">d² &nbsp; → &nbsp; 2 · d · r</div>
+  <p>For <span class="m">d = 4096</span> and <span class="m">r = 16</span>: 16.8 million becomes 131 thousand. That is 0.8%.</p>
+
+  <div class="figure">
+    <canvas id="loraCanvas"></canvas>
+    <div class="controls">
+      <label>rank r <input type="range" id="rank" min="1" max="32" step="1" value="4"><output for="rank"></output></label>
+      <label>width d <input type="range" id="dIdx" min="0" max="6" step="1" value="4"><output for="dIdx"></output></label>
+    </div>
+    <div class="readout-line">full update <span class="readout" id="pFull"></span> · LoRA <span class="readout" id="pLora"></span> · share <span class="readout" id="pPct"></span> · whole 7B-style model (4 attention matrices × 32 layers) <span class="readout" id="pModel"></span></div>
+    <div class="caption">Left: the update <span class="chip" style="background:#ffb454"></span>ΔW (orange = positive, blue = negative), drawn as a 32×32 grid. Right: the two thin matrices <b>B</b> and <b>A</b> that make it. (The real matrix has <b>d</b> rows; the drawing always uses 32 cells.) <b>Try:</b> (1) Rank 1: ΔW is a plain "plaid" pattern, every row is a scaled copy of one row. (2) Raise the rank: the pattern gets richer, but B and A grow only a little. (3) Raise d: the full update grows with d², while LoRA grows only with d. The percentage shrinks.</div>
+  </div>
+
+  <h3>Why does a low rank work?</h3>
+  <p>Research found that when a big pretrained model adapts to a new task, the weight change is <strong>nearly low-rank</strong>. This makes sense. The model already has the skills. The new task only needs a small "push" in a few directions. Language models are also <em>over-parameterized</em>: they have far more parameters than a single task needs. A few directions are enough to steer the model.</p>
+  <p>Rank <span class="m">r</span> is a hyperparameter. Typical values: 8–64. Small <span class="m">r</span> is cheap and regularizes strongly. Large <span class="m">r</span> gives more capacity.</p>
+
+  <h3>Practical benefits</h3>
+  <ul>
+    <li><strong>Memory.</strong> No gradients and no optimizer state for the frozen weights. This is the main saving (see the diagram above).</li>
+    <li><strong>Merge at inference.</strong> After training, compute <span class="m">W + (α/r)·BA</span> once and store it as the new <span class="m">W</span>. The model has the <em>same shape and speed</em> as the original. No extra latency.</li>
+    <li><strong>Or do not merge.</strong> Keep one base model in memory and swap small LoRA files per customer or per task.</li>
+    <li><strong>Less forgetting</strong>, because the base weights cannot change (next section).</li>
+  </ul>
+  <h3>QLoRA</h3>
+  <p><strong>QLoRA</strong> goes one step further. It stores the frozen base weights in <strong>4-bit</strong> numbers (<em>quantization</em>: fewer bits per weight, so less memory and a small loss of precision). The LoRA matrices stay in higher precision and are trained. During the forward pass, the 4-bit weights are converted back to 16-bit for the math. A 7B model then needs only a few GB for its weights, so a single consumer GPU can fine-tune it. A 65B-class model fits on one large GPU.</p>
+
+  <h2>Catastrophic forgetting</h2>
+  <p>When you fine-tune a network on new data only, it may <strong>lose</strong> what it knew before. This is <strong>catastrophic forgetting</strong>. Gradient descent only cares about the loss on the current batches. If a weight helped the old task and hurts the new task, the optimizer will change it. Nothing tells it to protect the old skill.</p>
+  <p>The figure uses a tiny neural network (2 inputs, 16 hidden units) that you can watch learn in your browser. <strong>Task A</strong> is on the left side of the plane: points above the line <span class="m">y = 0</span> are class 1 (orange). <strong>Task B</strong> is on the right side: the rule is <em>reversed</em>, so points below the line are class 1. The two regions overlap a little in the middle. The network is first trained on A only. Then you fine-tune it on B.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="forgetCurve"></canvas>
+      <canvas id="forgetMap"></canvas>
+    </div>
+    <div class="controls">
+      <label>learning rate <input type="range" id="fLr" min="-2.3" max="-0.3" step="0.01" value="-1"><output for="fLr"></output></label>
+      <label>old data mixed in <input type="range" id="fMix" min="0" max="50" step="5" value="0"><output for="fMix"></output></label>
+      <label>stay-close penalty <input type="range" id="fReg" min="0" max="3" step="0.1" value="0"><output for="fReg"></output></label>
+      <button id="fRestart">Restart fine-tuning</button>
+    </div>
+    <div class="readout-line">step <span class="readout" id="fStep"></span> · accuracy on A <span class="readout" id="fAccA"></span> · accuracy on B <span class="readout" id="fAccB"></span></div>
+    <div class="caption">Left: accuracy on <span class="chip" style="background:#5fb3ff"></span>task A (old) and <span class="chip" style="background:#7ee787"></span>task B (new) while fine-tuning on B. Right: what the network predicts over the plane (orange = class 1, blue = class 0). The grey lines mark the A and B regions. <b>Try:</b> (1) Default: B is learned fast and A falls. (2) Lower the learning rate: B is learned slower, and A is damaged later. (3) Mix in 30% old data: both stay fairly high (about 80–90%). This is <em>replay</em>. (4) Raise the stay-close penalty: the weights cannot move far from the pretrained values, so A survives, but B is learned worse. In the overlap region the two tasks truly disagree, so neither accuracy can reach 100% when both are trained.</div>
+  </div>
+
+  <h3>How to reduce forgetting</h3>
+  <ul>
+    <li><strong>Low learning rate, few steps.</strong> The model stays close to the pretrained weights.</li>
+    <li><strong>Mix in general data</strong> (replay). Blend 10–30% of pretraining-style data into the fine-tuning set. The loss then keeps pushing toward the old skills too.</li>
+    <li><strong>Parameter-efficient methods.</strong> LoRA changes the weights only in a small subspace, and the base is frozen. The "stay close" penalty in the figure is a crude model of this: limited movement, limited forgetting. LoRA is not magic, though: it <em>learns less and forgets less</em>, and the two go together.</li>
+    <li><strong>Regularize toward the start.</strong> Penalize the distance to the pretrained weights (as in the figure), or the change of the output distribution (a KL term, see RLHF below).</li>
+  </ul>
+  <div class="callout warn">Fine-tuning on a narrow dataset for many epochs can make a chat model forget how to follow other instructions, or lose safety behavior. Always test on tasks that you did <strong>not</strong> train on (see Evaluation below).</div>
+
+  <h2>The LLM post-training pipeline</h2>
+  <p>A pretrained LLM (lesson 12) predicts the next token. It continues text. It does not <em>answer</em> questions. Turning it into a helpful assistant takes several stages, called <strong>post-training</strong>.</p>
+  <div class="pipeline">
+    <div class="step">Pretraining<br><small>next token, trillions of tokens</small></div><span class="arrow">→</span>
+    <div class="step">Supervised fine-tuning<br><small>(SFT) examples of good answers</small></div><span class="arrow">→</span>
+    <div class="step">Preference tuning<br><small>RLHF or DPO</small></div><span class="arrow">→</span>
+    <div class="step">Optional: RL with<br>verifiable rewards</div>
+  </div>
+
+  <h3>Stage 1: Supervised fine-tuning (instruction tuning)</h3>
+  <p>You collect thousands of examples of (instruction, good answer) written by people or by stronger models. You train the model with the <em>same next-token cross-entropy loss</em> as in pretraining, but on this data. Details that matter:</p>
+  <ul>
+    <li><strong>Chat template.</strong> Conversations are written with special tokens that mark who speaks: system, user, assistant. The model must see the same format at training and at use.</li>
+    <li><strong>Loss only on the assistant tokens.</strong> The user's text is in the input, but it is <em>masked</em> out of the loss. We want the model to learn to <em>answer</em>, not to imitate the question.</li>
+    <li><strong>Few epochs, low learning rate.</strong> One to three passes are typical. More passes memorize the examples.</li>
+  </ul>
+  <div class="callout key">Data <strong>quality beats quantity</strong>. A thousand carefully written, consistent, diverse examples often beat a hundred thousand sloppy ones. The model learns the <em>style and format</em> that you show it, including your mistakes. Remove duplicates, wrong answers and contradictions before you train.</div>
+
+  <h3>Stage 2: Preference tuning</h3>
+  <p>SFT teaches the model to imitate. But for many questions, it is much easier for a person to say which of two answers is <em>better</em> than to write the perfect answer. Preference tuning uses this. The data are <strong>comparisons</strong>: a prompt, a <em>chosen</em> answer, and a <em>rejected</em> answer.</p>
+
+  <h4>RLHF (reinforcement learning from human feedback)</h4>
+  <ol>
+    <li>Train a <strong>reward model</strong>: a network that reads a prompt and an answer, and outputs one score. It is trained so that chosen answers get higher scores than rejected answers.</li>
+    <li>Use reinforcement learning (lesson 9), usually <strong>PPO</strong>. The LLM is the policy. It writes answers. The reward model scores them. The policy is updated to get higher scores.</li>
+    <li>Add a <strong>KL penalty</strong> that keeps the policy near the <em>reference model</em> (the SFT model, frozen). The objective is:</li>
+  </ol>
+  <div class="math">maximize &nbsp; E[ reward(x, y) ] − β · KL( π ‖ π<sub>ref</sub> )</div>
+  <p>The KL term measures how far the new answer distribution moved from the reference. Why it is needed: the reward model is only an <em>approximation</em> of human taste. A policy that is free to chase the score will find <strong>reward hacking</strong> tricks: answers that score high but are bad (very long, flattering, or odd). The KL penalty is a leash. A bigger <span class="m">β</span> means a shorter leash.</p>
+  <p>RLHF works, but it is complex: four models in memory (policy, reference, reward model, value model), and unstable training.</p>
+
+  <h4>DPO (direct preference optimization)</h4>
+  <p>DPO is a mathematical shortcut. The RLHF objective has a known best solution. DPO uses it to remove the reward model and the RL loop. You train the policy <strong>directly on the preference pairs</strong>, with a simple classification-style loss:</p>
+  <div class="math">L = − log σ( β · [ log (π(y<sub>w</sub>|x) / π<sub>ref</sub>(y<sub>w</sub>|x)) − log (π(y<sub>l</sub>|x) / π<sub>ref</sub>(y<sub>l</sub>|x)) ] )</div>
+  <p>Here <span class="m">y<sub>w</sub></span> is the chosen ("winning") answer and <span class="m">y<sub>l</sub></span> is the rejected ("losing") one. Read the formula in words: <em>raise the probability of the chosen answer, relative to the reference; lower the probability of the rejected one.</em> The reference model appears inside the ratios, and acts as the leash. The scale <span class="m">β</span> plays the same role as in RLHF.</p>
+  <p>DPO needs two models (policy and frozen reference) and no sampling during training. It is simple and stable, so it is very popular. RLHF with PPO can still be stronger when you have a good reward model and can afford it.</p>
+
+  <p>Here is a toy version. A "model" chooses among 5 possible answers. It starts equal to the reference. The labelers prefer answer C, but 15% of the comparisons are noisy (they prefer A over C). We train with the DPO loss, using exact gradient steps.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="dpoCurve"></canvas>
+      <canvas id="dpoBars"></canvas>
+    </div>
+    <div class="controls">
+      <label>β (leash strength) <input type="range" id="beta" min="0.03" max="1.5" step="0.01" value="0.1"><output for="beta"></output></label>
+      <button id="dpoReplay">Replay</button>
+    </div>
+    <div class="readout-line">p(C) now <span class="readout" id="dpoPC"></span> · p(A) now <span class="readout" id="dpoPA"></span> · KL from the reference <span class="readout" id="dpoKL"></span> nats</div>
+    <div class="caption">Left: the probability of each answer during training (<span class="chip" style="background:#5fb3ff"></span>A <span class="chip" style="background:#ffb454"></span>B <span class="chip" style="background:#7ee787"></span>C <span class="chip" style="background:#ff7b72"></span>D <span class="chip" style="background:#d2a8ff"></span>E). Right: the reference (grey) against the current model (colored). Answer C (green) is the one the labelers prefer. <b>Try:</b> (1) Small β (0.05): C goes to nearly 100% and the model moves far from the reference (large KL). The noisy pairs are ignored and variety is lost. (2) Large β (1.0): training stops early. The model stays close to the reference, and C gains only a little, and A even rises, because the noisy pairs also count. (3) The middle value is a trade-off between <em>following the preferences</em> and <em>staying like the reference</em>.</div>
+  </div>
+
+  <h3>Stage 3 (reasoning models): RL with verifiable rewards</h3>
+  <p>For some tasks, no human is needed to judge the answer. A math answer is right or wrong. Code either passes the unit tests or it does not. This is a <strong>verifiable reward</strong>. The model writes many attempts (often with a long chain of thought). A checker gives reward 1 or 0. The policy is updated to make the successful attempts more likely, with the same RL tools as in RLHF (for example the PPO family, or the simpler GRPO). There is no reward model to hack, and the signal is exact. Many "reasoning models" are trained this way after SFT.</p>
+  <div class="callout llm">Note how the three tools fit lesson 9 and lesson 4. SFT is <em>imitation</em>: cross-entropy on good answers. RLHF and RLVR are <em>reinforcement learning</em>: learn from a reward. DPO is a <em>supervised</em> loss on pairs that behaves like RL with a KL leash.</div>
+
+  <h2>Evaluating a fine-tuned model</h2>
+  <p>Lesson 12 rules still apply: keep a held-out test set, and do not tune on it. For fine-tuned models, add these checks:</p>
+  <ul>
+    <li><strong>Target task.</strong> Held-out examples of your task, scored with the metric that matters (lesson 12). Compare against the base model with a good prompt and against RAG. If fine-tuning does not beat these, it was not worth it.</li>
+    <li><strong>Regressions on general ability.</strong> Run a fixed set of general tests (reasoning, knowledge, instruction following, safety) before and after. This finds forgetting.</li>
+    <li><strong>Contamination.</strong> Make sure that test items are not in the fine-tuning data. Near-duplicates count.</li>
+    <li><strong>Human review</strong> of a sample of outputs. Read them.</li>
+    <li><strong>LLM-as-judge.</strong> A strong model scores the outputs. This is cheap and scales, but it has biases: it prefers longer answers, prefers its own style, and is sensitive to the order of the answers. Use clear rubrics, swap the answer order, and check the judge against human labels on a sample.</li>
+  </ul>
+  <div class="callout warn">A rising "preference score" or a judge score can hide a worse model. Models can learn to please the judge: longer, more confident, more formatted. Keep at least one metric that is not gameable by style, such as exact-match or unit tests.</div>
+
+  <h2>Fine-tuning beyond LLMs: industry and physics</h2>
+  <p>The same idea works everywhere that pretrained models exist.</p>
+  <ul>
+    <li><strong>Defect detection from 200 images.</strong> Start from an image backbone pretrained on millions of photos. Train a new head, then maybe unfreeze with a low rate. Add augmentation (lesson 12). This is the standard route for visual inspection (lesson 10).</li>
+    <li><strong>A surrogate model for a new machine.</strong> A neural surrogate (lesson 11) trained on thousands of simulations of machine type 1 has learned patterns of this class of problem. For machine type 2, you have only 30 simulations. Fine-tune the pretrained surrogate on these 30. When the two machines share most of their physics, this is usually much better than a fresh model on 30 samples. It is not guaranteed: some learned patterns can be specific to machine 1. Always validate against new simulations of machine 2. A common trick: freeze the early layers, train the last ones.</li>
+    <li><strong>Sim-to-real.</strong> Pretrain on cheap simulations, then fine-tune on a few expensive real measurements.</li>
+    <li><strong>Time-series foundation models.</strong> Large models pretrained on many different time series. You can use them zero-shot (like prompting), or fine-tune them on the data of your plant for better accuracy.</li>
+    <li><strong>Per-site adaptation.</strong> A predictive-maintenance model trained on one fleet is fine-tuned for each site, because each site has its own sensors and operating regime.</li>
+  </ul>
+  <div class="callout industry">In a factory, "fine-tune a small adapter per machine or per site" is a very practical pattern: one shared base model, small per-site weights that are cheap to store, retrain, and roll back.</div>
+
+  <h2>Decision table: which approach?</h2>
+  <table>
+    <tr><th>Situation</th><th>Recommended approach</th><th>Reason</th></tr>
+    <tr><td>LLM does the task but format or tone is off</td><td>Better prompt, a few examples</td><td>Cheapest. Try it first.</td></tr>
+    <tr><td>LLM must answer from your private or changing documents</td><td>RAG</td><td>It is a knowledge problem. Easy to update, can cite sources.</td></tr>
+    <tr><td>You need a consistent style, format or behavior on thousands of requests</td><td>SFT with LoRA</td><td>Behavior is what fine-tuning teaches well.</td></tr>
+    <tr><td>One GPU, a 7B–13B model, a few thousand examples</td><td>QLoRA</td><td>Fits in memory.</td></tr>
+    <tr><td>You can rank answers but cannot write perfect ones</td><td>DPO (or RLHF)</td><td>Preferences are easier to collect than ideal answers.</td></tr>
+    <tr><td>Answers can be checked automatically (math, code, tests)</td><td>RL with verifiable rewards</td><td>An exact reward, no human cost.</td></tr>
+    <tr><td>A new domain or language with very different text</td><td>Continued pretraining, then SFT</td><td>The model needs new knowledge at scale.</td></tr>
+    <tr><td>Images, 200–2,000 labeled</td><td>Pretrained backbone + new head</td><td>Classic transfer learning.</td></tr>
+    <tr><td>Enough data (100k+), large domain shift, big budget</td><td>Full fine-tuning</td><td>Most capacity. Most cost and most forgetting risk.</td></tr>
+    <tr><td>A physics surrogate must adapt to a new geometry or machine</td><td>Fine-tune the pretrained surrogate (last layers or adapter)</td><td>Reuses learned physics. Needs few new simulations.</td></tr>
+  </table>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Fine-tuning starts from a pretrained model and adapts it. It needs far less data and compute than training from scratch.</li>
+      <li>Climb the ladder: prompt → RAG → head training → <strong>LoRA</strong> → full fine-tuning → continued pretraining. RAG fixes missing <em>knowledge</em>. Fine-tuning fixes <em>behavior</em>.</li>
+      <li><strong>LoRA</strong> trains <span class="m">ΔW = B·A</span> with small rank <span class="m">r</span>. It uses about 1% of the parameters, can be merged for inference, and QLoRA adds a 4-bit frozen base.</li>
+      <li>Fine-tuning can cause <strong>catastrophic forgetting</strong>. Use a low learning rate, mix in old data, and use PEFT.</li>
+      <li>The LLM pipeline is pretraining → <strong>SFT</strong> (loss only on assistant tokens) → <strong>RLHF or DPO</strong> (preferences, with a KL leash to the reference model) → optional RL with verifiable rewards. Data quality beats quantity.</li>
+      <li>Evaluate on the target task and on general ability. Be careful with LLM judges. The same ideas power defect detection, physics surrogates and time-series models.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: "what gets trained?" diagram (HTML boxes, no canvas).
+ * Purpose: show that methods differ in WHICH parts receive gradients, and
+ * make the cost consequences (parameters, memory, storage) concrete for a
+ * realistic 7B model. Numbers are rough, rounded estimates on purpose: the
+ * lesson is the order of magnitude, not exact accounting.
+ */
+(function () {
+  const { C } = ML;
+  const stack = document.getElementById("stack");
+  const sel = document.getElementById("methodSel");
+  const rankSel = document.getElementById("rankSel");
+
+  // Model constants (Llama-7B-like).
+  const D = 4096, FF = 11008, LAYERS = 32, TOTAL = 7.0e9;
+  const VOCAB_HEAD_CLASSES = 2;   // a small classification head for the "probe"
+
+  // LoRA on the four attention matrices (d x d) and the three MLP matrices
+  // (d x ff). A d_in x d_out matrix gets r*(d_in + d_out) trainable values.
+  const loraParams = (r) => LAYERS * (4 * r * (D + D) + 3 * r * (D + FF));
+
+  const fmtN = (n) => n >= 1e9 ? (n / 1e9).toFixed(1) + " B" : n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n >= 1e3 ? (n / 1e3).toFixed(0) + " k" : String(n);
+
+  // Which diagram boxes are trainable, per method.
+  function box(label, kind, sub) {
+    // kind: "train" (green), "frozen" (dim), "adapter" (purple, new)
+    const col = kind === "train" ? C.green : kind === "adapter" ? C.purple : C.border;
+    const bg = kind === "train" ? "rgba(126,231,135,0.14)" : kind === "adapter" ? "rgba(210,168,255,0.16)" : "transparent";
+    const tag = kind === "train" ? "trainable" : kind === "adapter" ? "new, trainable" : "frozen";
+    return '<div style="flex:1;border:1px solid ' + col + ';background:' + bg + ';border-radius:8px;padding:6px 10px;font-size:.85em;text-align:center;min-width:120px">' +
+      label + '<br><small style="color:' + (kind === "frozen" ? C.dim : col) + '">' + (sub || tag) + "</small></div>";
+  }
+
+  function render() {
+    const m = sel.value, r = +rankSel.value;
+    document.getElementById("rankSel").disabled = !(m === "lora" || m === "qlora");
+    const isLora = m === "lora" || m === "qlora";
+    const base = m === "full" ? "train" : "frozen";
+    const baseSub = m === "qlora" ? "frozen, 4-bit" : null;
+    let html = "";
+    html += '<div style="display:flex;gap:6px">' + box("Embeddings", base, baseSub) + "</div>";
+    for (const name of ["Block 1", "Block 2", "⋮  (blocks 3–31)", "Block 32"]) {
+      const dots = name.startsWith("⋮");
+      html += '<div style="display:flex;gap:6px;align-items:stretch">' +
+        '<div style="width:110px;display:flex;align-items:center;color:' + C.dim + ';font-size:.85em">' + name + "</div>" +
+        box("Attention<br>q k v o", base, baseSub) +
+        (isLora && !dots ? box("LoRA B·A<br>on each matrix", "adapter", "r = " + r) : "") +
+        box("MLP<br>gate up down", base, baseSub) +
+        (isLora && !dots ? box("LoRA B·A<br>on each matrix", "adapter", "r = " + r) : "") +
+        "</div>";
+    }
+    html += '<div style="display:flex;gap:6px">' + box(m === "probe" ? "New output head" : "Output head", m === "probe" || m === "full" ? "train" : "frozen", m === "qlora" ? "frozen, 4-bit" : null) + "</div>";
+    stack.innerHTML = html;
+
+    // Numbers. Memory per trainable parameter in mixed-precision Adam:
+    // 2 B weight (bf16) + 2 B grad + 4 B fp32 master + 8 B two Adam moments = 16 B.
+    let params, mem, store, note;
+    const GB = 1e9;
+    if (m === "probe") {
+      params = D * VOCAB_HEAD_CLASSES;
+      mem = (TOTAL * 2 + params * 16) / GB;
+      store = params * 2;
+      note = "Only the new head learns. The base is a fixed feature extractor. Fast, safe, and limited: it cannot change the features.";
+    } else if (m === "lora") {
+      params = loraParams(r);
+      mem = (TOTAL * 2 + params * 16) / GB;
+      store = params * 2;
+      note = "The base weights sit in memory in 16-bit but get no gradients and no optimizer state. Only the small adapters are updated.";
+    } else if (m === "qlora") {
+      params = loraParams(r);
+      mem = (TOTAL * 0.5 + params * 16) / GB + 0.5;   // +0.5 GB for quantization constants and overhead
+      store = params * 2;
+      note = "The base is compressed to 4 bits per weight (about 3.5 GB). A consumer GPU can now fine-tune a 7B model.";
+    } else {
+      params = TOTAL;
+      mem = TOTAL * 16 / GB;
+      store = TOTAL * 2;
+      note = "Every weight gets a gradient and two optimizer values. This is why full fine-tuning needs multiple GPUs for a 7B model (sharding, lesson 12).";
+    }
+    document.getElementById("mParams").textContent = fmtN(params);
+    document.getElementById("mShare").textContent = (100 * params / TOTAL).toFixed(params / TOTAL < 0.001 ? 4 : 2) + " %";
+    document.getElementById("mMem").textContent = "≈ " + Math.round(mem) + " GB";
+    // Storage: bytes of the file you must keep for each new task (16-bit values).
+    document.getElementById("mStore").textContent = store >= 1e9 ? (store / 1e9).toFixed(0) + " GB" : store >= 1e6 ? (store / 1e6).toFixed(0) + " MB" : (store / 1e3).toFixed(0) + " KB";
+    document.getElementById("mNote").textContent = note;
+  }
+  sel.addEventListener("change", render);
+  rankSel.addEventListener("change", render);
+  render();
+})();
+
+/*
+ * Figure 2: LoRA visualizer.
+ * Purpose: show that B (d x r) times A (r x d) fills a whole d x d matrix
+ * with structure, while having far fewer numbers. We draw a fixed 32x32
+ * grid regardless of d (a 4096-cell grid cannot be drawn), and use REAL
+ * random B and A so the product is a true rank-r matrix. The parameter
+ * counts below use the true d the reader selects.
+ */
+(function () {
+  const { setupCanvas, rng, C, slider, mix } = ML;
+  const canvas = document.getElementById("loraCanvas");
+  const G = 32;                     // cells per side of the drawn matrix
+  const D_VALUES = [256, 512, 1024, 2048, 4096, 8192, 16384];
+  let r = 4, dIdx = 4;
+
+  // Fixed random factors, generated once so the picture is stable when the
+  // rank slider moves: raising r just ADDS one more outer product, and the
+  // reader can see exactly what a new rank contributes.
+  const rg = rng(13);
+  const Bm = Array.from({ length: G }, () => Array.from({ length: G }, () => rg.normal()));
+  const Am = Array.from({ length: G }, () => Array.from({ length: G }, () => rg.normal()));
+
+  // Diverging color map: orange for positive, blue for negative, dark for 0.
+  const col = (v) => v >= 0 ? mix(C.bg, C.orange, Math.min(1, v)) : mix(C.bg, C.blue, Math.min(1, -v));
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    // Cell size: fit  G + r + G cells plus two operator gaps, in both axes.
+    const gap = 34;
+    const cs = Math.max(3, Math.min(14, (st.w - 40 - 2 * gap) / (2 * G + r), (st.h - 80) / G));
+    const total = G * cs + gap + r * cs + gap + G * cs;
+    let x0 = (st.w - total) / 2, y0 = 44;
+
+    // Product matrix: dW = sum over k<r of  B[:,k] * A[k,:]  (outer products).
+    const dW = Array.from({ length: G }, () => new Array(G).fill(0));
+    let mx = 1e-9;
+    for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) {
+      let s = 0; for (let k = 0; k < r; k++) s += Bm[i][k] * Am[k][j];
+      dW[i][j] = s; mx = Math.max(mx, Math.abs(s));
+    }
+    const bmax = 3, amax = 3;   // fixed scale for the factor matrices (about 3 sd)
+
+    function grid(x, y, rows, cols, f) {
+      for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+        c.fillStyle = f(i, j); c.fillRect(x + j * cs, y + i * cs, cs - (cs > 5 ? 1 : 0), cs - (cs > 5 ? 1 : 0));
+      }
+    }
+    grid(x0, y0, G, G, (i, j) => col(dW[i][j] / mx));
+    const xB = x0 + G * cs + gap;
+    grid(xB, y0, G, r, (i, j) => col(Bm[i][j] / bmax));
+    const xA = xB + r * cs + gap;
+    grid(xA, y0, r, G, (i, j) => col(Am[i][j] / amax));
+
+    c.fillStyle = C.text; c.font = "bold 22px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText("=", x0 + G * cs + gap / 2, y0 + G * cs / 2);
+    c.fillText("×", xB + r * cs + gap / 2, y0 + G * cs / 2);
+
+    c.font = "12px system-ui"; c.fillStyle = C.dim; c.textBaseline = "bottom";
+    const d = D_VALUES[dIdx];
+    c.fillText("ΔW   (d × d)", x0 + G * cs / 2, y0 - 6);
+    c.fillText("B  (d × r)", xB + r * cs / 2, y0 - 6);
+    c.fillText("A  (r × d)", xA + G * cs / 2, y0 - 6);
+    c.textBaseline = "top";
+    c.fillText("rank " + r + ": the sum of " + r + " outer product" + (r > 1 ? "s" : ""), x0 + G * cs / 2, y0 + G * cs + 8);
+    c.fillText("drawn with 32 cells per side; real d = " + d.toLocaleString("en-US"), xA + G * cs / 2, y0 + G * cs + 8);
+
+    // Numbers use the true d.
+    const full = d * d, lora = 2 * d * r;
+    const fm = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + " B" : n >= 1e6 ? (n / 1e6).toFixed(1) + " M" : n >= 1e3 ? (n / 1e3).toFixed(1) + " k" : String(n);
+    document.getElementById("pFull").textContent = fm(full);
+    document.getElementById("pLora").textContent = fm(lora);
+    document.getElementById("pPct").textContent = (100 * lora / full).toFixed(lora / full < 0.01 ? 2 : 1) + "%";
+    document.getElementById("pModel").textContent = fm(32 * 4 * lora) + " vs " + fm(32 * 4 * full);
+  }
+  slider("rank", (v) => { r = v; draw(); }, (v) => String(v));
+  slider("dIdx", (v) => { dIdx = v; draw(); }, (v) => D_VALUES[v].toLocaleString("en-US"));
+  draw();
+})();
+
+/*
+ * Figure 3: catastrophic forgetting with a real tiny network.
+ * Model: 2 inputs -> 16 ReLU hidden units -> 1 sigmoid output, trained by
+ * minibatch SGD on cross-entropy. All parameters live in ONE flat array so
+ * that the "stay-close" penalty (pull toward the pretrained weights) is a
+ * one-line loop.
+ * Task design (why these tasks): the inputs are 2-D so the whole decision
+ * function can be drawn as a map. Task A uses the left part of the plane
+ * (x < 0.6) with rule "top = class 1". Task B uses the right part (x > 0)
+ * with the OPPOSITE rule "bottom = class 1". The regions overlap in
+ * 0 < x < 0.6, so the tasks truly conflict there: the shared hidden units
+ * must be reshaped to learn B, and that reshaping destroys A. A network
+ * can in principle hold both (it can gate on x), which the "mix in old
+ * data" slider demonstrates.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider, loop, mix } = ML;
+  const cCurve = document.getElementById("forgetCurve");
+  const cMap = document.getElementById("forgetMap");
+  const H = 16, NP = 4 * H + 1;      // W1 (H*2), b1 (H), w2 (H), b2 (1)
+  const iW1 = 0, iB1 = 2 * H, iW2 = 3 * H, iB2 = 4 * H;
+  const MAX_STEPS = 400, STEPS_PER_FRAME = 4, BATCH = 16;
+
+  // Task samplers (take a random generator).
+  const sampleA = (r) => { const x = [r.range(-2, 0.6), r.range(-1.5, 1.5)]; return [x, x[1] > 0 ? 1 : 0]; };
+  const sampleB = (r) => { const x = [r.range(0, 2), r.range(-1.5, 1.5)]; return [x, x[1] < 0 ? 1 : 0]; };
+
+  function forward(th, x) {
+    let z = th[iB2];
+    const h = new Array(H);
+    for (let j = 0; j < H; j++) {
+      const a = th[iW1 + 2 * j] * x[0] + th[iW1 + 2 * j + 1] * x[1] + th[iB1 + j];
+      h[j] = a > 0 ? a : 0; z += th[iW2 + j] * h[j];
+    }
+    return { h, p: 1 / (1 + Math.exp(-z)) };
+  }
+
+  // One SGD step on a batch of [x, y]; `lam` pulls toward `ref`.
+  function sgd(th, batch, lr, lam, ref) {
+    const g = new Float64Array(NP);
+    for (const [x, y] of batch) {
+      const { h, p } = forward(th, x);
+      const d = (p - y) / batch.length;      // dLoss/dz for sigmoid + cross-entropy
+      g[iB2] += d;
+      for (let j = 0; j < H; j++) {
+        g[iW2 + j] += d * h[j];
+        if (h[j] > 0) {
+          const dh = d * th[iW2 + j];
+          g[iW1 + 2 * j] += dh * x[0]; g[iW1 + 2 * j + 1] += dh * x[1]; g[iB1 + j] += dh;
+        }
+      }
+    }
+    for (let k = 0; k < NP; k++) th[k] -= lr * (g[k] + (lam ? lam * (th[k] - ref[k]) : 0));
+  }
+
+  // ---- Pretrain on task A once, at load time (deterministic). ----
+  const r0 = rng(11);
+  const pre = new Float64Array(NP);
+  for (let k = 0; k < NP; k++) pre[k] = r0.normal() * (k < iB1 ? 0.8 : k < iW2 ? 0.3 : 0.4);
+  pre[iB2] = 0;
+  for (let s = 0; s < 1500; s++) sgd(pre, Array.from({ length: BATCH }, () => sampleA(r0)), 0.1, 0, null);
+
+  // Fixed evaluation sets, so the accuracy curves are smooth and comparable.
+  const re = rng(5);
+  const testA = Array.from({ length: 200 }, () => sampleA(re));
+  const testB = Array.from({ length: 200 }, () => sampleB(re));
+  const accuracy = (th, set) => set.reduce((a, [x, y]) => a + ((forward(th, x).p > 0.5 ? 1 : 0) === y), 0) / set.length;
+
+  let lr = 0.1, mixFrac = 0, lam = 0;
+  let th = null, rs = null, step = 0, hist = null;
+
+  function restart() {
+    th = Float64Array.from(pre); rs = rng(21); step = 0;
+    hist = { s: [0], a: [accuracy(th, testA)], b: [accuracy(th, testB)] };
+    refresh();
+  }
+  function refresh() {
+    document.getElementById("fStep").textContent = step;
+    document.getElementById("fAccA").textContent = (100 * hist.a[hist.a.length - 1]).toFixed(0) + "%";
+    document.getElementById("fAccB").textContent = (100 * hist.b[hist.b.length - 1]).toFixed(0) + "%";
+    draw();
+  }
+
+  const stC = setupCanvas(cCurve, draw);
+  const stM = setupCanvas(cMap, draw);
+  function draw() {
+    if (!hist) return;
+    const p = new Plot(stC, 0, MAX_STEPS, 0, 1.02);
+    p.clear(); p.axes("fine-tuning step", "accuracy");
+    p.line(hist.s, hist.a, C.blue, 2.5); p.line(hist.s, hist.b, C.green, 2.5);
+    p.ctx.font = "12px system-ui"; p.ctx.textAlign = "right"; p.ctx.textBaseline = "top";
+    p.ctx.fillStyle = C.blue; p.ctx.fillText("task A (old)", p.right - 6, p.top + 4);
+    p.ctx.fillStyle = C.green; p.ctx.fillText("task B (new)", p.right - 6, p.top + 20);
+
+    // Decision map: coarse grid, color = predicted probability of class 1.
+    const q = new Plot(stM, -2, 2, -1.5, 1.5);
+    q.clear(); q.axes("x₁", "x₂", false);
+    const nx = 48, ny = 30, c = q.ctx;
+    const cw = (q.right - q.left) / nx, ch = (q.bottom - q.top) / ny;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      const x = -2 + 4 * (i + 0.5) / nx, y = -1.5 + 3 * (j + 0.5) / ny;
+      const pr = forward(th, [x, y]).p;
+      // blue = class 0, orange = class 1, dark at p = 0.5 (uncertain)
+      c.fillStyle = pr > 0.5 ? mix(C.bg, C.orange, (pr - 0.5) * 1.6) : mix(C.bg, C.blue, (0.5 - pr) * 1.6);
+      c.fillRect(q.left + i * cw, q.bottom - (j + 1) * ch, cw + 0.5, ch + 0.5);
+    }
+    // Region borders: A is x < 0.6, B is x > 0.
+    c.strokeStyle = "rgba(255,255,255,0.55)"; c.lineWidth = 1; c.setLineDash([4, 4]);
+    for (const xv of [0, 0.6]) { c.beginPath(); c.moveTo(q.X(xv), q.top); c.lineTo(q.X(xv), q.bottom); c.stroke(); }
+    c.setLineDash([]);
+    c.fillStyle = "#fff"; c.font = "12px system-ui"; c.textBaseline = "top"; c.textAlign = "center";
+    c.fillText("task A: top = orange", q.X(-1), q.top + 4);
+    c.fillText("task B: top = blue", q.X(1.3), q.top + 4);
+    c.fillText("overlap", q.X(0.3), q.bottom - 18);
+  }
+
+  const anim = loop(cCurve, () => {
+    if (step >= MAX_STEPS) return;
+    for (let k = 0; k < STEPS_PER_FRAME && step < MAX_STEPS; k++) {
+      // With probability mixFrac, an example comes from old task A (replay).
+      const batch = Array.from({ length: BATCH }, () => rs() < mixFrac ? sampleA(rs) : sampleB(rs));
+      sgd(th, batch, lr, lam, pre);
+      step++;
+    }
+    hist.s.push(step); hist.a.push(accuracy(th, testA)); hist.b.push(accuracy(th, testB));
+    refresh();
+  });
+  slider("fLr", (v) => { lr = Math.pow(10, v); if (hist) restart(); }, (v) => Math.pow(10, v).toPrecision(2));
+  slider("fMix", (v) => { mixFrac = v / 100; if (hist) restart(); }, (v) => v + "%");
+  slider("fReg", (v) => { lam = v; if (hist) restart(); }, (v) => v.toFixed(1));
+  document.getElementById("fRestart").onclick = restart;
+  restart();
+})();
+
+/*
+ * Figure 4: DPO on a toy "policy" with 5 possible answers.
+ * The policy is a softmax over 5 logits; the reference is the starting
+ * point. We apply the REAL DPO loss with exact (expected) gradients over a
+ * small preference dataset:
+ *   C beats A (25%), C beats B (25%), C beats D (20%), C beats E (15%),
+ *   and 15% noisy labels where A beats C.
+ * Gradient of -log sigmoid(beta * delta) wrt the logits of the winner w
+ * and loser l is -(1 - sigmoid(beta*delta)) * beta * (e_w - e_l), where
+ * delta = log-ratio(w) - log-ratio(l). The softmax normalizer cancels.
+ * We divide by beta (i.e. use sigmoid(-beta*delta) as the step weight) so
+ * all beta values train at a comparable speed; the figure should compare
+ * WHERE training stops, not how fast it starts. The reader sees that beta
+ * decides where the pushing saturates: big beta saturates early, near the
+ * reference.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider, loop } = ML;
+  const cCurve = document.getElementById("dpoCurve");
+  const cBars = document.getElementById("dpoBars");
+  const NAMES = ["A", "B", "C", "D", "E"];
+  const COLS = [C.blue, C.orange, C.green, C.red, C.purple];
+  const ref = [0.40, 0.25, 0.15, 0.12, 0.08];
+  const logRef = ref.map(Math.log);
+  const PAIRS = [[2, 0, 0.25], [2, 1, 0.25], [2, 3, 0.20], [2, 4, 0.15], [0, 2, 0.15]]; // [winner, loser, weight]
+  const STEPS = 300, LR = 0.15;
+  let beta = 0.1, hist = [], prog = 0;
+
+  const softmax = (th) => { const m = Math.max(...th); const e = th.map((t) => Math.exp(t - m)); const z = e.reduce((a, v) => a + v, 0); return e.map((v) => v / z); };
+
+  function simulate() {
+    let th = logRef.slice();
+    hist = [];
+    for (let s = 0; s <= STEPS; s++) {
+      const p = softmax(th);
+      hist.push(p);
+      const lp = p.map(Math.log);
+      const g = [0, 0, 0, 0, 0];
+      for (const [w, l, wt] of PAIRS) {
+        const delta = (lp[w] - logRef[w]) - (lp[l] - logRef[l]);
+        const s1 = 1 / (1 + Math.exp(beta * delta));     // = 1 - sigmoid(beta*delta)
+        g[w] += wt * s1; g[l] -= wt * s1;                 // ascent on log sigmoid
+      }
+      th = th.map((t, i) => t + LR * g[i]);
+    }
+    prog = 0;
+  }
+  const kl = (p) => p.reduce((a, v, i) => a + v * (Math.log(Math.max(v, 1e-12)) - logRef[i]), 0);
+
+  const stC = setupCanvas(cCurve, draw);
+  const stB = setupCanvas(cBars, draw);
+  function draw() {
+    if (!hist.length) return;
+    const e = Math.min(STEPS, Math.floor(prog));
+    const p = new Plot(stC, 0, STEPS, 0, 1);
+    p.clear(); p.axes("training step", "probability");
+    for (let k = 0; k < 5; k++) {
+      p.line(hist.slice(0, e + 1).map((_, i) => i), hist.slice(0, e + 1).map((h) => h[k]), COLS[k], k === 2 ? 3 : 2);
+    }
+    // Bars: reference (grey, wide) and current (colored, narrow).
+    const q = new Plot(stB, 0, 5, 0, 1);
+    q.clear(); q.axes("", "probability", false);
+    // Own y ticks: the default x ticks (0..5) would be meaningless here.
+    q.ctx.fillStyle = C.dim; q.ctx.font = "11px system-ui"; q.ctx.textAlign = "right"; q.ctx.textBaseline = "middle";
+    for (const t of [0, 0.5, 1]) q.ctx.fillText(String(t), q.left - 5, q.Y(t));
+    const c = q.ctx, now = hist[e];
+    for (let k = 0; k < 5; k++) {
+      const x0 = q.X(k + 0.12), x1 = q.X(k + 0.88), w = x1 - x0;
+      c.fillStyle = "rgba(154,166,184,0.45)"; c.fillRect(x0, q.Y(ref[k]), w, q.Y(0) - q.Y(ref[k]));
+      c.fillStyle = COLS[k]; c.fillRect(x0 + w * 0.25, q.Y(now[k]), w * 0.5, q.Y(0) - q.Y(now[k]));
+      c.fillStyle = C.text; c.font = "13px system-ui"; c.textAlign = "center"; c.textBaseline = "top";
+      c.fillText(NAMES[k], (x0 + x1) / 2, q.bottom + 4);
+    }
+    c.fillStyle = C.dim; c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillText("grey = reference, colored = now", q.left + 8, q.top + 4);
+
+    document.getElementById("dpoPC").textContent = (100 * now[2]).toFixed(0) + "%";
+    document.getElementById("dpoPA").textContent = (100 * now[0]).toFixed(0) + "%";
+    document.getElementById("dpoKL").textContent = kl(now).toFixed(2);
+  }
+  // Slider changes recompute from scratch and replay, so the reader sees
+  // the approach to equilibrium, not only the end state. The slider format
+  // callback runs once at bind time, so `simulate` is defined above it.
+  slider("beta", (v) => { beta = v; simulate(); draw(); }, (v) => v.toFixed(2));
+  document.getElementById("dpoReplay").onclick = () => { prog = 0; };
+  loop(cCurve, (dt) => { if (prog < STEPS) { prog = Math.min(STEPS, prog + 120 * dt); draw(); } });
+  draw();
+})();
+</script>
+</body>
+</html>

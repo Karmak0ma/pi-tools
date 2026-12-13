@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>10 · ML in industry</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="10">
+<nav id="sidebar"></nav>
+<main>
+  <h1>ML in industry</h1>
+  <p class="subtitle">Predictive maintenance, anomaly detection, forecasting, visual inspection, optimization.</p>
+
+  <h2>Industrial ML is not chatbot ML</h2>
+  <p>Most news about ML is about text and images from the internet. Industrial ML is different. The data comes from machines, sensors, factories and power grids. The goal is usually not to talk. The goal is to <strong>keep a machine running, make a product with fewer defects, or use less energy</strong>.</p>
+  <p>This lesson shows what the data looks like, which models people use for each job, and why the models are often simpler than you expect. Most of the models were taught in lessons 6 to 9. Here you learn <em>where</em> and <em>why</em> they are used.</p>
+
+  <h2>What industrial data looks like</h2>
+  <p>Four kinds of data appear again and again.</p>
+  <table>
+    <tr><th>Data kind</th><th>Example</th><th>Typical model input</th></tr>
+    <tr><td><strong>Sensor time series</strong></td><td>Vibration, temperature, pressure, motor current, sampled from 1 time per minute up to many thousands of times per second.</td><td>Windows of the signal, or numbers computed from windows (features).</td></tr>
+    <tr><td><strong>Tabular process data</strong></td><td>One row per batch or per part: furnace temperature, line speed, raw-material lot, measured quality.</td><td>A table. Gradient-boosted trees (lesson 6) work well.</td></tr>
+    <tr><td><strong>Images</strong></td><td>Camera pictures of parts on a line, X-ray, thermal images, microscope images.</td><td>Pixels, used by a CNN (lesson 7).</td></tr>
+    <tr><td><strong>Text and logs</strong></td><td>Maintenance reports, alarm logs, operator notes, manuals.</td><td>Text, used by a language model.</td></tr>
+  </table>
+  <p>Industrial data has five problems that internet data usually does not have.</p>
+  <ul>
+    <li><strong>Few labels.</strong> A person must inspect a machine to say "this is a fault". That is slow and costly.</li>
+    <li><strong>Rare failures.</strong> A good machine fails once in many months. The data has thousands of "normal" hours and a few "failure" hours. This is <em>class imbalance</em>. A model that always says "normal" is 99.9 % accurate and useless.</li>
+    <li><strong>Drift.</strong> Machines wear. Sensors age. Seasons change. Someone changes the raw material. The data you train on is not the data you see next year. This is <em>distribution shift</em> (lesson 3), and in industry it is the normal case.</li>
+    <li><strong>Noisy and broken sensors.</strong> Sensors give spikes, flat lines and missing values. Cleaning the data is often most of the work.</li>
+    <li><strong>Hidden cause.</strong> Failures are often caused by something nobody measures. The model sees only the effect.</li>
+  </ul>
+  <div class="callout key">The main skill in industrial ML is not model choice. It is to turn <strong>rare, noisy, weakly labeled</strong> data into a problem that a model can solve. Features, labels and evaluation take more care than the model.</div>
+
+  <h2>1. Predictive maintenance and remaining useful life</h2>
+  <p><strong>Predictive maintenance</strong> means: repair a machine <em>when the data says it is needed</em>. Not on a fixed calendar, and not after it breaks. The usual question has two forms:</p>
+  <ul>
+    <li><strong>Classification:</strong> will this machine fail in the next 7 days? (yes / no)</li>
+    <li><strong>Regression:</strong> how many hours of <strong>remaining useful life</strong> (RUL) does it have?</li>
+  </ul>
+  <p>Public datasets used to study this are the NASA C-MAPSS turbofan engine data (simulated engines run until failure) and bearing run-to-failure data sets such as PRONOSTIA/FEMTO and CWRU.</p>
+
+  <h3>Feature engineering from vibration</h3>
+  <p>A vibration sensor on a motor gives thousands of numbers per second. A model does not need all of them. A person with domain knowledge first computes a few <strong>features</strong>:</p>
+  <ul>
+    <li><strong>RMS</strong> (root mean square): the overall energy of the signal. A worn machine often shakes more.</li>
+    <li><strong>Kurtosis and crest factor</strong>: how "spiky" the signal is. A cracked bearing makes short impacts.</li>
+    <li><strong>Spectrum</strong>: the Fourier transform (FFT) splits the signal into frequencies. A bearing with a damaged race makes vibration at a frequency that you can compute from its geometry and speed. The spectrum shows that frequency as a peak, even when the total energy hardly changes.</li>
+  </ul>
+  <p>Figure 1 shows why the spectrum is such a useful feature.</p>
+
+  <div class="figure">
+    <canvas id="fftTime" class="short"></canvas>
+    <canvas id="fftSpec" class="short" style="margin-top:8px"></canvas>
+    <div class="controls">
+      <label>bearing wear <input type="range" id="wear" min="0" max="100" step="1" value="0"><output for="wear"></output></label>
+      <button id="fftNoise">New noise</button>
+    </div>
+    <div class="readout-line">overall RMS: <span class="readout" id="rmsOut"></span> · fault-peak amplitude: <span class="readout" id="peakOut"></span></div>
+    <div class="caption"><b>Top:</b> vibration of a rotating machine. It has a strong shaft tone at 24 Hz, a weaker second harmonic, and noise. <b>Bottom:</b> its spectrum. <b>Try:</b> raise the wear slider slowly. In the time signal you see almost no change. The RMS moves only a little, and the random noise can hide it. In the spectrum, a clear peak grows at 90 Hz (the dashed line, a made-up fault frequency). Click "New noise" to see that the peak stays and the noise floor moves. A real bearing fault is made of short impacts, not one pure tone. The idea is the same.</div>
+  </div>
+
+  <h3>Which model?</h3>
+  <ul>
+    <li><strong>Gradient-boosted trees</strong> on engineered features (RMS, spectrum bands, temperatures, operating hours). This is the common first choice. It trains fast, works with small data, and handles mixed features.</li>
+    <li><strong>Survival analysis.</strong> Many machines have not failed yet. Their data is <em>censored</em>: you know they lived at least this long, but not how long they will live. Ordinary regression cannot use these machines correctly. Survival models (Kaplan–Meier, Cox proportional hazards, Weibull models) can. They give the probability of failure over time.</li>
+    <li><strong>Sequence models</strong> (1D CNN, LSTM, transformer; lesson 7). They read the raw signal or a series of features, and learn the features themselves. They need more run-to-failure data. Few companies have this data, so they often lose to the first option in practice.</li>
+  </ul>
+  <div class="callout warn">Do not split time series data at random into train and test. Neighboring windows from the same machine look almost the same, so the test score is far too good. Split <strong>by machine</strong> or <strong>by time</strong>. Your model must work on a machine it never saw, or on next month.</div>
+
+  <h2>2. Anomaly detection</h2>
+  <p>Failures are rare, and each failure looks different. You cannot collect many labeled examples of every fault. So the usual idea is to <strong>learn what normal looks like</strong> and flag anything that does not fit. This is unsupervised, or "semi-supervised" if you use only data known to be normal.</p>
+  <table>
+    <tr><th>Method</th><th>Idea</th><th>Good for</th></tr>
+    <tr><td><strong>Statistical thresholds</strong></td><td>Flag a value more than 3 standard deviations from its recent mean, or outside a control chart limit.</td><td>One sensor, simple behavior. Easy to explain.</td></tr>
+    <tr><td><strong>Isolation forest</strong></td><td>Build random trees that split the data. Odd points are alone after few splits, so they are "easy to isolate".</td><td>Tabular features, many sensors, no labels.</td></tr>
+    <tr><td><strong>One-class methods</strong> (one-class SVM, Gaussian density)</td><td>Fit a boundary or a density around normal data. Outside = anomaly.</td><td>Small, clean sets of normal data.</td></tr>
+    <tr><td><strong>Autoencoder reconstruction error</strong></td><td>Train an autoencoder (lesson 8) on normal data only. It learns to rebuild normal signals. For an abnormal signal the rebuild is poor, so the error is large.</td><td>Many correlated sensors, images, long windows.</td></tr>
+    <tr><td><strong>Forecast residual</strong></td><td>Predict the next value. Flag a large gap between prediction and reality.</td><td>Signals with trend or seasonality.</td></tr>
+  </table>
+  <div class="intuition">A model that is good at normal data is a <em>detector of everything else</em>. A spell-checker works this way. It does not know all wrong words. It knows the right ones, and flags what does not fit.</div>
+  <p>The hard part is the threshold. A low threshold finds every fault but gives many <strong>false alarms</strong>. After a few false alarms, operators stop trusting the system. A high threshold is quiet but misses faults. There is no free choice. You pick a point on a trade-off curve (precision versus recall, lesson 12) that the plant can live with.</p>
+  <p>Figure 2 uses the "forecast residual" idea. The normal pattern is a known sine wave. We subtract it from the signal. What remains is noise for a healthy machine, and something larger for a faulty one. The score is the average size of that remainder over the last 6 samples.</p>
+
+  <div class="figure">
+    <canvas id="anSig" class="short"></canvas>
+    <canvas id="anScore" class="short" style="margin-top:8px"></canvas>
+    <div class="controls">
+      <label>threshold <input type="range" id="anThr" min="0.8" max="6" step="0.05" value="1.7"><output for="anThr"></output></label>
+      <button class="primary" id="anAdd">Inject next anomaly</button>
+      <button id="anReset">Reset</button>
+    </div>
+    <div class="readout-line" id="anRead"></div>
+    <div class="caption"><b>Top:</b> a machine signal. Red dots are samples that the detector flags. Colored bands mark the true anomalies (<span class="chip" style="background:#ffb454"></span>spike, <span class="chip" style="background:#d2a8ff"></span>slow drift, <span class="chip" style="background:#5fb3ff"></span>frequency change). <b>Bottom:</b> the score. <b>Try:</b> start with the default threshold. The spike and the frequency change are easy. The drift is caught late, because it starts small. Lower the threshold: you catch the drift earlier, but false alarms (red dots on healthy parts) appear. Raise it: false alarms stop, but the drift goes unseen. Click "Inject next anomaly" to add different faults.</div>
+  </div>
+
+  <div class="callout industry">Anomaly detection runs on the "edge" (a small computer next to the machine) in many plants. It also runs on the grid, in data centers and in networks. The simple methods in the table are very common because people can understand why an alarm fired.</div>
+
+  <h2>3. Time-series forecasting</h2>
+  <p>Forecasting asks: what will this number be tomorrow, next week, next hour? Examples are electricity demand, product demand, wind power and machine load. Good forecasts let you schedule production, buy fuel and set stock levels.</p>
+  <p>A time series is often seen as a sum of parts:</p>
+  <div class="math">value = trend + seasonality + noise</div>
+  <p>The <em>trend</em> is the slow direction. The <em>seasonality</em> is a pattern that repeats (daily, weekly, yearly). The <em>noise</em> is what is left.</p>
+  <table>
+    <tr><th>Family</th><th>Examples</th><th>Notes</th></tr>
+    <tr><td><strong>Classical statistics</strong></td><td>ARIMA, exponential smoothing (Holt–Winters), Prophet</td><td>One model per series. Few parameters. Strong baselines that are hard to beat on a single smooth series.</td></tr>
+    <tr><td><strong>Gradient boosting with lag features</strong></td><td>LightGBM or XGBoost, with inputs such as "value 1 hour ago", "value 24 hours ago", "hour of day", "is holiday"</td><td>Turns forecasting into ordinary tabular regression (lesson 6). One model for many series. Easy to add outside data such as weather.</td></tr>
+    <tr><td><strong>Deep models</strong></td><td>Temporal CNNs, LSTMs, DeepAR, N-BEATS, Temporal Fusion Transformer</td><td>Useful with thousands of related series and long history. They share patterns across series.</td></tr>
+    <tr><td><strong>Foundation models for time series</strong></td><td>Chronos, TimesFM, Moirai</td><td>Transformers trained on very many series. They forecast a new series with no training ("zero-shot"). Quality varies by domain. Test them against a simple baseline.</td></tr>
+  </table>
+  <div class="callout llm">Foundation forecasting models copy the LLM recipe. They cut a series into small pieces ("patches" or tokens) and train a transformer to predict the next piece. The "language" is just numbers. They help most when you have little data for your own series.</div>
+  <p>A good forecast gives a <strong>range</strong>, not only one number. The range lets a planner decide how much safety stock to hold. Figure 3 fits a simple model: a straight trend plus a repeating daily shape. It then forecasts with an interval.</p>
+
+  <div class="figure">
+    <canvas id="fcCanvas"></canvas>
+    <div class="controls">
+      <label>interval width <input type="range" id="fcZ" min="0.5" max="3" step="0.1" value="1.6"><output for="fcZ"></output></label>
+      <label>future change <input type="range" id="fcShift" min="0" max="3" step="0.1" value="0"><output for="fcShift"></output></label>
+    </div>
+    <div class="readout-line" id="fcRead"></div>
+    <div class="caption"><b>Blue:</b> past data. <b>Orange band:</b> forecast range from the model. <b>Dim line:</b> what really happens (hidden from the model). <b>Try:</b> with "future change" at 0, the real values stay in the band. Widen the band: it covers more, but a wide band says less. Now raise "future change". It adds a level shift that the model never saw (a new customer, a new machine setting). The forecast stays confident and wrong. The band is only as good as the assumption that the future looks like the past.</div>
+  </div>
+
+  <div class="warn callout">Forecast intervals are the most over-trusted number in forecasting. They cover only the <em>noise</em> that the model knows about. They do not cover a regime change. Always check coverage on past data that the model did not see.</div>
+
+  <h2>4. Visual inspection and quality control</h2>
+  <p>A camera looks at each part on a line. The model decides if the part is good. Cameras never tire and they are fast. Typical tasks:</p>
+  <ul>
+    <li><strong>Classification:</strong> good / bad, or the type of defect. A CNN (lesson 7), often pre-trained on large image data and fine-tuned on a few hundred or thousand factory images.</li>
+    <li><strong>Detection and segmentation:</strong> where is the scratch, and how large? Segmentation models such as U-Net mark each pixel. Size matters because many specifications limit defect size.</li>
+    <li><strong>Anomaly-based inspection:</strong> when good parts are easy to get and defects are rare and varied, train only on <em>good</em> images. Methods such as PaDiM and PatchCore store the features of good image patches. A patch that is far from all stored good patches is a defect. The public MVTec AD benchmark is built for this task. This is the same idea as in section 2, applied to pixels.</li>
+  </ul>
+  <div class="callout warn">Lighting, camera angle and a new batch of material can break a vision model that worked well. Most of the engineering effort goes into stable imaging (light, optics, fixtures), not into the network. A better lamp often beats a better model.</div>
+
+  <h2>5. Soft sensors (virtual sensors)</h2>
+  <p>Some quantities are hard to measure: the concentration of a chemical in a reactor, the quality of a product, the temperature inside a furnace wall. A lab test may take hours. A direct sensor may be costly or may not survive the heat.</p>
+  <p>A <strong>soft sensor</strong> is a model that <em>estimates</em> the hard quantity from cheap, fast sensors (flow, pressure, outside temperature). You train it on the few cases where you have both the cheap signals and the lab result. Then it gives an estimate every second.</p>
+  <ul>
+    <li><strong>Models:</strong> linear models, partial least squares (PLS, a classic in chemistry), gradient-boosted trees, Gaussian processes (they give an uncertainty), small neural networks.</li>
+    <li><strong>Why they work:</strong> the process physics links the cheap signals to the hard one. The model only needs to learn this link.</li>
+    <li><strong>Main risk:</strong> drift. When a sensor ages, or the process changes, the link changes. Keep taking lab samples, and compare.</li>
+  </ul>
+
+  <h2>6. Process optimization and control</h2>
+  <p>Here the model does not only watch. It helps to <strong>choose settings</strong>: temperatures, speeds, recipes.</p>
+
+  <h3>Bayesian optimization for tuning</h3>
+  <p>Suppose each experiment is slow or expensive: a furnace run, a chemical batch, a training run for a large model. You can afford maybe 30 runs. You want the settings with the best yield. <strong>Bayesian optimization</strong> (BO) is made for this.</p>
+  <ol>
+    <li>Fit a <strong>Gaussian process</strong> (lesson 6) to the experiments so far. It gives a <em>best guess</em> of the yield at each setting, and an <em>uncertainty</em>.</li>
+    <li>Use an <strong>acquisition function</strong> to score each possible next experiment. A common one is <em>expected improvement</em> (EI): how much better than the best result so far do we expect this setting to be, on average?</li>
+    <li>Run the setting with the highest score. Add the result. Repeat.</li>
+  </ol>
+  <p>EI is high in two kinds of places. One is where the guess is high (<em>exploit</em>). The other is where the uncertainty is high (<em>explore</em>). So the method balances both without a manual rule. Tools: BoTorch, Ax, Optuna, scikit-optimize. Google's Vizier is a large-scale service built on the same idea.</p>
+
+  <div class="figure">
+    <canvas id="boMain"></canvas>
+    <canvas id="boAcq" class="short" style="margin-top:8px"></canvas>
+    <div class="controls">
+      <button class="primary" id="boNext">Run next experiment</button>
+      <button id="boReset">Reset</button>
+      <label>length scale <input type="range" id="boLs" min="0.05" max="0.3" step="0.01" value="0.12"><output for="boLs"></output></label>
+      <label><input type="checkbox" id="boTruth"> show the hidden true curve</label>
+    </div>
+    <div class="readout-line" id="boRead"></div>
+    <div class="caption"><b>Top:</b> the process yield versus one setting (for example, furnace temperature). Orange dots are experiments done. The blue line is the Gaussian process guess. The blue band is ±2 standard deviations of uncertainty. <b>Bottom:</b> expected improvement. The green line marks the next experiment. <b>Try:</b> click "Run next experiment" several times. First it explores wide, empty regions. Then it narrows down on the peak. Tick "show the hidden true curve" to check. Then change the length scale. A small value means "nearby settings can differ a lot", so the band opens quickly and the search tries more places. A large value gives a smooth guess that can miss a narrow peak.</div>
+  </div>
+
+  <div class="callout key">Bayesian optimization is about <strong>spending few experiments well</strong>. It works with a handful of inputs (about 1 to 20). With hundreds of inputs, plain Gaussian processes become hard to fit.</div>
+
+  <h3>Model predictive control with learned models</h3>
+  <p><strong>Model predictive control</strong> (MPC) is a classic control method. At each moment, it uses a model of the machine to simulate several future steps for different control actions. It picks the best action sequence, applies the first action, then repeats. It has run in chemical plants and refineries for decades, mostly with models from physics or simple identification.</p>
+  <p>ML enters by <em>replacing or correcting the model</em>. A neural network or Gaussian process predicts how the machine responds. The planner stays the same, and so do the hard limits (maximum temperature, maximum pressure). The safe limits stay in the controller, outside the learned part. This is why MPC with learned models is easier to approve than a network that directly sets the valve.</p>
+  <p>Lesson 11 shows more on learned models of physical systems.</p>
+
+  <h3>Reinforcement learning, with caveats</h3>
+  <p>RL (lesson 9) can learn control directly. Well-known examples exist. DeepMind and Google used ML to recommend and then to run the cooling in Google data centers, with safety limits and human oversight. DeepMind and EPFL also controlled the magnetic coils of a tokamak (a fusion experiment) with an RL policy, first trained in a simulator.</p>
+  <p>These cases are rare, and they have a pattern. They have a <strong>good simulator or a lot of safe data</strong>, a clear reward, and hard safety limits. The usual problem in a plant is the opposite: no simulator, no safe way to explore, and an expensive mistake. Trying random actions on a real furnace is not an option. That is why most plants use BO and MPC, and use RL only in special cases.</p>
+
+  <h2>7. LLMs in industry</h2>
+  <p>LLMs do not replace the models above. They handle the <strong>text</strong> around the machines:</p>
+  <ul>
+    <li>Search and question answering over manuals, procedures and past maintenance reports (retrieval-augmented generation).</li>
+    <li>Turning free-text maintenance notes ("pump 3 noisy again, replaced seal") into structured fields: failure type, part, action. These fields then become labels for the models in this lesson.</li>
+    <li>"Copilots" for operators and engineers: explain an alarm, draft a work order, summarize a shift report.</li>
+    <li>Writing code and queries for data analysis.</li>
+  </ul>
+  <div class="callout llm">An LLM is a poor sensor reader. A stream of numbers is not its strength, and it can give a confident wrong answer. The common design is: classical models and rules detect and decide. The LLM explains, searches and writes. A person approves any action that touches the machine.</div>
+
+  <h2>Deployment reality</h2>
+  <p>A model in a notebook is about 10 % of the work. The rest is making it run, every day, for years.</p>
+  <ul>
+    <li><strong>MLOps.</strong> This means the tools and habits to keep a model alive: version the data and code, retrain on a schedule, test before release, roll back if the new model is worse. Common tools are MLflow, Kubeflow and cloud platforms. The reason is simple: models decay, and nobody notices without monitoring.</li>
+    <li><strong>Edge deployment.</strong> Many plants have poor network links, tight latency (a decision within milliseconds) and data that cannot leave the site. So the model runs on a small device near the machine. This needs small models, and tools to shrink and speed them up (quantization, ONNX Runtime, TensorRT, TensorFlow Lite). Gradient-boosted trees and small CNNs fit well.</li>
+    <li><strong>Monitoring and drift.</strong> Watch the <em>inputs</em> (do they still look like training data?) and the <em>outputs</em> (are predictions shifting?). When true labels come late (a failure appears weeks later), input monitoring is the early warning. Sensor replacement or a new product recipe often causes silent drift.</li>
+    <li><strong>Explainability and trust.</strong> An operator who gets an alarm asks "why?". Answers help: which sensor moved, how this case compares to past cases (feature importance, SHAP values, simple rules). A system that cannot explain itself gets switched off. Calibrated uncertainty also helps: "70 % sure" must mean 70 %.</li>
+    <li><strong>Safety-critical limits.</strong> ML must not be the last line of defense for a dangerous process. Hard limits, interlocks and certified safety systems stay in place. The ML part advises or acts <em>inside</em> limits that simple, tested logic enforces. In regulated fields (aviation, medical, nuclear), a model must also be validated and documented before use.</li>
+    <li><strong>Why simple models often win.</strong> Data is small, noisy and drifting. A simple model has fewer ways to overfit (lesson 3). It trains in seconds, and a person can inspect it. It is cheap to run on the edge. When it fails, you can find out why. A deep model must beat this baseline by enough to justify its extra cost.</li>
+  </ul>
+  <div class="callout key">Start with the simplest model that could work, and measure it on realistic data (split by time or machine). Add complexity only when the simple model fails in a way that you understand.</div>
+
+  <h2>Decision table: problem → first model to try</h2>
+  <table>
+    <tr><th>Problem</th><th>First thing to try</th><th>Step up if needed</th></tr>
+    <tr><td>Predict failure or remaining life, with run-to-failure data</td><td>Features (RMS, spectrum bands, trends) + gradient-boosted trees; survival model if many machines are censored</td><td>1D CNN / LSTM on raw signals; hybrid with physics</td></tr>
+    <tr><td>Detect faults, no or few failure labels</td><td>Control-chart thresholds; isolation forest on features</td><td>Autoencoder on normal data; forecast-residual detector</td></tr>
+    <tr><td>Forecast demand or load</td><td>Seasonal naive + exponential smoothing or ARIMA; boosted trees with lag features</td><td>Deep global models; time-series foundation model; always compare to the baseline</td></tr>
+    <tr><td>Find defects in images</td><td>Fix lighting first. Fine-tune a pre-trained CNN.</td><td>Segmentation (U-Net); anomaly-based method (PatchCore) if defects are rare</td></tr>
+    <tr><td>Estimate a quantity that is hard to measure</td><td>Linear model / PLS; boosted trees</td><td>Gaussian process for uncertainty; hybrid physics model</td></tr>
+    <tr><td>Tune settings with expensive experiments</td><td>Bayesian optimization (Gaussian process + EI)</td><td>Design of experiments first; multi-objective BO</td></tr>
+    <tr><td>Control a process</td><td>PID or MPC with a physics model</td><td>MPC with a learned model; RL only with a simulator and safety limits</td></tr>
+    <tr><td>Use documents and logs</td><td>Search + LLM with retrieval</td><td>Fine-tuned extraction model; agent with human approval</td></tr>
+  </table>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Industrial data is noisy, drifting, weakly labeled and full of rare events. Problem framing and data work matter more than the model.</li>
+      <li>Predictive maintenance often uses engineered features (RMS, FFT) with gradient-boosted trees or survival models. Split data by machine or time.</li>
+      <li>Anomaly detection learns what is normal and flags the rest, because failures are too rare to label. The threshold is a trade-off between missed faults and false alarms.</li>
+      <li>Forecasting starts with trend + seasonality baselines. Prediction intervals fail when the world changes.</li>
+      <li>Bayesian optimization (GP + acquisition function) finds good settings with very few expensive experiments. Control uses MPC with learned models far more often than RL.</li>
+      <li>Deployment (monitoring, edge, explainability, safety limits) decides success. Simple models win more often than you expect.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: vibration -> spectrum.
+ * Purpose: teach feature engineering. A small, growing fault tone is
+ * almost invisible in the time signal and in the overall RMS, but it
+ * is a clear peak in the spectrum. We use a plain DFT (no libraries)
+ * with a Hann window; the cost is tiny for N = 512.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const cT = document.getElementById("fftTime"), cS = document.getElementById("fftSpec");
+  const FS = 1024, N = 512;          // sample rate (Hz) and window length -> 2 Hz per bin
+  const F_SHAFT = 24, F_FAULT = 90;  // Hz. Chosen NOT to sit exactly on a bin edge pattern issue: the Hann window handles leakage.
+  const SHOW = 256;                  // samples drawn in the time plot (0.25 s) so single cycles are visible
+  let base = new Float64Array(N);    // shaft tone + harmonic + noise (does not depend on wear)
+  let fault = new Float64Array(N);   // unit-amplitude fault tone; scaled by wear
+  let wear = 0, seed = 11, spec = new Float64Array(N / 2 + 1), sig = new Float64Array(N);
+
+  // Hann window: reduces "leakage", the smearing of a peak into its neighbors,
+  // that happens when a tone does not fit a whole number of cycles in the window.
+  const win = new Float64Array(N); let winSum = 0;
+  for (let n = 0; n < N; n++) { win[n] = 0.5 - 0.5 * Math.cos(2 * Math.PI * n / N); winSum += win[n]; }
+
+  function makeNoise() {
+    const r = rng(seed);
+    for (let n = 0; n < N; n++) {
+      const t = n / FS;
+      base[n] = Math.sin(2 * Math.PI * F_SHAFT * t) + 0.3 * Math.sin(2 * Math.PI * 2 * F_SHAFT * t + 1) + 0.4 * r.normal();
+      fault[n] = Math.sin(2 * Math.PI * F_FAULT * t + 0.5);
+    }
+  }
+
+  // Direct DFT magnitude, scaled so that a pure tone of amplitude A gives about A.
+  function compute() {
+    const a = 0.5 * wear / 100;   // fault amplitude: 0 .. 0.5 (shaft tone has amplitude 1)
+    for (let n = 0; n < N; n++) sig[n] = base[n] + a * fault[n];
+    for (let k = 0; k <= N / 2; k++) {
+      let re = 0, im = 0;
+      const w = -2 * Math.PI * k / N;
+      for (let n = 0; n < N; n++) { const v = sig[n] * win[n]; re += v * Math.cos(w * n); im += v * Math.sin(w * n); }
+      spec[k] = 2 * Math.hypot(re, im) / winSum;
+    }
+    let ss = 0; for (let n = 0; n < N; n++) ss += sig[n] * sig[n];
+    document.getElementById("rmsOut").textContent = Math.sqrt(ss / N).toFixed(3);
+    // Peak in a small band around the fault frequency (a real system tracks a known band).
+    let pk = 0; for (let k = (F_FAULT - 6) / 2; k <= (F_FAULT + 6) / 2; k++) pk = Math.max(pk, spec[k]);
+    document.getElementById("peakOut").textContent = pk.toFixed(3);
+  }
+
+  const sT = setupCanvas(cT, draw), sS = setupCanvas(cS, draw);
+  function draw() {
+    // --- time plot
+    let p = new Plot(sT, 0, SHOW / FS * 1000, -3, 3);
+    p.clear(); p.axes("time (ms)", "vibration");
+    const xs = [], ys = [];
+    for (let n = 0; n < SHOW; n++) { xs.push(n / FS * 1000); ys.push(sig[n]); }
+    p.line(xs, ys, C.blue, 1.5);
+    // --- spectrum plot (0 .. 200 Hz)
+    p = new Plot(sS, 0, 200, 0, 1.2);
+    p.clear(); p.axes("frequency (Hz)", "amplitude");
+    const c = p.ctx;
+    c.strokeStyle = C.dim; c.setLineDash([4, 4]); c.beginPath();
+    c.moveTo(p.X(F_FAULT), p.top); c.lineTo(p.X(F_FAULT), p.bottom); c.stroke(); c.setLineDash([]);
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillText("fault frequency", p.X(F_FAULT) + 4, p.top + 2);
+    c.fillText("shaft", p.X(F_SHAFT) + 4, p.top + 2);
+    const fx = [], fy = [];
+    for (let k = 0; k <= 100; k++) { fx.push(k * 2); fy.push(spec[k]); }
+    p.line(fx, fy, C.orange, 1.8);
+  }
+  slider("wear", (v) => { wear = v; compute(); draw(); }, (v) => v + " %");
+  document.getElementById("fftNoise").onclick = () => { seed++; makeNoise(); compute(); draw(); };
+  makeNoise(); compute(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: anomaly detection with a threshold.
+ * Purpose: show that the threshold is a trade-off, and that different
+ * anomaly types (spike, slow drift, frequency change) are hard in
+ * different ways.
+ * The "normal model" is the known sine wave. In a real system an
+ * autoencoder or a forecaster would play this role. The score is a
+ * rolling mean of |signal - normal model| divided by the noise level,
+ * computed only from PAST samples (causal), like an online detector.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const cS = document.getElementById("anSig"), cC = document.getElementById("anScore");
+  const N = 600, PERIOD = 50, SIGMA = 0.25, WIN = 6;
+  const noise = []; { const r = rng(5); for (let i = 0; i < N; i++) noise.push(r.normal() * SIGMA); }
+  const rnd = rng(99);
+  const TYPES = ["spike", "drift", "freq"];
+  const COL = { spike: C.orange, drift: C.purple, freq: C.blue };
+  let anomalies = [], nextType = 0, thr = 1.7;
+  let x = [], score = [], truth = [];   // truth[t] = true if t should be flagged
+
+  const normal = (t) => Math.sin(2 * Math.PI * t / PERIOD);
+  const LEN = { spike: 4, drift: 110, freq: 80 };
+
+  function build() {
+    x = []; truth = new Array(N).fill(false);
+    for (let t = 0; t < N; t++) x.push(normal(t) + noise[t]);
+    for (const a of anomalies) {
+      for (let t = a.start; t < a.start + LEN[a.type] && t < N; t++) {
+        if (a.type === "spike") x[t] += 2.4;
+        // Drift: a ramp up to +1.6, like a slowly rising temperature.
+        else if (a.type === "drift") x[t] += 1.6 * (t - a.start) / LEN.drift;
+        // Frequency change: replace the sine by one with a shorter period, phase-continuous at the start.
+        else x[t] = Math.sin(2 * Math.PI * a.start / PERIOD + 2 * Math.PI * (t - a.start) / 30) + noise[t];
+        truth[t] = true;
+      }
+      // The causal score needs WIN samples to react, so the "correct to flag" zone is extended.
+      for (let t = a.start + LEN[a.type]; t < a.start + LEN[a.type] + WIN && t < N; t++) truth[t] = true;
+    }
+    // Score: rolling mean of |residual| over the last WIN samples, in noise units.
+    score = [];
+    for (let t = 0; t < N; t++) {
+      let s = 0, n = 0;
+      for (let k = Math.max(0, t - WIN + 1); k <= t; k++) { s += Math.abs(x[k] - normal(k)); n++; }
+      score.push(s / n / SIGMA);
+    }
+  }
+
+  function addAnomaly() {
+    const type = TYPES[nextType++ % 3];
+    for (let tries = 0; tries < 60; tries++) {
+      const start = Math.floor(rnd.range(40, N - 130));
+      // Keep anomalies apart so that each one can be judged alone.
+      if (anomalies.every((a) => Math.abs(a.start - start) > 140)) { anomalies.push({ type, start }); return; }
+    }
+    anomalies = [{ type, start: 200 }];  // no free slot: start over
+  }
+
+  const s1 = setupCanvas(cS, draw), s2 = setupCanvas(cC, draw);
+  function draw() {
+    const flagged = score.map((v) => v > thr);
+    // --- signal
+    let p = new Plot(s1, 0, N, -2.4, 4);
+    p.clear(); p.axes("time", "signal");
+    let c = p.ctx;
+    for (const a of anomalies) {
+      c.fillStyle = COL[a.type]; c.globalAlpha = 0.18;
+      c.fillRect(p.X(a.start), p.top, p.X(a.start + LEN[a.type]) - p.X(a.start), p.bottom - p.top);
+      c.globalAlpha = 1;
+    }
+    p.line([...Array(N).keys()], x, C.dim, 1.2);
+    for (let t = 0; t < N; t++) if (flagged[t]) p.dot(t, x[t], C.red, 2.6);
+    // --- score
+    p = new Plot(s2, 0, N, 0, 8);
+    p.clear(); p.axes("time", "score");
+    c = p.ctx;
+    for (const a of anomalies) {
+      c.fillStyle = COL[a.type]; c.globalAlpha = 0.18;
+      c.fillRect(p.X(a.start), p.top, p.X(a.start + LEN[a.type]) - p.X(a.start), p.bottom - p.top);
+      c.globalAlpha = 1;
+    }
+    p.line([...Array(N).keys()], score.map((v) => Math.min(v, 8)), C.green, 1.5);
+    c.strokeStyle = C.red; c.setLineDash([6, 4]); c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(p.left, p.Y(thr)); c.lineTo(p.right, p.Y(thr)); c.stroke(); c.setLineDash([]);
+
+    // --- counts. Events caught = anomalies with at least one flag; false alarms =
+    // separate runs of flags that touch no true anomaly zone.
+    let caught = 0;
+    for (const a of anomalies) {
+      let hit = false;
+      for (let t = a.start; t < a.start + LEN[a.type] + WIN && t < N; t++) if (flagged[t]) hit = true;
+      if (hit) caught++;
+    }
+    let fa = 0, inRun = false;
+    for (let t = 0; t < N; t++) {
+      if (flagged[t] && !truth[t]) { if (!inRun) fa++; inRun = true; } else if (!flagged[t]) inRun = false;
+    }
+    document.getElementById("anRead").textContent =
+      "anomalies caught: " + caught + " of " + anomalies.length + "  ·  false alarms (separate events): " + fa;
+  }
+
+  slider("anThr", (v) => { thr = v; draw(); }, (v) => v.toFixed(2));
+  document.getElementById("anAdd").onclick = () => { addAnomaly(); build(); draw(); };
+  document.getElementById("anReset").onclick = () => { anomalies = []; nextType = 0; addAnomaly(); build(); draw(); };
+  addAnomaly(); build(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: seasonal forecast with a prediction interval.
+ * Model = linear trend + a repeating daily shape (profile), fitted by
+ * simple averaging. This is deliberately basic: it is the baseline
+ * that fancier models must beat.
+ * The interval half-width is z * sigma * sqrt(1 + 0.03 h): it widens a little
+ * with the horizon h. That growth rule is a modeling assumption; real models
+ * estimate it from errors.
+ * "Future change" adds a level shift to the TRUE future that the model
+ * cannot know: this shows why intervals cannot cover regime change.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const canvas = document.getElementById("fcCanvas");
+  const P = 24, K = 6, H = 48;                 // period, past periods, forecast horizon
+  const nPast = P * K;
+  const r = rng(21);
+  const trend = (t) => 10 + 0.012 * t;
+  const season = (t) => 3 * Math.sin(2 * Math.PI * t / P) + 1.2 * Math.sin(4 * Math.PI * t / P + 1);
+  const noiseAll = []; for (let i = 0; i < nPast + H; i++) noiseAll.push(r.normal() * 0.6);
+  const past = []; for (let t = 0; t < nPast; t++) past.push(trend(t) + season(t) + noiseAll[t]);
+
+  // --- fit: per-period means -> least-squares line; then the average residual shape per hour.
+  const means = [];
+  for (let k = 0; k < K; k++) { let s = 0; for (let j = 0; j < P; j++) s += past[k * P + j]; means.push(s / P); }
+  let sx = 0, sy = 0, sxy = 0, sxx = 0;
+  for (let k = 0; k < K; k++) { const x = k * P + P / 2; sx += x; sy += means[k]; sxy += x * means[k]; sxx += x * x; }
+  const slope = (K * sxy - sx * sy) / (K * sxx - sx * sx), icept = (sy - slope * sx) / K;
+  const fitTrend = (t) => icept + slope * t;
+  const profile = new Array(P).fill(0);
+  for (let t = 0; t < nPast; t++) profile[t % P] += (past[t] - fitTrend(t)) / K;
+  let ss = 0; for (let t = 0; t < nPast; t++) ss += (past[t] - fitTrend(t) - profile[t % P]) ** 2;
+  const sigma = Math.sqrt(ss / (nPast - P - 2));
+  const predict = (t) => fitTrend(t) + profile[t % P];
+
+  let z = 1.6, shift = 0;
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, nPast + H, 4, 22);
+    p.clear(); p.axes("time (hours)", "load");
+    const c = p.ctx;
+    // forecast band
+    c.fillStyle = "rgba(255,180,84,0.22)"; c.beginPath();
+    for (let h = 0; h < H; h++) { const t = nPast + h, hw = z * sigma * Math.sqrt(1 + 0.03 * (h + 1)); c.lineTo(p.X(t), p.Y(predict(t) + hw)); }
+    for (let h = H - 1; h >= 0; h--) { const t = nPast + h, hw = z * sigma * Math.sqrt(1 + 0.03 * (h + 1)); c.lineTo(p.X(t), p.Y(predict(t) - hw)); }
+    c.closePath(); c.fill();
+    // divider between past and future
+    c.strokeStyle = C.border; c.beginPath(); c.moveTo(p.X(nPast), p.top); c.lineTo(p.X(nPast), p.bottom); c.stroke();
+    p.line([...Array(nPast).keys()], past, C.blue, 1.5);
+    // truth in the future (including the shift)
+    const tx = [], ty = []; let inside = 0;
+    for (let h = 0; h < H; h++) {
+      const t = nPast + h, v = trend(t) + season(t) + noiseAll[t] + shift;
+      tx.push(t); ty.push(v);
+      if (Math.abs(v - predict(t)) <= z * sigma * Math.sqrt(1 + 0.03 * (h + 1))) inside++;
+    }
+    p.line(tx, ty, C.dim, 1.5);
+    p.line(tx, tx.map(predict), C.orange, 2);
+    document.getElementById("fcRead").textContent =
+      "real values inside the band: " + inside + " of " + H + "  ·  fitted noise level σ = " + sigma.toFixed(2);
+  }
+  slider("fcZ", (v) => { z = v; draw(); }, (v) => "±" + v.toFixed(1) + "σ");
+  slider("fcShift", (v) => { shift = v; draw(); }, (v) => v.toFixed(1));
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4: Bayesian optimization in 1D.
+ * A small Gaussian process (GP) written from scratch:
+ *   kernel  k(a,b) = sf^2 * exp(-(a-b)^2 / (2 l^2))       (RBF, "nearby inputs give similar outputs")
+ *   posterior mean  mu(x)  = m + k*^T (K + sn^2 I)^-1 (y - m)
+ *   posterior var   s2(x)  = k(x,x) - k*^T (K + sn^2 I)^-1 k*
+ * We solve with a Cholesky factorization K = L L^T (stable, cheap for n < 30).
+ * Acquisition: expected improvement for MAXIMIZATION.
+ *   EI(x) = (mu - best - xi) * Phi(z) + s * phi(z),   z = (mu - best - xi) / s
+ * The true process is hidden from the algorithm: it is only used to
+ * "run an experiment" (plus a little measurement noise).
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const cM = document.getElementById("boMain"), cA = document.getElementById("boAcq");
+  const trueF = (x) => 0.2 + 0.6 * Math.exp(-(((x - 0.7) / 0.12) ** 2)) + 0.35 * Math.exp(-(((x - 0.25) / 0.1) ** 2));
+  const SF = 0.25, SN = 0.02, XI = 0.005;   // signal sd, noise sd, small exploration bonus
+  const G = 160;                            // grid size for drawing and for the argmax of EI
+  const gx = Array.from({ length: G + 1 }, (_, i) => i / G);
+  let ls = 0.12, X = [], Y = [], rn = rng(3);
+  let mu = [], sd = [], ei = [], nextX = null;
+
+  const kern = (a, b) => SF * SF * Math.exp(-((a - b) ** 2) / (2 * ls * ls));
+  // Normal pdf/cdf. The cdf uses the Abramowitz-Stegun erf approximation (error < 1.5e-7).
+  const phi = (z) => Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+  function Phi(z) {
+    const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+    const e = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z / 2);
+    return z >= 0 ? 0.5 * (1 + e) : 0.5 * (1 - e);
+  }
+
+  function fitGP() {
+    const n = X.length;
+    if (n === 0) { mu = gx.map(() => 0.4); sd = gx.map(() => SF); ei = gx.map(() => 0); nextX = 0.5; return; }
+    const m = Y.reduce((a, v) => a + v, 0) / n;   // constant prior mean = average result so far
+    // Cholesky of K + sn^2 I
+    const L = Array.from({ length: n }, () => new Array(n).fill(0));
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+      let s = kern(X[i], X[j]) + (i === j ? SN * SN + 1e-9 : 0);
+      for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+      L[i][j] = i === j ? Math.sqrt(s) : s / L[j][j];
+    }
+    const fwd = (b) => { const v = new Array(n); for (let i = 0; i < n; i++) { let s = b[i]; for (let k = 0; k < i; k++) s -= L[i][k] * v[k]; v[i] = s / L[i][i]; } return v; };
+    const bwd = (v) => { const a = new Array(n); for (let i = n - 1; i >= 0; i--) { let s = v[i]; for (let k = i + 1; k < n; k++) s -= L[k][i] * a[k]; a[i] = s / L[i][i]; } return a; };
+    const alpha = bwd(fwd(Y.map((y) => y - m)));
+    const best = Math.max(...Y);
+    mu = []; sd = []; ei = [];
+    let bi = 0;
+    for (let g = 0; g <= G; g++) {
+      const ks = X.map((xi) => kern(gx[g], xi));
+      const mean = m + ks.reduce((a, k, i) => a + k * alpha[i], 0);
+      const v = fwd(ks);
+      const s2 = Math.max(1e-10, SF * SF - v.reduce((a, q) => a + q * q, 0));
+      const s = Math.sqrt(s2), d = mean - best - XI, z = d / s;
+      mu.push(mean); sd.push(s); ei.push(d * Phi(z) + s * phi(z));
+      if (ei[g] > ei[bi]) bi = g;
+    }
+    nextX = gx[bi];
+  }
+
+  const runExp = (x) => { X.push(x); Y.push(trueF(x) + 0.015 * rn.normal()); };
+  function reset() { X = []; Y = []; rn = rng(3); runExp(0.1); runExp(0.9); fitGP(); }
+
+  const s1 = setupCanvas(cM, draw), s2 = setupCanvas(cA, draw);
+  function draw() {
+    let p = new Plot(s1, 0, 1, 0, 1);
+    p.clear(); p.axes("setting (e.g. temperature, scaled 0–1)", "yield");
+    const c = p.ctx;
+    // uncertainty band
+    // Clipped: with few points the band is wider than the axis range.
+    c.save(); p.clip();
+    c.fillStyle = "rgba(95,179,255,0.2)"; c.beginPath();
+    for (let g = 0; g <= G; g++) c.lineTo(p.X(gx[g]), p.Y(mu[g] + 2 * sd[g]));
+    for (let g = G; g >= 0; g--) c.lineTo(p.X(gx[g]), p.Y(mu[g] - 2 * sd[g]));
+    c.closePath(); c.fill();
+    c.restore();
+    if (document.getElementById("boTruth").checked) { c.setLineDash([5, 4]); p.func(trueF, C.dim, 1.5); c.setLineDash([]); }
+    p.line(gx, mu, C.blue, 2.2);
+    X.forEach((x, i) => p.dot(x, Y[i], C.orange, 5, C.bg));
+    // next-experiment marker
+    c.strokeStyle = C.green; c.lineWidth = 1.5; c.setLineDash([4, 3]);
+    c.beginPath(); c.moveTo(p.X(nextX), p.top); c.lineTo(p.X(nextX), p.bottom); c.stroke(); c.setLineDash([]);
+
+    // EI shrinks toward zero as the search converges, so we plot it relative to its own maximum.
+    // Only the SHAPE (where is it highest) matters for choosing the next experiment.
+    const emax = Math.max(1e-12, ...ei);
+    p = new Plot(s2, 0, 1, 0, 1.1);
+    p.clear(); p.axes("setting", "expected improvement (relative)");
+    p.line(gx, ei.map((v) => v / emax), C.green, 2);
+    p.dot(nextX, 1, C.green, 5);
+    document.getElementById("boRead").textContent =
+      "experiments run: " + X.length + "  ·  best yield so far: " + Math.max(...Y).toFixed(3) + "  ·  next setting: " + nextX.toFixed(2);
+  }
+  document.getElementById("boNext").onclick = () => { runExp(nextX); fitGP(); draw(); };
+  document.getElementById("boReset").onclick = () => { reset(); draw(); };
+  document.getElementById("boTruth").onchange = draw;
+  slider("boLs", (v) => { ls = v; fitGP(); draw(); }, (v) => v.toFixed(2));
+  reset(); draw();
+})();
+</script>
+</body>
+</html>

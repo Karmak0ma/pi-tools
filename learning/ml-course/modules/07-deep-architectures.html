@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07 · Deep architectures</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="07">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Deep architectures</h1>
+  <p class="subtitle">CNNs, RNNs, state-space models, graph networks, transformers: one idea of inductive bias.</p>
+
+  <h2>One idea: build the structure of the data into the network</h2>
+  <p>Lesson 6 showed that every classical model makes an assumption about the data. This is the <strong>inductive bias</strong>. Deep networks are the same. A <strong>deep architecture</strong> is the shape of a network: which numbers connect to which, and which numbers are shared.</p>
+  <div class="callout key">A network architecture is an inductive bias written as wiring. If the wiring matches the structure of the data, the network learns faster, with less data and fewer parameters. If it does not match, the network wastes capacity or fails.</div>
+  <p>There is a trade-off. A strong bias helps when data is small, and hurts when the bias is wrong. A weak bias needs much more data, but it can learn structures that nobody thought of. The history of deep learning moves along this line: from strong biases (CNNs on images) to weak biases (transformers on everything) as data and compute became cheap.</p>
+
+  <h2>The MLP: no structure</h2>
+  <p>The multilayer perceptron (MLP, lesson 5) connects every input to every neuron of the next layer. It has <strong>no structural assumption</strong>. It does not know that pixel (3,4) is next to pixel (3,5). It does not know that the order of words matters. For the MLP, the input is just a long list of numbers. If you shuffle the pixels in the same way in all images, an MLP learns equally well. A human could not.</p>
+  <p>Because of this, an MLP on a 1000×1000 image needs a million weights <em>per neuron</em> in the first layer. This is too costly and it learns slowly. The next architectures fix this by adding assumptions.</p>
+
+  <h2>CNNs: locality and weight sharing</h2>
+  <p>A <strong>convolutional neural network</strong> (CNN) is made for data on a grid, mainly images. It makes three assumptions:</p>
+  <ol>
+    <li><strong>Locality.</strong> Useful patterns (an edge, a corner) are small. A neuron looks at a small window, for example 3×3 pixels, not at the whole image.</li>
+    <li><strong>Weight sharing.</strong> The same pattern can appear anywhere. So the same small set of weights (the <em>kernel</em> or <em>filter</em>) slides over all positions.</li>
+    <li><strong>Translation equivariance.</strong> If the object moves by two pixels, the output pattern moves by two pixels. The detector does not change.</li>
+  </ol>
+  <p>The savings are large. A 3×3 kernel has 9 weights. It works on an image of any size. A dense layer that maps a 1000×1000 image to another 1000×1000 map would need 10¹² weights.</p>
+  <div class="math">output(r, c) = Σᵢ Σⱼ kernel(i, j) · input(r + i, c + j)</div>
+  <p>The figure below shows this operation. Choose a kernel and watch it slide. The kernel weights are in the orange window. Each output pixel is the weighted sum of the 9 pixels under the window.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="convIn" class="short"></canvas>
+      <canvas id="convOut" class="short"></canvas>
+    </div>
+    <div class="controls">
+      <label>kernel
+        <select id="convKernel">
+          <option value="edgex">edge detector: vertical edges</option>
+          <option value="edgey">edge detector: horizontal edges</option>
+          <option value="blur">blur</option>
+          <option value="sharpen">sharpen</option>
+        </select>
+      </label>
+      <button id="convPlay" class="primary">Play</button>
+      <button id="convStep">Step</button>
+      <button id="convReset">Reset</button>
+    </div>
+    <div class="readout-line">window position: <span class="readout" id="convPos"></span> · weighted sum: <span class="readout" id="convSum"></span></div>
+    <div class="caption"><b>Left:</b> the input image (white = bright). <b>Right:</b> the output feature map. <span class="chip" style="background:#ffb454"></span>orange = positive, <span class="chip" style="background:#5fb3ff"></span>blue = negative, dark = zero. <b>Try:</b> choose the vertical-edge kernel. <b>Notice</b> that the output is zero on flat areas and strong at the left and right sides of the white block. The horizontal-edge kernel finds the top and bottom sides instead. The blur kernel averages, so edges become soft. In a real CNN these weights are <em>not</em> chosen by a person. Training learns them (lesson 5).</div>
+  </div>
+
+  <h3>Pooling, depth, and the feature hierarchy</h3>
+  <p>A CNN stacks many conv layers. Between them, a <strong>pooling</strong> step (or a stride) shrinks the map, for example by taking the maximum of each 2×2 block. Pooling gives a small tolerance to position shifts and cuts cost.</p>
+  <p>Stacking has an important effect. Each neuron in layer 2 looks at a small window of layer 1. Each of those looked at a small window of the input. So a deep neuron sees a <strong>larger area of the input</strong>. This area is its <strong>receptive field</strong>.</p>
+
+  <div class="figure">
+    <canvas id="rfCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>layers <input type="range" id="rfLayers" min="1" max="6" step="1" value="3"><output for="rfLayers"></output></label>
+      <label>layer type
+        <select id="rfMode">
+          <option value="plain">3-wide conv, stride 1</option>
+          <option value="stride">3-wide conv, stride 2 (like pooling)</option>
+        </select>
+      </label>
+    </div>
+    <div class="readout-line">input positions seen by the top neuron: <span class="readout" id="rfSize"></span></div>
+    <div class="caption">This is a 1-D version (a row of pixels), so you can see all connections. Each dot is a neuron. The bottom row is the input. The <span class="chip" style="background:#7ee787"></span>green neuron at the top looks only at 3 neurons below it. <b>Try:</b> add layers. <b>Notice</b> that the orange cone widens by a little with each plain layer (the field grows by 2). With stride 2 (or pooling), it doubles each layer. A deep CNN with pooling sees the whole image in the top layers. In 2-D the field is a square: after L plain 3×3 layers it is (2L+1)×(2L+1) pixels.</div>
+  </div>
+
+  <p>Training shows a hierarchy of features. The first layers learn edges and colors. The middle layers combine them into textures and parts (an eye, a wheel). The last layers combine parts into whole objects. Nobody programs this. It comes from stacking local detectors.</p>
+  <div class="callout industry">CNNs still run most image tasks in factories and phones: defect detection on a production line, reading license plates, medical image analysis. They are small, fast, and work with little data. This fits a camera on a machine, where a large transformer does not.</div>
+
+  <h3>ResNet: the skip connection</h3>
+  <p>Very deep networks were hard to train. Gradients (lesson 2) became tiny or noisy after many layers. <strong>ResNet</strong> (2015) added a simple fix: a <strong>skip connection</strong>. A block does not compute <span class="m">y = F(x)</span>. It computes</p>
+  <div class="math">y = x + F(x)</div>
+  <p>The block only learns a <em>correction</em> to its input. If the best action is "do nothing", the block learns <span class="m">F = 0</span>, which is easy. The gradient also has a direct path back through the "+", so it does not shrink. With skip connections, networks with hundreds of layers train well.</p>
+  <div class="callout llm">Every transformer block has this skip connection. The "residual stream" in an LLM is the running sum <span class="m">x + F₁(x) + F₂(x) + …</span>. Each attention layer and each MLP layer adds a correction to it. This idea is from ResNet.</div>
+
+  <h3>U-Net: down, then up</h3>
+  <p>For some tasks, the output must be an image too: label every pixel (<strong>segmentation</strong>), or remove noise. A <strong>U-Net</strong> is a CNN with two halves. The first half shrinks the image step by step (it sees "what is in the image"). The second half grows it back (it decides "where, exactly"). <strong>Skip connections</strong> copy the detailed maps from the first half straight into the second half, so that fine detail is not lost.</p>
+  <p>The shape of the data flow looks like a letter U, hence the name. U-Nets are standard in medical image segmentation. They are also the network inside many <strong>diffusion models</strong>. Lesson 8 uses them to remove noise from images.</p>
+
+  <h2>RNNs and LSTMs: a hidden state that moves through time</h2>
+  <p>Text, audio and sensor streams are <strong>sequences</strong>. The order matters. A <strong>recurrent neural network</strong> (RNN) reads one item at a time and keeps a <strong>hidden state</strong>, a vector that summarizes everything seen so far:</p>
+  <div class="math">hₜ = f( hₜ₋₁ , xₜ )</div>
+  <p><strong>Inductive bias:</strong> the past can be compressed into a fixed-size state, and the same update rule works at every time step. This is weight sharing again, but over time.</p>
+  <p>RNNs had two big problems:</p>
+  <ul>
+    <li><strong>Vanishing gradients.</strong> To learn that word 1 matters for word 100, the gradient passes back through 100 steps. At each step it is multiplied by a number. If this number is below 1, the gradient shrinks to almost zero. Then the network cannot learn long-range links. (If it is above 1, the gradient explodes.)</li>
+    <li><strong>No parallel training.</strong> Step <span class="m">t</span> needs the result of step <span class="m">t−1</span>. The GPU must compute the steps one by one. GPUs are made for doing many things at once, so this wastes them.</li>
+  </ul>
+  <p>The <strong>LSTM</strong> (1997) and <strong>GRU</strong> reduce the first problem. They add <em>gates</em>: small learned switches that decide what to keep in memory, what to forget, and what to output. The gates create a nearly direct path for information and gradients, a bit like a skip connection. But the second problem stayed. This is a main reason why transformers replaced RNNs.</p>
+
+  <h2>Transformers: any token can talk to any token</h2>
+  <p>You know the transformer from LLMs. Here we only look at it as a choice of bias. In <strong>self-attention</strong>, every token computes a weighted mix of all other tokens. The weights come from the content: a query from this token is compared with a key from every other token.</p>
+  <div class="math">Attention(Q, K, V) = softmax( Q Kᵀ / √d ) · V</div>
+  <p><strong>Inductive bias:</strong> almost none. Attention does not assume that neighbors matter more, or that order matters. (Position information is added separately, by position encodings.) Any token can influence any other token in <em>one</em> step. The network <em>learns</em> which links matter.</p>
+  <ul>
+    <li><strong>Strength:</strong> the path between two tokens is always short, so long-range links are easy. All tokens are processed in parallel, so training is fast on GPUs.</li>
+    <li><strong>Weakness 1:</strong> with <span class="m">n</span> tokens, there are <span class="m">n²</span> pairs. Cost and memory grow with the square of the length.</li>
+    <li><strong>Weakness 2:</strong> with a weak bias, the model must learn from data what a CNN gets for free. It needs a lot of data.</li>
+  </ul>
+  <div class="callout intuition">A CNN is a student who is told "look at nearby pixels." A transformer is a student who is told nothing, but who has read the whole internet. With little data, the first student wins. With enough data, the second student can match or pass the first.</div>
+  <p>The <strong>Vision Transformer (ViT)</strong> shows this. It cuts an image into patches (for example 16×16 pixels), turns each patch into a token, and feeds the tokens to a standard transformer. It has no convolution at all. On small data it is worse than a CNN. On huge data it matches or beats CNNs. Many modern vision models, and the image parts of multimodal LLMs, use ViTs.</p>
+
+  <h2>State-space models: a recurrence that trains in parallel</h2>
+  <p>Can we get the best of both? We want the low cost of an RNN (cost grows with <span class="m">n</span>, not <span class="m">n²</span>) and the parallel training of a transformer. <strong>State-space models</strong> (SSMs, such as S4 and Mamba) try this.</p>
+  <p>An SSM keeps a hidden state like an RNN, but the update is <strong>linear</strong>:</p>
+  <div class="math">hₜ = A·hₜ₋₁ + B·xₜ &nbsp;&nbsp;&nbsp; yₜ = C·hₜ</div>
+  <p>Linear updates can be rewritten. Unroll the recurrence, and the output is a sum over all past inputs with fixed weights. That is a convolution over time. Convolutions, and similar "scan" operations, can be computed for all positions at once. So the model <strong>trains in parallel</strong>, like a transformer. At run time, it can switch to the recurrent form. Then each new token costs a fixed amount and the memory is constant. There is no growing key-value cache.</p>
+  <p><strong>Mamba</strong> makes <span class="m">A</span>, <span class="m">B</span> and <span class="m">C</span> depend on the current input. The model can then choose, token by token, what to store in its state and what to ignore. This "selection" brings it closer to the power of attention.</p>
+  <div class="callout llm">The trade-off is about memory. Attention keeps <em>every</em> past token and can look up any of them exactly. An SSM squeezes the past into a fixed-size state. It can lose a detail that was needed later, for example an exact phone number from page 1. SSMs are cheap for very long inputs (audio, DNA, long documents). Many recent models mix both: mostly SSM layers with a few attention layers. Whether SSMs replace attention is still an open question.</div>
+
+  <h3>Cost of a sequence</h3>
+  <p>The figure compares the three ways to handle a sequence. The left side shows how information flows to the last token. The right side shows how the cost grows with length.</p>
+  <div class="figure">
+    <div class="row">
+      <canvas id="seqFlow"></canvas>
+      <canvas id="seqCost"></canvas>
+    </div>
+    <div class="controls">
+      <label>sequence length n <input type="range" id="seqN" min="3" max="17" step="0.25" value="10"><output for="seqN"></output></label>
+    </div>
+    <div class="readout-line" id="seqRead"></div>
+    <div class="caption"><b>Left:</b> how the last token receives information (8 tokens). The RNN and the SSM pass it through a chain of states. Attention links the last token to every token directly. <b>Right:</b> work for the whole sequence, on log scales. Attention grows as <span class="m">n²</span> (steep line). Recurrent models grow as <span class="m">n</span>. <b>Try:</b> move the slider to 100,000. Attention needs about ten billion pair scores per layer. <b>Notice</b> the other side of the trade: the RNN must do its <span class="m">n</span> steps <em>in order</em> when it trains, while attention and SSMs can do the work in parallel.</div>
+  </div>
+
+  <h2>Graph neural networks: data with connections</h2>
+  <p>Some data is neither a grid nor a sequence. A molecule is atoms linked by bonds. A road map, a power grid, a social network, and a mesh for a physics simulation are all <strong>graphs</strong>: <em>nodes</em> with <em>edges</em> between them. Graphs have no fixed size, no fixed order, and no "left" or "right".</p>
+  <p>A <strong>graph neural network</strong> (GNN) uses <strong>message passing</strong>. In each round:</p>
+  <ol>
+    <li>Each node collects the values of its neighbors (the "messages").</li>
+    <li>It combines them with a symmetric function, such as sum, mean or max.</li>
+    <li>It updates its own value with a small neural network, using its old value and the combined message.</li>
+  </ol>
+  <div class="math">hᵥ′ = φ( hᵥ , Σ<sub>u ∈ neighbors(v)</sub> ψ(hᵤ) )</div>
+  <p><strong>Inductive bias:</strong> what happens at a node depends on its neighbors, and the same rule applies at every node (weight sharing again). Because the combine step is symmetric, the result does not depend on the order in which we list the nodes. This is <strong>permutation invariance</strong>. It is the correct bias for a graph: the name of an atom does not change the molecule.</p>
+  <p>After <span class="m">t</span> rounds, a node has information from all nodes at most <span class="m">t</span> hops away. This is the receptive field of a GNN, just like in the CNN above.</p>
+
+  <div class="figure">
+    <canvas id="gnnCanvas"></canvas>
+    <div class="controls">
+      <label>mixing α <input type="range" id="gnnAlpha" min="0.2" max="1" step="0.05" value="0.6"><output for="gnnAlpha"></output></label>
+      <button id="gnnStep" class="primary">Step</button>
+      <button id="gnnPlay">Play</button>
+      <button id="gnnReset">Reset</button>
+    </div>
+    <div class="readout-line">rounds: <span class="readout" id="gnnRounds"></span> · total: <span class="readout" id="gnnTotal"></span></div>
+    <div class="caption">Each node holds one number (shown inside it, and as brightness). At the start, one node holds 1 and all others hold 0. In each round, every node replaces its value with <span class="m">(1 − α)·own + α·average of neighbors</span>. This is the simplest message-passing rule, without a learned network. <b>Try:</b> press Step and <b>notice</b> that the value spreads one hop per round. After three rounds it reaches nodes three hops away, and not further. <b>Click any node</b> to set it to 1 as a new source. A real GNN replaces this fixed rule with learned functions, and each node holds a vector.</div>
+  </div>
+
+  <div class="callout key">A transformer is a GNN on a graph where every token is linked to every other token, and where the model learns the edge weights (attention). A CNN is a GNN on a grid graph with fixed local edges. These are not different worlds. They are the same idea with different assumed connections.</div>
+  <div class="callout industry">GNNs are used for molecules (drug and material discovery), traffic prediction, recommendation, fraud rings, and <strong>physics simulation on meshes</strong> (lesson 11). A power grid is a natural graph: buses are nodes, lines are edges.</div>
+
+  <h2>Which architecture for which data?</h2>
+  <table>
+    <tr><th>Data</th><th>Structure</th><th>Typical architecture</th><th>Bias used</th></tr>
+    <tr><td>Table (rows, columns)</td><td>No order, mixed columns</td><td>Gradient-boosted trees, MLP</td><td>Boxes (trees), none (MLP)</td></tr>
+    <tr><td>Images</td><td>Grid, local patterns, shifts</td><td>CNN, ResNet, U-Net; ViT if data is large</td><td>Locality, weight sharing</td></tr>
+    <tr><td>Text, code</td><td>Sequence with long-range links</td><td>Transformer</td><td>Almost none (position only)</td></tr>
+    <tr><td>Audio, sensor streams, DNA</td><td>Long sequence, local and global</td><td>1-D CNN, transformer, SSM</td><td>Locality or linear memory</td></tr>
+    <tr><td>Molecules, meshes, networks</td><td>Nodes and edges, no order</td><td>GNN</td><td>Neighbor dependence, permutation invariance</td></tr>
+    <tr><td>Video, multimodal</td><td>Grid + time + other types</td><td>Transformer with patch tokens, U-Net for generation</td><td>Mixed</td></tr>
+    <tr><td>Small physical data with known laws</td><td>Smooth, with equations</td><td>Physics-informed models (lesson 11)</td><td>The physical law itself</td></tr>
+  </table>
+  <div class="callout warn">"The transformer is best for everything." Not always. For a small image set, a CNN usually beats a ViT. For a table, trees often beat both. For a molecule, a GNN uses the structure that a sequence model would ignore. Match the bias to the data, then scale.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>An architecture is an <strong>inductive bias in wiring</strong>. It decides what the network can learn cheaply.</li>
+      <li><strong>CNNs</strong> assume locality and weight sharing: the same small detector slides over the image. Stacked layers build a hierarchy from edges to objects. ResNet skip connections and U-Net shortcuts keep information and gradients flowing.</li>
+      <li><strong>RNNs/LSTMs</strong> carry a hidden state through time. They suffer from vanishing gradients and cannot train in parallel.</li>
+      <li><strong>Transformers</strong> let every token see every other token. This is flexible and parallel, but costs <span class="m">n²</span> and needs a lot of data. <strong>SSMs</strong> are linear recurrences: parallel training and linear cost, with a compressed memory.</li>
+      <li><strong>GNNs</strong> pass messages along edges and ignore node order. They fit molecules, meshes and grids.</li>
+      <li>CNN, transformer and GNN are the same idea with different assumed connections.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: convolution, one window at a time.
+ * Purpose: show that a convolution is only "slide a small weight pattern,
+ * multiply, add". Choosing a different kernel changes WHAT is detected.
+ * The input is a tiny 10x10 image so every pixel is visible.
+ */
+(function () {
+  const { setupCanvas, C, loop } = ML;
+  const cIn = document.getElementById("convIn"), cOut = document.getElementById("convOut");
+  const N = 10, M = N - 2;           // 'valid' convolution: output is (N-2)x(N-2), no padding
+
+  // Image: a bright block and a dimmer small block. Two brightness levels
+  // make blur and sharpen visible, and the straight sides give clear edges.
+  const img = Array.from({ length: N }, () => new Array(N).fill(0));
+  for (let r = 1; r <= 5; r++) for (let c = 1; c <= 5; c++) img[r][c] = 1;
+  for (let r = 6; r <= 8; r++) for (let c = 6; c <= 8; c++) img[r][c] = 0.55;
+
+  const KERNELS = {
+    edgex: [[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]],   // Sobel: responds to left-right brightness change
+    edgey: [[-1, -2, -1], [0, 0, 0], [1, 2, 1]],   // Sobel: responds to top-bottom change
+    blur: [[1, 1, 1], [1, 1, 1], [1, 1, 1]].map((r) => r.map((v) => v / 9)),
+    sharpen: [[0, -1, 0], [-1, 5, -1], [0, -1, 0]],
+  };
+  let kernel = KERNELS.edgex, out = [], maxAbs = 1, pos = 0;   // pos = how many output cells are done
+  let playing = true, acc = 0;
+
+  // Pre-compute the whole output once; the animation only REVEALS it.
+  // This keeps the drawing code trivial and the numbers exact.
+  function compute() {
+    out = []; maxAbs = 1e-9;
+    for (let r = 0; r < M; r++) {
+      const row = [];
+      for (let c = 0; c < M; c++) {
+        let s = 0;
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) s += kernel[i][j] * img[r + i][c + j];
+        row.push(s); maxAbs = Math.max(maxAbs, Math.abs(s));
+      }
+      out.push(row);
+    }
+  }
+
+  /** Grid layout: square cells, centered in the canvas. */
+  function layout(st, n) {
+    const cell = Math.floor(Math.min(st.w - 20, st.h - 20) / n);
+    return { cell, x0: Math.round((st.w - cell * n) / 2), y0: Math.round((st.h - cell * n) / 2) };
+  }
+
+  const sIn = setupCanvas(cIn, draw), sOut = setupCanvas(cOut, draw);
+  function draw() {
+    // ---------- input
+    let c = sIn.ctx; c.clearRect(0, 0, sIn.w, sIn.h);
+    let L = layout(sIn, N);
+    for (let r = 0; r < N; r++) for (let q = 0; q < N; q++) {
+      const g = Math.round(25 + img[r][q] * 215);
+      c.fillStyle = `rgb(${g},${g},${g})`;
+      c.fillRect(L.x0 + q * L.cell, L.y0 + r * L.cell, L.cell - 1, L.cell - 1);
+    }
+    // Current window (the output cell index `cur` is the one being computed).
+    const cur = Math.min(pos, M * M - 1), wr = Math.floor(cur / M), wc = cur % M;
+    c.strokeStyle = C.orange; c.lineWidth = 3;
+    c.strokeRect(L.x0 + wc * L.cell, L.y0 + wr * L.cell, 3 * L.cell - 1, 3 * L.cell - 1);
+    // Kernel weights printed inside the window: the reader sees "weight x pixel".
+    c.font = `bold ${Math.max(10, L.cell * 0.32)}px system-ui`; c.textAlign = "center"; c.textBaseline = "middle";
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const v = kernel[i][j];
+      const bright = img[wr + i][wc + j] > 0.5;
+      c.fillStyle = bright ? "#b35a00" : C.orange;
+      c.fillText(Math.abs(v) < 1 && v !== 0 ? v.toFixed(2).replace(/^0/, "").replace(/^-0/, "-") : String(v), L.x0 + (wc + j + 0.5) * L.cell, L.y0 + (wr + i + 0.5) * L.cell);
+    }
+
+    // ---------- output
+    c = sOut.ctx; c.clearRect(0, 0, sOut.w, sOut.h);
+    L = layout(sOut, N);   // same cell size as the input, so sizes can be compared
+    const ox = L.x0 + L.cell, oy = L.y0 + L.cell;  // output cell (r,c) sits under the window CENTRE
+    for (let r = 0; r < M; r++) for (let q = 0; q < M; q++) {
+      const idx = r * M + q;
+      if (idx < pos) {
+        const t = out[r][q] / maxAbs;               // -1..1
+        const a = Math.abs(t);
+        // diverging colour: positive orange, negative blue, zero = dark background
+        const col = t >= 0 ? [255, 180, 84] : [95, 179, 255];
+        c.fillStyle = `rgb(${Math.round(15 + (col[0] - 15) * a)},${Math.round(18 + (col[1] - 18) * a)},${Math.round(24 + (col[2] - 24) * a)})`;
+        c.fillRect(ox + q * L.cell, oy + r * L.cell, L.cell - 1, L.cell - 1);
+      } else {
+        c.strokeStyle = C.border; c.lineWidth = 1;
+        c.strokeRect(ox + q * L.cell + 0.5, oy + r * L.cell + 0.5, L.cell - 2, L.cell - 2);
+      }
+    }
+    if (pos < M * M) {
+      c.strokeStyle = C.orange; c.lineWidth = 3;
+      c.strokeRect(ox + wc * L.cell, oy + wr * L.cell, L.cell - 1, L.cell - 1);
+    }
+    document.getElementById("convPos").textContent = `row ${wr + 1}, col ${wc + 1}`;
+    document.getElementById("convSum").textContent = out[wr][wc].toFixed(2);
+  }
+
+  function setKernel(k) { kernel = KERNELS[k]; compute(); pos = 0; draw(); }
+  document.getElementById("convKernel").addEventListener("change", (e) => { setKernel(e.target.value); playing = true; setBtn(); });
+  const btn = document.getElementById("convPlay");
+  function setBtn() { btn.textContent = playing ? "Pause" : "Play"; }
+  btn.onclick = () => { if (pos >= M * M) pos = 0; playing = !playing; setBtn(); };
+  document.getElementById("convStep").onclick = () => { playing = false; setBtn(); if (pos >= M * M) pos = 0; pos++; draw(); };
+  document.getElementById("convReset").onclick = () => { pos = 0; playing = false; setBtn(); draw(); };
+  // Reveal one output cell every 0.09 s (64 cells in about 6 s).
+  loop(cIn, (dt) => {
+    if (!playing) return;
+    acc += dt;
+    if (acc < 0.09) return;
+    acc = 0;
+    if (pos < M * M) { pos++; draw(); } else { playing = false; setBtn(); }
+  });
+  compute(); setBtn(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: receptive field growth in a 1-D stack of conv layers.
+ * Purpose: make "deep neurons see more" concrete. We use 1-D because all
+ * connections are then visible at once. The math is the same in 2-D.
+ *
+ * Geometry: layer l has nodes at input positions that are multiples of
+ * jump[l]. Plain conv keeps jump = 1. Stride-2 conv doubles the jump each
+ * layer. A node of layer l depends on 3 nodes of layer l-1, spaced jump[l-1]
+ * apart and centred on it. We follow those dependencies down from ONE top
+ * node (the green one) and mark everything it depends on.
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("rfCanvas");
+  const NPOS = 65, CENTER = 32;
+  let layers = 3, mode = "plain";
+  const sel = document.getElementById("rfMode");
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    const jump = [1];
+    for (let l = 1; l <= layers; l++) jump.push(mode === "plain" ? 1 : jump[l - 1] * 2);
+
+    // dep[l] = set of positions (at layer l) that the top node depends on.
+    const dep = [];
+    dep[layers] = new Set([CENTER]);
+    for (let l = layers; l >= 1; l--) {
+      const s = new Set();
+      for (const p of dep[l]) for (const d of [-1, 0, 1]) s.add(p + d * jump[l - 1]);
+      dep[l - 1] = s;
+    }
+
+    const padX = 20, rowH = (st.h - 44) / layers;   // 28px headroom at the top for the row label
+    const X = (p) => padX + p / (NPOS - 1) * (st.w - 2 * padX);
+    const Y = (l) => st.h - 16 - l * rowH;
+
+    // edges of the dependency cone
+    c.lineWidth = 1.2; c.strokeStyle = "rgba(255,180,84,0.55)";
+    for (let l = layers; l >= 1; l--) for (const p of dep[l]) for (const d of [-1, 0, 1]) {
+      const q = p + d * jump[l - 1];
+      if (q < 0 || q >= NPOS) continue;
+      c.beginPath(); c.moveTo(X(p), Y(l)); c.lineTo(X(q), Y(l - 1)); c.stroke();
+    }
+    // nodes
+    for (let l = 0; l <= layers; l++) {
+      for (let p = 0; p < NPOS; p += jump[l]) {
+        const inCone = dep[l] && dep[l].has(p);
+        const top = l === layers && p === CENTER;
+        c.fillStyle = top ? C.green : inCone ? C.orange : C.border;
+        c.beginPath(); c.arc(X(p), Y(l), top ? 6 : inCone ? 4 : 2.6, 0, 7); c.fill();
+      }
+    }
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left";
+    // Label each row at the left edge, just above its dots (stays inside the canvas).
+    for (let l = 0; l <= layers; l++) c.fillText(l === 0 ? "input" : `layer ${l}`, 4, Y(l) - 7);
+
+    // Receptive field = number of INPUT positions in the cone that exist.
+    let n = 0;
+    for (const p of dep[0]) if (p >= 0 && p < NPOS) n++;
+    const full = mode === "plain" ? 2 * layers + 1 : Math.pow(2, layers + 1) - 1;
+    document.getElementById("rfSize").textContent = n + (full > NPOS ? ` (the formula gives ${full}; the input only has ${NPOS})` : "");
+  }
+  slider("rfLayers", (v) => { layers = v; draw(); });
+  sel.addEventListener("change", () => { mode = sel.value; draw(); });
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: cost and information flow of RNN vs attention vs SSM.
+ * Left: a cartoon with 8 tokens. Right: operation counts on log-log axes.
+ * The numbers are simplified ON PURPOSE: we count "pair scores" for
+ * attention (n^2) and "state updates" for recurrent models (n). Constant
+ * factors (model width, number of heads) are ignored, because the point
+ * is the SHAPE of the growth, not an exact benchmark.
+ */
+(function () {
+  const { setupCanvas, Plot, slider, C } = ML;
+  const flow = document.getElementById("seqFlow"), cost = document.getElementById("seqCost");
+  let log2n = 10;
+
+  const sF = setupCanvas(flow, draw), sC = setupCanvas(cost, draw);
+
+  function fmtBig(v) {
+    if (v < 1e4) return Math.round(v).toLocaleString("en-US");
+    const e = Math.floor(Math.log10(v));
+    return (v / Math.pow(10, e)).toFixed(1) + "×10" + String(e).split("").map((d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+d]).join("");
+  }
+
+  function draw() {
+    // ---------------- left: information flow
+    let c = sF.ctx; c.clearRect(0, 0, sF.w, sF.h);
+    const rows = [
+      { name: "RNN: chain of states, in order", kind: "chain", col: C.blue },
+      { name: "Attention: last token reads all", kind: "all", col: C.orange },
+      { name: "SSM: chain of linear states, scan in parallel", kind: "chain", col: C.green },
+    ];
+    const n = 8, rowH = sF.h / 3;
+    rows.forEach((r, k) => {
+      const y = k * rowH + rowH * 0.68, x0 = 30, dx = (sF.w - 60) / (n - 1);
+      c.fillStyle = C.text; c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "alphabetic";
+      c.fillText(r.name, 10, k * rowH + 18);
+      c.strokeStyle = r.col; c.lineWidth = 1.6;
+      if (r.kind === "chain") {
+        for (let i = 0; i < n - 1; i++) {
+          const xa = x0 + i * dx, xb = x0 + (i + 1) * dx;
+          c.beginPath(); c.moveTo(xa + 7, y); c.lineTo(xb - 9, y); c.stroke();
+          c.beginPath(); c.moveTo(xb - 9, y); c.lineTo(xb - 14, y - 4); c.moveTo(xb - 9, y); c.lineTo(xb - 14, y + 4); c.stroke();
+        }
+      } else {
+        // arcs from every token to the last one: one-step access to all tokens
+        for (let i = 0; i < n - 1; i++) {
+          const xa = x0 + i * dx, xb = x0 + (n - 1) * dx;
+          c.globalAlpha = 0.8;
+          c.beginPath(); c.moveTo(xa, y - 7);
+          c.quadraticCurveTo((xa + xb) / 2, y - 7 - (xb - xa) * 0.22 - 6, xb, y - 7); c.stroke();
+          c.globalAlpha = 1;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        c.fillStyle = i === n - 1 ? r.col : C.card; c.strokeStyle = r.col; c.lineWidth = 1.6;
+        c.beginPath(); c.arc(x0 + i * dx, y, 7, 0, 7); c.fill(); c.stroke();
+      }
+    });
+
+    // ---------------- right: cost curves (log-log)
+    const p = new Plot(sC, 3, 17, 0, 34, 40);
+    p.clear();
+    p.axes("log₂ n  (length)", "log₂ work", false);
+    c = sC.ctx;
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "center"; c.textBaseline = "top";
+    for (let t = 4; t <= 16; t += 4) c.fillText(`2^${t}`, p.X(t), p.bottom + 4);
+    c.textAlign = "right"; c.textBaseline = "middle";
+    for (let t = 0; t <= 32; t += 8) c.fillText(`2^${t}`, p.left - 5, p.Y(t));
+    // In log2 space n^2 is a line of slope 2 and n a line of slope 1.
+    p.func((x) => 2 * x, C.orange, 2.5, 2);
+    p.func((x) => x, C.blue, 2.5, 2);
+    c.fillStyle = C.orange; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    c.fillText("attention  n²", p.X(3.3), p.Y(2 * 3.3) - 22);
+    c.fillStyle = C.blue;
+    c.fillText("RNN / SSM  n", p.X(11), p.Y(11) + 18);
+    // marker for the selected length
+    p.dot(log2n, 2 * log2n, C.orange, 6, "#fff");
+    p.dot(log2n, log2n, C.blue, 6, "#fff");
+    c.strokeStyle = C.border; c.setLineDash([4, 4]);
+    c.beginPath(); c.moveTo(p.X(log2n), p.top); c.lineTo(p.X(log2n), p.bottom); c.stroke(); c.setLineDash([]);
+
+    const nn = Math.pow(2, log2n);
+    document.getElementById("seqRead").innerHTML =
+      `n = ${fmtBig(nn)} · attention pair scores: ${fmtBig(nn * nn)} · recurrent state updates: ${fmtBig(nn)} · ` +
+      `sequential steps when training: RNN ${fmtBig(nn)}, attention 1, SSM ≈ ${Math.ceil(log2n)} (parallel scan)`;
+  }
+  slider("seqN", (v) => { log2n = v; draw(); }, (v) => fmtBig(Math.pow(2, v)));
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4: message passing on a small graph.
+ * Purpose: show that information travels ONE HOP per round, and that the
+ * update rule is the same at every node (weight sharing on a graph).
+ * We use the simplest possible rule (a fixed blend of own value and the
+ * neighbour average). A real GNN replaces it with learned functions on
+ * vectors; the flow of information is identical.
+ */
+(function () {
+  const { setupCanvas, C, slider, loop, mix } = ML;
+  const canvas = document.getElementById("gnnCanvas");
+  // Node positions as fractions of the canvas, so the layout scales.
+  const P = [[.08, .5], [.22, .25], [.22, .75], [.38, .1], [.38, .5], [.38, .9], [.56, .28], [.56, .72], [.72, .1], [.74, .5], [.72, .9], [.92, .5]];
+  const E = [[0, 1], [0, 2], [1, 3], [1, 4], [2, 4], [2, 5], [4, 6], [4, 7], [6, 8], [6, 9], [7, 9], [7, 10], [9, 11], [5, 7]];
+  const nbr = P.map(() => []);
+  E.forEach(([a, b]) => { nbr[a].push(b); nbr[b].push(a); });
+
+  let alpha = 0.6, vals = [], rounds = 0, playing = false, acc = 0;
+  function reset() { vals = P.map((_, i) => (i === 0 ? 1 : 0)); rounds = 0; }
+
+  function step() {
+    // Same rule for every node; computed from the OLD values (synchronous
+    // update), as in a GNN layer where all nodes read the previous layer.
+    vals = vals.map((v, i) => {
+      const avg = nbr[i].reduce((s, j) => s + vals[j], 0) / nbr[i].length;
+      return (1 - alpha) * v + alpha * avg;
+    });
+    rounds++;
+  }
+
+  const st = setupCanvas(canvas, draw);
+  const pos = (i) => [P[i][0] * (st.w - 60) + 30, P[i][1] * (st.h - 60) + 30];
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    c.strokeStyle = C.border; c.lineWidth = 2;
+    for (const [a, b] of E) { const A = pos(a), B = pos(b); c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke(); }
+    vals.forEach((v, i) => {
+      const [x, y] = pos(i);
+      // brightness encodes the value; values are scaled so that faint ones stay visible (sqrt)
+      c.fillStyle = mix("#1b212c", "#ffb454", Math.sqrt(Math.min(1, v)));
+      c.strokeStyle = v > 0.001 ? C.orange : C.border; c.lineWidth = 2;
+      c.beginPath(); c.arc(x, y, 22, 0, 7); c.fill(); c.stroke();
+      c.fillStyle = v > 0.45 ? "#0b1020" : C.text; c.font = "12px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(v.toFixed(2), x, y);
+    });
+    document.getElementById("gnnRounds").textContent = rounds;
+    document.getElementById("gnnTotal").textContent = vals.reduce((s, v) => s + v, 0).toFixed(2);
+  }
+
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    for (let i = 0; i < P.length; i++) {
+      const [x, y] = pos(i);
+      if ((mx - x) ** 2 + (my - y) ** 2 < 26 * 26) { vals[i] = 1; draw(); return; }
+    }
+  });
+  slider("gnnAlpha", (v) => { alpha = v; }, (v) => v.toFixed(2));
+  const play = document.getElementById("gnnPlay");
+  document.getElementById("gnnStep").onclick = () => { playing = false; play.textContent = "Play"; step(); draw(); };
+  document.getElementById("gnnReset").onclick = () => { playing = false; play.textContent = "Play"; reset(); draw(); };
+  play.onclick = () => { playing = !playing; play.textContent = playing ? "Pause" : "Play"; };
+  loop(canvas, (dt) => { if (!playing) return; acc += dt; if (acc > 0.7) { acc = 0; step(); draw(); } });
+  reset(); draw();
+})();
+</script>
+</body>
+</html>

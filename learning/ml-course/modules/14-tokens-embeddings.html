@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>14 · Tokens and embeddings</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+  <style>
+    /* Styles for the BPE figure, which is built from HTML boxes (not a canvas):
+       tokens are text, and text is easier to read and select in the DOM. */
+    .bpe-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 14px; margin-top: 12px; }
+    @media (max-width: 760px) { .bpe-grid { grid-template-columns: 1fr; } }
+    .bpe-box { background: var(--bg); border-radius: 6px; padding: 10px 12px; font-size: .85em; min-height: 120px; }
+    .bpe-box h4 { margin: 0 0 6px; color: var(--text-dim); font-size: .8em; text-transform: uppercase; letter-spacing: .06em; }
+    .tok { display: inline-block; font-family: var(--mono); font-size: .95em; padding: 1px 4px; margin: 2px 2px; border-radius: 4px; border: 1px solid rgba(255,255,255,.12); white-space: pre; }
+    .tok.new { outline: 2px solid var(--accent-2); }
+    .bpe-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 0; border-bottom: 1px dotted var(--border); }
+    .bpe-row .f { color: var(--text-dim); font-family: var(--mono); min-width: 2.5em; }
+    .bpe-merge { font-family: var(--mono); padding: 1px 0; }
+    .bpe-merge.last { color: var(--accent-2); }
+    #costTable td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+  </style>
+</head>
+<body data-module="14">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Tokens and embeddings</h1>
+  <p class="subtitle">How text becomes vectors: tokenization, embedding tables, positions.</p>
+
+  <h2>The problem: a network eats numbers, not text</h2>
+  <p>A neural network (lesson 5) is a function on vectors of numbers. Text is a string of characters. Something must turn one into the other. In an LLM this happens in three small steps before any "thinking" starts.</p>
+  <div class="pipeline">
+    <div class="step">Text<br><small>"Hello, world"</small></div>
+    <span class="arrow">→</span>
+    <div class="step"><strong>Tokenizer</strong><br><small>integer IDs [9906, 11, 1917]</small></div>
+    <span class="arrow">→</span>
+    <div class="step"><strong>Embedding table</strong><br><small>one vector per ID, + position</small></div>
+    <span class="arrow">→</span>
+    <div class="step">Transformer layers<br><small>lesson 15</small></div>
+    <span class="arrow">→</span>
+    <div class="step"><strong>Unembedding</strong><br><small>one score per vocabulary entry</small></div>
+  </div>
+  <p>The IDs above are only an illustration of the idea. The exact numbers depend on the tokenizer.</p>
+  <p>This lesson covers the first, second and last box, and the way position enters the model. Lesson 15 covers the layers in the middle. Lesson 4 already explained the last step (softmax and cross-entropy), so here we only show where it connects.</p>
+
+  <h2>Why not characters, and why not words?</h2>
+  <p>A <strong>token</strong> is one unit of text that the model reads as a single symbol. The <strong>vocabulary</strong> is the fixed list of all tokens. We must choose what a token is. There are two obvious choices. Both have a real cost.</p>
+  <table>
+    <tr><th>Unit</th><th>Vocabulary size</th><th>Sequence length</th><th>Main problem</th></tr>
+    <tr><td><strong>Characters</strong> (or bytes)</td><td>Tiny (256 bytes)</td><td>Very long. A page of text is thousands of symbols.</td><td>Attention cost grows with the square of the length (lesson 15). Each symbol carries very little meaning, so the model must spend layers just to assemble letters into words.</td></tr>
+    <tr><td><strong>Words</strong></td><td>Huge (hundreds of thousands, and still open)</td><td>Short</td><td>Any new word is "unknown". "run", "running" and "runs" share no parameters. Typos, names, code and other languages all break it. The embedding table gets very large.</td></tr>
+    <tr><td><strong>Subwords</strong></td><td>Medium (32k to 256k)</td><td>Medium. About 0.75 English words per token is a common rule of thumb.</td><td>Splits can look odd. Some tasks (spelling, counting letters) become harder.</td></tr>
+  </table>
+  <div class="callout key">Subword tokenization is a compromise between two costs. A small vocabulary makes sequences long. A large vocabulary makes the embedding table big and leaves rare tokens barely trained. Common words get one token. Rare words are split into pieces. Nothing is ever "unknown".</div>
+
+  <h2>Byte-pair encoding (BPE)</h2>
+  <p>BPE is the most common way to build a subword vocabulary. It was first a data-compression trick. The idea is simple: <strong>start with single symbols, then repeatedly glue together the pair that occurs most often</strong>.</p>
+  <h3>Training the tokenizer</h3>
+  <ol>
+    <li>Take a large sample of text. Split it into words (the "pre-tokenization" step, explained below). Count how often each word occurs.</li>
+    <li>Write every word as a list of single symbols. Mark the start of each word with a space marker. We write it as <code>▁</code>.</li>
+    <li><strong>Count</strong> every pair of neighbor symbols, weighted by word frequency.</li>
+    <li><strong>Merge</strong> the most frequent pair into one new symbol. Add the rule "a + b → ab" to the <em>merge table</em>.</li>
+    <li>Repeat steps 3 and 4 until the vocabulary has the wanted size.</li>
+  </ol>
+  <p>Each merge adds exactly one entry to the vocabulary. If you start with 256 byte values and do 127,000 merges, you get a vocabulary of about 127k. Special tokens are added on top.</p>
+  <h3>Using the tokenizer</h3>
+  <p>To tokenize new text, split it into single symbols. Then <strong>replay the merge table in the same order</strong>. The earliest rules apply first. Frequent words end up as one token. A rare or unseen word is only partly merged, so it stays as several known pieces.</p>
+
+  <h2>Figure 1: BPE, one merge at a time</h2>
+  <p>The corpus below is tiny so that you can follow every step. Press <em>Merge step</em> to count pairs and merge the winner. Watch the sample sentence at the bottom. Two of its words (<code>newer</code>, <code>lowest</code>) never appear in the corpus. The tokenizer still handles them, by using pieces it learned from other words.</p>
+
+  <div class="figure" id="bpeFig">
+    <div class="controls">
+      <button class="primary" id="bpeStep">Merge step</button>
+      <button id="bpeAll">Run all (12 merges)</button>
+      <button id="bpeReset">Reset</button>
+      <span class="readout-line" id="bpeStatus" style="margin:0"></span>
+    </div>
+    <div class="bpe-grid">
+      <div class="bpe-box"><h4>Corpus: word, count, current split</h4><div id="bpeCorpus"></div></div>
+      <div class="bpe-box"><h4>Merge table (in order) and next candidates</h4><div id="bpeMerges"></div><div id="bpeCand" style="margin-top:8px;color:var(--text-dim)"></div></div>
+    </div>
+    <div class="bpe-box" style="margin-top:14px"><h4>Sample sentence: "newer lowest widest low"</h4><div id="bpeSample"></div><div class="readout-line" id="bpeCount"></div></div>
+    <div class="caption">Toy corpus, hand-made, with made-up counts. <b>Try:</b> press <i>Merge step</i> three or four times and read the "next candidates" list. <b>Notice:</b> the first merges are common letter pairs. Later merges build whole words. The token count of the sample drops fast at first and then more slowly. Real BPE works the same way, but on bytes and on gigabytes of text.</div>
+  </div>
+
+  <h3>Byte-level BPE and pre-tokenization</h3>
+  <p><strong>Byte-level BPE</strong> starts from the 256 possible byte values of UTF-8 text, not from Unicode characters. This gives a hard guarantee: any string, in any language, with any emoji, can be encoded. In the worst case each byte is its own token. GPT-2 introduced this idea, and the GPT and Llama 3 families use it.</p>
+  <p><strong>Pre-tokenization</strong> comes first. A rule (often a regular expression) cuts the text into chunks: words, numbers, punctuation, whitespace runs. BPE merges never cross a chunk border. Without this rule, BPE would learn tokens like <code>dog.</code> and <code>dog,</code> as separate entries. It would also glue the end of one word to the start of the next one.</p>
+  <p>Finally, the vocabulary holds <strong>special tokens</strong>. Examples are an end-of-text token and the markers that open and close a chat turn (lesson 13). Training data never contains these as normal text. The chat template inserts them.</p>
+
+  <h2>The vocabulary-size trade-off, with numbers</h2>
+  <p>Take a Llama-3-style 8B model: model width <span class="m">d</span> = 4096 and a vocabulary of <span class="m">V</span> ≈ 128k tokens.</p>
+  <div class="math">embedding table = V × d ≈ 128,256 × 4096 ≈ 0.53 billion parameters</div>
+  <p>In 16-bit numbers this is about 1 GB. If the model does not share the table with its output layer (see below), it also has a second table of the same size. That is roughly 1 billion of its ~8 billion parameters, or one eighth of the model.</p>
+  <p>What does a bigger vocabulary buy? <strong>Shorter sequences.</strong> The same text needs fewer tokens. The model sees more text in each context window. Generation also needs fewer steps. Meta reported that moving from a 32k vocabulary (Llama 2) to a 128k vocabulary (Llama 3) gave roughly 15% fewer tokens on English text. The gain is bigger for other languages and for code.</p>
+  <p>What does it cost? A larger table, a larger output softmax at every step (<span class="m">V</span> scores per token), and more rare tokens. A rare token appears so seldom in training that its vector stays almost at its random start. These <em>under-trained tokens</em> can make a model behave strangely when a prompt contains them.</p>
+  <table>
+    <tr><th>Tokenizer (approximate)</th><th>Vocabulary</th></tr>
+    <tr><td>Raw bytes</td><td>256</td></tr>
+    <tr><td>GPT-2</td><td>50,257</td></tr>
+    <tr><td>Llama 2</td><td>32,000</td></tr>
+    <tr><td>GPT-4 generation (cl100k)</td><td>about 100k</td></tr>
+    <tr><td>Llama 3</td><td>128,256</td></tr>
+  </table>
+
+  <h2>Tokenization quirks (and why LLMs can't count letters)</h2>
+  <p>The model never sees letters. It sees token IDs. The tokenizer is a fixed program that runs <em>before</em> the model and is <em>not trained together with it</em>. Many odd LLM behaviors come from this single fact.</p>
+  <ul>
+    <li><strong>Counting letters.</strong> The word "strawberry" may be 2 or 3 tokens, for example <code>str</code> + <code>aw</code> + <code>berry</code>. The model gets three opaque IDs. Nothing in an ID says "this contains two r". The model must <em>recall</em> the spelling from training, and that recall is unreliable. Writing the word letter by letter first (so each letter is its own token) fixes most of these errors.</li>
+    <li><strong>Spaces.</strong> <code>▁the</code> (with a leading space) and <code>the</code> (without) are different tokens with different IDs. A prompt that ends with a stray space can push the model off its normal path, because "word followed by space" is an unusual pattern.</li>
+    <li><strong>Numbers.</strong> Many tokenizers split digits into chunks (Llama 3 uses groups of up to 3 digits). The number "1234567" becomes pieces such as <code>123</code> <code>456</code> <code>7</code>. Place value is not aligned with the pieces, and arithmetic suffers. Some models tokenize every digit on its own for this reason.</li>
+    <li><strong>Case and rare strings.</strong> "Apple", "apple" and "APPLE" can be one token, two tokens or four tokens. Rare strings (identifiers, long hashes, URLs) break into many small pieces.</li>
+    <li><strong>Other languages.</strong> The merge table is learned from the training mix. If English dominates the mix, English gets long tokens and other scripts get short ones. The same meaning can cost 2 to 5 times more tokens in some languages. You pay more per request, you fit less text into the context window, and the model has less "room" to work.</li>
+  </ul>
+
+  <h2>Figure 2: what tokenization costs for different strings</h2>
+  <p>The table counts characters and UTF-8 bytes <em>exactly</em> (the browser computes them). The token counts are <strong>approximate and illustrative</strong>. They are typical values for a modern ~100k to 128k byte-level BPE vocabulary. A real tokenizer can differ by a few tokens. Type your own text in the box to see the real character and byte counts. For a byte-level BPE tokenizer, the byte count is the worst case: each byte has its own token, so the text never needs more tokens than bytes (not counting special tokens such as begin-of-text).</p>
+
+  <div class="figure">
+    <table id="costTable">
+      <tr><th>String</th><th>Chars</th><th>UTF-8 bytes</th><th>Tokens (rough)</th><th>Why</th></tr>
+    </table>
+    <div class="controls">
+      <label>Your text <input type="text" id="costInput" value="Tokenization is fun" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;width:260px"></label>
+      <span class="readout-line" id="costOut" style="margin:0"></span>
+    </div>
+    <div class="caption">Token counts in the table are rough, hand-entered estimates, not output of a real tokenizer. <b>Try:</b> type Hindi, Japanese or an emoji in the box. <b>Notice:</b> one character can take 3 to 4 bytes. The tokenizer can merge some of these bytes. It still often needs more tokens per character than English does.</div>
+  </div>
+
+  <h2>The embedding table: a lookup</h2>
+  <p>Now each token is an integer ID. The model needs a vector. The <strong>embedding table</strong> is a matrix <span class="m">E</span> with <span class="m">V</span> rows and <span class="m">d</span> columns. Row number <span class="m">t</span> is the vector for token <span class="m">t</span>. The number <span class="m">d</span> is the <strong>embedding dimension</strong> (also called model width or <span class="m">d_model</span>). It is 4096 in our 8B example.</p>
+  <p>Mathematically, a token is a <strong>one-hot vector</strong> <span class="m">e<sub>t</sub></span>: all zeros except a 1 at position <span class="m">t</span>. Multiplying it by the matrix picks out one row:</p>
+  <div class="math">x = e<sub>t</sub> · E = E[t]    (shape: 1×V times V×d = 1×d)</div>
+  <p>In code nobody builds the one-hot vector. It is a table lookup. The math view matters for one reason: it shows the embedding is an ordinary <strong>linear layer</strong> with trainable weights. Backpropagation (lesson 5) updates it like all other weights. Only the rows of tokens that appear in the batch get a gradient.</p>
+  <p>Training starts with random rows. Over time, tokens that are used in similar ways get similar vectors. Nobody writes this rule. It appears because similar vectors help to predict the next token.</p>
+
+  <h2>Figure 3: a toy embedding space</h2>
+  <p>Real embeddings have thousands of dimensions. We cannot draw them. This figure uses <strong>hand-made 2D vectors</strong> for 17 words. They are NOT from a trained model. We placed them by hand so that the famous pattern is visible. Click a word to list its nearest neighbors by <strong>cosine similarity</strong>. Cosine similarity is the cosine of the angle between two vectors. It is 1 when they point the same way, 0 when they are perpendicular, and −1 when they point opposite ways. It ignores length (lesson 17 explains it in detail).</p>
+  <div class="math">cos(a, b) = (a · b) / ( |a| · |b| )</div>
+
+  <div class="figure">
+    <canvas id="embCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>Analogy
+        <select id="embAnalogy">
+          <option value="king,man,woman">king − man + woman</option>
+          <option value="paris,france,italy">paris − france + italy</option>
+          <option value="puppy,dog,cat">puppy − dog + cat</option>
+        </select>
+      </label>
+      <button class="primary" id="embShow">Show analogy</button>
+      <button id="embClear">Clear</button>
+    </div>
+    <div class="readout-line" id="embOut">Click a word.</div>
+    <div class="caption">Toy 2D vectors, placed by hand. <b>Try:</b> click "cat", then show each analogy. <b>Notice:</b> the offset man→woman is the same arrow as king→queen. Adding the offset to "king" lands exactly on "queen". In 2D the cosine neighbors of a word are the words in the same direction from the origin, so some neighbors look odd. A real space has many more directions.</div>
+  </div>
+
+  <div class="callout warn">Do not read too much into this picture. The famous <em>king − man + woman ≈ queen</em> result comes from older, static embedding models (word2vec). In an LLM, the input embedding is only the <strong>starting point</strong> for a token. The meaning of "bank" in "river bank" and in "bank loan" is built <em>later</em>, by the layers, which mix in the neighbor tokens. The input table gives one vector for "bank" in all contexts.</div>
+
+  <h2>The way out: unembedding and weight tying</h2>
+  <p>At the end, the model has one vector <span class="m">h</span> of size <span class="m">d</span> for the last position. It must produce a score (a <strong>logit</strong>) for each of the <span class="m">V</span> tokens. This is another matrix, the <strong>unembedding</strong> or <strong>LM head</strong> <span class="m">W<sub>U</sub></span> of shape <span class="m">d × V</span>:</p>
+  <div class="math">logits = h · W<sub>U</sub>   →   p = softmax(logits)</div>
+  <p>Each logit is a dot product between <span class="m">h</span> and one column of <span class="m">W<sub>U</sub></span>. This is the same picture as the embedding table, run backward: the model asks "which token's vector does <span class="m">h</span> point toward?". Lesson 4 covers softmax and cross-entropy on these logits.</p>
+  <p><strong>Weight tying</strong> sets <span class="m">W<sub>U</sub> = Eᵀ</span>. The same matrix is used for input and output. It saves <span class="m">V × d</span> parameters. It also makes sense: if "cat" and "kitten" have similar input vectors, the model should also give them similar output scores. Many small models tie the weights (GPT-2, and small Llama 3.2 models). Big models often leave them untied (Llama 3 8B). Untied weights give the input and output roles more freedom. At 8B scale the extra 0.5B parameters are a small cost.</p>
+  <div class="callout llm">Notice the cost at the end: every generated token needs a <span class="m">d × V</span> matrix product. For our 8B example that is 4096 × 128,256 ≈ 0.5 billion multiply-adds per token, just for the output layer. A big vocabulary makes this step more costly.</div>
+
+  <h2>The residual stream: the model's working memory</h2>
+  <p>After the embedding, each token position has one vector of size <span class="m">d</span>. This vector does not get replaced by each layer. Each layer <em>reads</em> it, computes something, and <em>adds</em> the result back:</p>
+  <div class="math">x<sub>ℓ+1</sub> = x<sub>ℓ</sub> + f<sub>ℓ</sub>( x<sub>ℓ</sub> )</div>
+  <p>This is the skip connection from ResNets (lesson 7). In a transformer, we call the running vector the <strong>residual stream</strong>. Think of it as a shared whiteboard, one per position. The embedding writes the first note: "this is the token <code>cat</code>". Each attention layer can copy information from other positions into it. Each MLP layer can write new facts. The last layer's whiteboard is read by the unembedding.</p>
+  <div class="callout intuition">The stream is a <strong>communication channel</strong> with limited width <span class="m">d</span>. All layers share it. Early layers write simple features (what token is this, what kind of word is this). Later layers write abstract ones. A layer does not need to hand its output to "the next layer". It only writes. Any later layer may read it.</div>
+  <p>The input embedding and the output unembedding sit at the two ends of this stream. This view also explains why <span class="m">d_model</span> is so important. It is the size of the whiteboard.</p>
+
+  <h2>Position: attention cannot tell the order</h2>
+  <p>Lesson 15 shows that attention treats its input as a <em>set</em>. If you shuffle the input tokens, the outputs are the same values, only shuffled the same way. The sentences "dog bites man" and "man bites dog" would give the same bag of vectors. The model needs <strong>position information</strong>, and we must add it on purpose.</p>
+  <h3>Absolute positions</h3>
+  <ul>
+    <li><strong>Learned:</strong> a second table with one vector per position (0, 1, 2, ... up to the maximum length). Add it to the token vector. GPT-2 did this (1024 positions). It cannot handle a position never seen in training.</li>
+    <li><strong>Sinusoidal:</strong> the original transformer used fixed waves. For position <span class="m">pos</span> and dimension pair <span class="m">i</span>:
+      <div class="math">PE(pos, 2i) = sin( pos / 10000<sup>2i/d</sup> )   PE(pos, 2i+1) = cos( pos / 10000<sup>2i/d</sup> )</div>
+      Low <span class="m">i</span> gives fast waves. High <span class="m">i</span> gives slow waves. It works like a binary counter, but smooth.</li>
+  </ul>
+  <p>Both add absolute position <em>once</em>, at the input. The model must then learn to compute "how far apart are these two tokens" from two absolute labels.</p>
+  <h3>RoPE: rotary position embedding</h3>
+  <p>RoPE (Su et al., 2021) is used by Llama, Mistral, Qwen and many others. It puts the relative distance <em>directly into the attention score</em>. The idea has three parts.</p>
+  <ol>
+    <li>Cut each query and key vector into <strong>pairs</strong> of dimensions. Each pair is a point in a 2D plane.</li>
+    <li>Rotate the pair by an angle proportional to the token's position. A token at position <span class="m">m</span> rotates pair <span class="m">i</span> by <span class="m">m · θ<sub>i</sub></span>. The frequency is <span class="m">θ<sub>i</sub> = base<sup>−2i/d</sup></span> (base = 10,000 in Llama 2, 500,000 in Llama 3).</li>
+    <li>Take the dot product as usual. The two rotations combine into one rotation by the <em>difference</em> of the angles.</li>
+  </ol>
+  <div class="math">⟨ R<sub>m</sub> q , R<sub>n</sub> k ⟩ = ⟨ q , R<sub>n−m</sub> k ⟩</div>
+  <p>The score depends on the content (<span class="m">q</span>, <span class="m">k</span>) and on the distance <span class="m">n − m</span>. It does <strong>not</strong> depend on the absolute positions. Shift the whole text by 100 tokens and nothing changes. That is a good inductive bias (lesson 7): a pattern like "the word two tokens back" means the same everywhere.</p>
+  <p>Two more facts. First, RoPE is applied to queries and keys only, not to values, and inside every attention layer. It does not add anything to the residual stream. Second, each pair uses its own frequency. Fast pairs (large <span class="m">θ</span>) turn quickly and tell near tokens apart. Slow pairs turn slowly and keep a coarse sense of long distance. It is like the hands of a clock: seconds, minutes and hours.</p>
+
+  <h2>Figure 4: RoPE, rotating arrows and clocks</h2>
+  <p><strong>Left:</strong> one dimension pair of a query (orange) and a key (blue). Each starts at a fixed content direction. The query turns by <span class="m">θ·m</span>, the key by <span class="m">θ·n</span>. <strong>Right:</strong> 8 frequency bands as clocks, then the combined score as a function of the distance <span class="m">m − n</span>. The right panel uses a query and key that point the same way, so only position matters.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="ropeA"></canvas>
+      <canvas id="ropeB"></canvas>
+    </div>
+    <div class="controls">
+      <label>query position m <input type="range" id="ropeM" min="0" max="40" step="1" value="12"><output for="ropeM"></output></label>
+      <label>key position n <input type="range" id="ropeN" min="0" max="40" step="1" value="9"><output for="ropeN"></output></label>
+      <label>frequency θ (left) <input type="range" id="ropeT" min="0.02" max="1" step="0.01" value="0.25"><output for="ropeT"></output></label>
+      <button id="ropeShift">Shift both by +4</button>
+    </div>
+    <div class="readout-line" id="ropeOut"></div>
+    <div class="caption">Toy vectors, with a toy base of 64 (real models use 10,000 or more) so slow clocks visibly move within 40 positions. <b>Try:</b> press <i>Shift both</i> several times. <b>Notice:</b> both arrows rotate, but the angle between them and the dot product do not change. Now change only m. The score follows <span class="m">m − n</span>. On the right, fast clocks (top row, left) disagree quickly as the distance grows. Slow clocks stay aligned. Their sum gives a score that fades with distance.</div>
+  </div>
+
+  <h3>Extending the context window</h3>
+  <p>A model trained on 8k positions has never seen rotation angles for position 100,000. Attention scores at those angles are out of distribution, and quality falls. Three common fixes:</p>
+  <ul>
+    <li><strong>Position interpolation:</strong> divide all positions by a factor (say 4). A 32k text then uses angles the model saw in training. A short fine-tune (lesson 13) restores quality.</li>
+    <li><strong>Raise the base:</strong> a bigger base makes all clocks slower, so long distances stay in a familiar angle range. Llama 3 trained with base 500,000 for this reason.</li>
+    <li><strong>Per-band methods (NTK-aware, YaRN):</strong> scale slow bands and leave fast bands alone. Fast bands carry the local detail that we must not blur.</li>
+  </ul>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>A tokenizer turns text into integer IDs. It is a fixed program, trained separately, and the model never sees letters.</li>
+      <li>BPE starts from single bytes and repeatedly merges the most frequent pair. Replaying the merge table tokenizes new text. Any string can be encoded.</li>
+      <li>Vocabulary size is a trade-off: bigger means shorter sequences but a larger embedding table, a costlier output layer and more rare tokens. Letters, digits and other languages show the costs.</li>
+      <li>The embedding table is a learned lookup, <span class="m">E[t]</span>, equal to a one-hot vector times a matrix. The LM head maps the final vector back to <span class="m">V</span> logits. Tying the two saves parameters.</li>
+      <li>The residual stream is a shared <span class="m">d</span>-wide whiteboard per position. Each layer reads from it and adds to it.</li>
+      <li>Attention is blind to order. RoPE rotates query/key pairs by position-proportional angles, so scores depend on the relative distance. Context extension rescales these angles.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: live byte-pair encoding on a tiny corpus.
+ * Design intent: show that BPE is a plain counting loop, with no learning
+ * in the neural-network sense. We run the REAL algorithm (count pairs,
+ * merge the most frequent pair, repeat) on a hand-made corpus of 7 words
+ * with made-up counts. The counts are chosen so that the unseen words in the
+ * sample sentence ("newer", "lowest") are still split into known pieces,
+ * which shows why BPE has no "unknown word" problem.
+ * This figure is HTML, not canvas: tokens are text, and text is easier
+ * to read and wrap in the DOM.
+ */
+(function () {
+  const { C } = ML;
+  // word -> count. Hand-made toy corpus.
+  const CORPUS = [["low", 5], ["lower", 2], ["new", 2], ["newest", 6], ["wide", 3], ["wider", 2], ["widest", 3]];
+  const SAMPLE = ["newer", "lowest", "widest", "low"];
+  const MARK = "\u2581"; // "▁", the word-start marker used by SentencePiece-style tokenizers
+  // Fixed palette so that the same token always has the same color within a stage.
+  const PALETTE = [C.blue, C.orange, C.green, C.purple, C.red];
+
+  let words, merges;
+  function reset() {
+    // Each word starts as single symbols with the start marker in front.
+    words = CORPUS.map(([w, f]) => ({ syms: [MARK, ...w.split("")], f }));
+    merges = [];
+  }
+
+  // Count adjacent pairs, weighted by word frequency. A Map keeps insertion
+  // order, so ties are broken by "first seen" in a deterministic way.
+  function countPairs() {
+    const m = new Map();
+    for (const w of words) for (let i = 0; i < w.syms.length - 1; i++) {
+      const k = w.syms[i] + "\u0001" + w.syms[i + 1];
+      m.set(k, (m.get(k) || 0) + w.f);
+    }
+    return [...m.entries()].map(([k, n]) => ({ a: k.split("\u0001")[0], b: k.split("\u0001")[1], n }));
+  }
+  function applyMerge(syms, a, b) {
+    const out = [];
+    for (let i = 0; i < syms.length; i++) {
+      if (i < syms.length - 1 && syms[i] === a && syms[i + 1] === b) { out.push(a + b); i++; } else out.push(syms[i]);
+    }
+    return out;
+  }
+  function step() {
+    const pairs = countPairs();
+    if (!pairs.length) return false;
+    let best = pairs[0];
+    for (const p of pairs) if (p.n > best.n) best = p; // strict ">" keeps the first seen on ties
+    if (best.n < 2) return false; // a pair seen once is not worth a token
+    merges.push(best);
+    for (const w of words) w.syms = applyMerge(w.syms, best.a, best.b);
+    return true;
+  }
+  // Tokenize new text by replaying the merge table IN ORDER. Order matters:
+  // it is what makes tokenization deterministic.
+  function tokenize(word) {
+    let s = [MARK, ...word.split("")];
+    for (const m of merges) s = applyMerge(s, m.a, m.b);
+    return s;
+  }
+  function chip(t, i, isNew) {
+    const col = PALETTE[Math.abs(hash(t)) % PALETTE.length];
+    return `<span class="tok${isNew ? " new" : ""}" style="background:${col}22;border-color:${col}88">${t}</span>`;
+  }
+  function hash(s) { let h = 7; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0; return h; }
+
+  function render() {
+    const last = merges.length ? merges[merges.length - 1].a + merges[merges.length - 1].b : null;
+    document.getElementById("bpeCorpus").innerHTML = words.map((w, i) =>
+      `<div class="bpe-row"><span><b>${CORPUS[i][0]}</b></span><span class="f">×${w.f}</span><span>${w.syms.map((t) => chip(t, 0, t === last)).join("")}</span></div>`).join("");
+    document.getElementById("bpeMerges").innerHTML = merges.length
+      ? merges.map((m, i) => `<div class="bpe-merge${i === merges.length - 1 ? " last" : ""}">${i + 1}. ${m.a} + ${m.b} → ${m.a + m.b}  (count ${m.n})</div>`).join("")
+      : `<div style="color:var(--text-dim)">No merges yet. The vocabulary is the single symbols.</div>`;
+    const top = countPairs().sort((a, b) => b.n - a.n).slice(0, 4);
+    document.getElementById("bpeCand").innerHTML = top.length
+      ? "Next candidates: " + top.map((p) => `<code>${p.a} ${p.b}</code> ×${p.n}`).join(" · ")
+      : "No pairs left.";
+    let total = 0, chars = 0;
+    document.getElementById("bpeSample").innerHTML = SAMPLE.map((w) => {
+      const t = tokenize(w); total += t.length; chars += w.length;
+      return t.map((x) => chip(x, 0, x === last)).join("") + "&nbsp;&nbsp;";
+    }).join("");
+    document.getElementById("bpeCount").textContent = `${chars} letters → ${total} tokens after ${merges.length} merge(s). Vocabulary: single symbols + ${merges.length} merged symbols.`;
+    document.getElementById("bpeStatus").textContent = merges.length ? `${merges.length} merges done` : "";
+  }
+
+  document.getElementById("bpeStep").onclick = () => { step(); render(); };
+  document.getElementById("bpeAll").onclick = () => { for (let i = 0; i < 12; i++) if (!step()) break; render(); };
+  document.getElementById("bpeReset").onclick = () => { reset(); render(); };
+  reset(); render();
+})();
+
+/*
+ * Figure 2: token cost table.
+ * Character and byte counts are exact (TextEncoder gives UTF-8 bytes).
+ * Token counts are rough estimates typed in by hand for a typical modern
+ * 100k-128k byte-level BPE vocabulary. We do NOT run a real tokenizer here:
+ * a real merge table is megabytes large and would break the "single offline
+ * file" simplicity. The caption says so.
+ */
+(function () {
+  const rows = [
+    ["Hello, world!", "3–4", "Common words and punctuation: about one token each."],
+    ["The quick brown fox jumps over the lazy dog.", "9–11", "Plain English: roughly one token per word."],
+    ["tokenization", "2–3", "A rarer word splits into pieces such as token + ization."],
+    ["strawberry", "2–3", "Pieces hide the letters. This is why letter counting is hard."],
+    ["1234567890", "4–5", "Digits are grouped, often 3 at a time."],
+    ["antidisestablishmentarianism", "5–8", "Very rare word: many pieces."],
+    ["Привет, мир!", "3–6", "Cyrillic is less well covered than English in most vocabularies."],
+    ["こんにちは世界", "2–6", "Depends on how much Japanese was in the tokenizer training mix."],
+    ["नमस्ते दुनिया", "5–10", "Many Indic scripts need several tokens per word."],
+    ["😀", "1–3", "An emoji is 4 bytes. It may be one token, or fall back to bytes."],
+  ];
+  const t = document.getElementById("costTable");
+  const enc = new TextEncoder();
+  for (const [s, tok, why] of rows) {
+    const tr = document.createElement("tr");
+    // [...s].length counts Unicode code points, not UTF-16 units, so the emoji counts as 1.
+    tr.innerHTML = `<td></td><td class="num">${[...s].length}</td><td class="num">${enc.encode(s).length}</td><td class="num">~${tok}</td><td>${why}</td>`;
+    tr.firstChild.textContent = s; // textContent: never interpret the string as HTML
+    t.appendChild(tr);
+  }
+  const inp = document.getElementById("costInput"), out = document.getElementById("costOut");
+  const upd = () => { out.textContent = `${[...inp.value].length} chars, ${enc.encode(inp.value).length} UTF-8 bytes (token count is at most the byte count)`; };
+  inp.addEventListener("input", upd); upd();
+})();
+
+/*
+ * Figure 3: toy embedding space, hand-made 2D vectors (NOT trained).
+ * The vectors are built so that three "offsets" are constant:
+ *   woman - man  = king - queen reversed,  france -> paris = italy -> rome,
+ *   dog -> puppy = cat -> kitten.
+ * With exact parallelograms, the analogy arithmetic lands exactly on the
+ * target, which makes the picture clear. Real embeddings are noisy and the
+ * analogy is only approximate. The caption and text say so.
+ */
+(function () {
+  const { setupCanvas, Plot, C } = ML;
+  const canvas = document.getElementById("embCanvas");
+  // name: [x, y, group]. group colors: 0 people/royalty, 1 geography, 2 animals.
+  const W = {
+    man: [-3, 1.5, 0], woman: [-3, 0, 0], king: [-0.5, 1.8, 0], queen: [-0.5, 0.3, 0],
+    prince: [-0.9, 3.0, 0], princess: [-0.9, 1.5, 0],
+    france: [2, 3, 1], paris: [3, 1.6, 1], italy: [4, 3.2, 1], rome: [5, 1.8, 1], germany: [6, 3.1, 1], berlin: [7, 1.7, 1],
+    cat: [-4, -3, 2], kitten: [-3, -3.8, 2], dog: [-1.5, -2.5, 2], puppy: [-0.5, -3.3, 2],
+  };
+  const names = Object.keys(W);
+  const GC = [C.blue, C.orange, C.green];
+  const cos = (a, b) => (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(a[0], a[1]) * Math.hypot(b[0], b[1]));
+  let sel = null, analogy = null; // analogy = {a,b,c,res:[x,y],ans}
+
+  const st = setupCanvas(canvas, draw);
+  const P = () => new Plot(st, -6, 8.5, -5, 4.2, 20);
+
+  function neighbors(name, k = 4) {
+    return names.filter((n) => n !== name).map((n) => ({ n, c: cos(W[name], W[n]) })).sort((a, b) => b.c - a.c).slice(0, k);
+  }
+  function arrow(c, x0, y0, x1, y1, col, w = 2) {
+    c.strokeStyle = col; c.fillStyle = col; c.lineWidth = w;
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    const a = Math.atan2(y1 - y0, x1 - x0);
+    c.beginPath(); c.moveTo(x1, y1);
+    c.lineTo(x1 - 9 * Math.cos(a - 0.4), y1 - 9 * Math.sin(a - 0.4));
+    c.lineTo(x1 - 9 * Math.cos(a + 0.4), y1 - 9 * Math.sin(a + 0.4)); c.fill();
+  }
+  function draw() {
+    const p = P(), c = p.ctx;
+    p.clear();
+    // Origin cross: cosine similarity measures angles seen from here.
+    c.strokeStyle = C.border; c.lineWidth = 1; c.setLineDash([4, 4]);
+    c.beginPath(); c.moveTo(p.X(0), p.top); c.lineTo(p.X(0), p.bottom); c.moveTo(p.left, p.Y(0)); c.lineTo(p.right, p.Y(0)); c.stroke();
+    c.setLineDash([]);
+    // Lines from the selected word to its nearest neighbors.
+    if (sel) {
+      for (const { n } of neighbors(sel)) {
+        c.strokeStyle = "rgba(255,255,255,.35)"; c.lineWidth = 1.5;
+        c.beginPath(); c.moveTo(p.X(W[sel][0]), p.Y(W[sel][1])); c.lineTo(p.X(W[n][0]), p.Y(W[n][1])); c.stroke();
+      }
+    }
+    if (analogy) {
+      const { a, b, c: cc, res, ans } = analogy;
+      // Offset b->a (e.g. man->king), drawn twice: once at its source and once from cc (woman) to the result.
+      arrow(c, p.X(W[b][0]), p.Y(W[b][1]), p.X(W[a][0]), p.Y(W[a][1]), C.red, 2);
+      arrow(c, p.X(W[cc][0]), p.Y(W[cc][1]), p.X(res[0]), p.Y(res[1]), C.red, 2);
+      c.strokeStyle = C.red; c.lineWidth = 2;
+      c.beginPath(); c.arc(p.X(res[0]), p.Y(res[1]), 10, 0, 7); c.stroke();
+    }
+    c.font = "13px system-ui"; c.textAlign = "left"; c.textBaseline = "middle";
+    for (const n of names) {
+      const [x, y, g] = W[n];
+      const isSel = n === sel;
+      c.fillStyle = GC[g]; c.beginPath(); c.arc(p.X(x), p.Y(y), isSel ? 7 : 5, 0, 7); c.fill();
+      if (isSel) { c.strokeStyle = "#fff"; c.lineWidth = 2; c.stroke(); }
+      c.fillStyle = C.text; c.fillText(n, p.X(x) + 9, p.Y(y) - 1);
+    }
+  }
+  function nearestToVec(v, exclude) {
+    return names.filter((n) => !exclude.includes(n)).map((n) => ({ n, c: cos(v, W[n]) })).sort((a, b) => b.c - a.c)[0];
+  }
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect(), p = P();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 18; // click tolerance in pixels
+    for (const n of names) {
+      const d = Math.hypot(p.X(W[n][0]) - mx, p.Y(W[n][1]) - my);
+      if (d < bd) { bd = d; best = n; }
+    }
+    if (!best) return;
+    sel = best; analogy = null;
+    document.getElementById("embOut").textContent = `Nearest to "${best}" by cosine: ` + neighbors(best).map((o) => `${o.n} (${o.c.toFixed(2)})`).join(", ");
+    draw();
+  });
+  document.getElementById("embShow").onclick = () => {
+    // "a,b,c" means a - b + c. The answer is the word nearest (by cosine) to that vector.
+    const [a, b, cc] = document.getElementById("embAnalogy").value.split(",");
+    const res = [W[a][0] - W[b][0] + W[cc][0], W[a][1] - W[b][1] + W[cc][1]];
+    const best = nearestToVec(res, [a, b, cc]);
+    analogy = { a, b, c: cc, res, ans: best.n }; sel = null;
+    document.getElementById("embOut").textContent = `${a} − ${b} + ${cc} = (${res[0].toFixed(1)}, ${res[1].toFixed(1)}) → nearest word: "${best.n}" (cosine ${best.c.toFixed(2)})`;
+    draw();
+  };
+  document.getElementById("embClear").onclick = () => { sel = null; analogy = null; document.getElementById("embOut").textContent = "Click a word."; draw(); };
+  draw();
+})();
+
+/*
+ * Figure 4: RoPE visualizer.
+ * Left canvas: ONE dimension pair of q and k as arrows in a plane.
+ * Right canvas: 8 frequency bands as clocks, and the summed score vs distance.
+ * Why we draw it this way: the whole RoPE claim is "rotating both vectors
+ * by angles proportional to their positions makes the dot product depend
+ * only on the position difference". Arrows make this visible: shift both
+ * positions and the angle between the arrows does not change.
+ * All vectors are toy values. The base is 64 (real models: 10,000 to
+ * 500,000) so that slow clocks visibly move within 40 positions.
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const A = document.getElementById("ropeA"), B = document.getElementById("ropeB");
+  let m = 12, n = 9, theta = 0.25;
+  // Content directions of the query and key BEFORE any rotation (what they "mean").
+  const Q0 = 0.6, K0 = 0.3, QL = 1.0, KL = 0.85;
+  const NB = 8, BASE = 64;
+  const thetas = Array.from({ length: NB }, (_, i) => Math.pow(BASE, -i / NB)); // i = 0 is the fastest clock
+
+  const sa = setupCanvas(A, drawA), sb = setupCanvas(B, drawB);
+
+  function arrow(c, x0, y0, x1, y1, col, w, dash) {
+    c.strokeStyle = col; c.fillStyle = col; c.lineWidth = w; c.setLineDash(dash || []);
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.setLineDash([]);
+    if (dash) return;
+    const a = Math.atan2(y1 - y0, x1 - x0);
+    c.beginPath(); c.moveTo(x1, y1);
+    c.lineTo(x1 - 10 * Math.cos(a - 0.4), y1 - 10 * Math.sin(a - 0.4));
+    c.lineTo(x1 - 10 * Math.cos(a + 0.4), y1 - 10 * Math.sin(a + 0.4)); c.fill();
+  }
+
+  function drawA() {
+    const c = sa.ctx, w = sa.w, h = sa.h;
+    c.clearRect(0, 0, w, h);
+    const cx = w / 2, cy = h / 2 + 6, R = Math.min(w, h) / 2 - 30;
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.beginPath(); c.arc(cx, cy, R, 0, 7); c.stroke();
+    c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
+    const pq = Q0 + theta * m, pk = K0 + theta * n; // rotated angles
+    // Ghost arrows: the vectors before rotation (position 0).
+    arrow(c, cx, cy, cx + R * QL * Math.cos(Q0), cy - R * QL * Math.sin(Q0), "rgba(255,180,84,.35)", 1.5, [4, 4]);
+    arrow(c, cx, cy, cx + R * KL * Math.cos(K0), cy - R * KL * Math.sin(K0), "rgba(95,179,255,.35)", 1.5, [4, 4]);
+    arrow(c, cx, cy, cx + R * QL * Math.cos(pq), cy - R * QL * Math.sin(pq), C.orange, 3);
+    arrow(c, cx, cy, cx + R * KL * Math.cos(pk), cy - R * KL * Math.sin(pk), C.blue, 3);
+    // Arc between the two arrows = the relative angle, the only thing the score sees.
+    const r2 = R * 0.35;
+    c.strokeStyle = C.green; c.lineWidth = 2;
+    c.beginPath(); c.arc(cx, cy, r2, -pq, -pk, pq < pk); c.stroke();
+    c.font = "12px system-ui"; c.fillStyle = C.orange; c.textAlign = "left"; c.fillText(`query @ m=${m}`, 10, 18);
+    c.fillStyle = C.blue; c.fillText(`key @ n=${n}`, 10, 34);
+    c.fillStyle = C.green; c.fillText("angle between = score driver", 10, 50);
+    c.fillStyle = C.dim; c.textAlign = "right"; c.fillText("dashed: before rotation", w - 10, h - 10);
+  }
+
+  function clock(c, x, y, r, ang, col) {
+    c.strokeStyle = col; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + r * Math.cos(ang), y - r * Math.sin(ang)); c.stroke();
+  }
+  function drawB() {
+    const c = sb.ctx, w = sb.w, h = sb.h;
+    c.clearRect(0, 0, w, h);
+    // Top part: clocks. Radius limited by the width, so 8 clocks fit on narrow screens.
+    const cw = w / NB, r = Math.min(cw / 2 - 5, 26), cy = r + 22;
+    c.font = "10px system-ui"; c.textAlign = "center";
+    for (let i = 0; i < NB; i++) {
+      const cx = cw * (i + 0.5);
+      c.strokeStyle = C.border; c.lineWidth = 1; c.beginPath(); c.arc(cx, cy, r, 0, 7); c.stroke();
+      clock(c, cx, cy, r, thetas[i] * m, C.orange);
+      clock(c, cx, cy, r * 0.8, thetas[i] * n, C.blue);
+      c.fillStyle = C.dim; c.fillText(`θ=${thetas[i].toFixed(2)}`, cx, cy + r + 12);
+    }
+    c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("fast clocks", 4, 10); c.textAlign = "right"; c.fillText("slow clocks", w - 4, 10);
+    // Bottom part: score vs distance. S(d) = mean over bands of cos(theta_i * d),
+    // the dot product when q and k have the same content direction in every pair.
+    const L = 36, Rr = w - 12, T = cy + r + 40, Bm = h - 26;
+    const X = (d) => L + (d + 40) / 80 * (Rr - L), Y = (s) => Bm - (s + 1) / 2 * (Bm - T);
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(L, T); c.lineTo(L, Bm); c.lineTo(Rr, Bm); c.stroke();
+    c.beginPath(); c.moveTo(L, Y(0)); c.lineTo(Rr, Y(0)); c.stroke();
+    c.fillStyle = C.dim; c.textAlign = "center";
+    for (const d of [-40, -20, 0, 20, 40]) c.fillText(d, X(d), Bm + 12);
+    c.fillText("distance m − n", (L + Rr) / 2, h - 3);
+    c.textAlign = "right"; c.fillText("1", L - 4, Y(1) + 4); c.fillText("−1", L - 4, Y(-1) + 4);
+    const S = (d) => thetas.reduce((a, t) => a + Math.cos(t * d), 0) / NB;
+    c.strokeStyle = C.green; c.lineWidth = 2; c.beginPath();
+    for (let d = -40; d <= 40; d += 0.5) { const px = X(d), py = Y(S(d)); d === -40 ? c.moveTo(px, py) : c.lineTo(px, py); }
+    c.stroke();
+    const dd = clampD(m - n);
+    c.fillStyle = C.orange; c.beginPath(); c.arc(X(dd), Y(S(dd)), 5, 0, 7); c.fill();
+  }
+  const clampD = (d) => Math.max(-40, Math.min(40, d));
+
+  function update() {
+    drawA(); drawB();
+    // Score for the left pair, unit-length arrows scaled by QL and KL.
+    const rel = (Q0 + theta * m) - (K0 + theta * n);
+    const dot = QL * KL * Math.cos(rel);
+    document.getElementById("ropeOut").textContent =
+      `m − n = ${m - n} · angle between arrows = ${(Q0 - K0 + theta * (m - n)).toFixed(2)} rad · dot product = ${dot.toFixed(3)}`;
+  }
+  slider("ropeM", (v) => { m = v; update(); }, (v) => v);
+  slider("ropeN", (v) => { n = v; update(); }, (v) => v);
+  slider("ropeT", (v) => { theta = v; update(); }, (v) => v.toFixed(2));
+  document.getElementById("ropeShift").onclick = () => {
+    // Shift both positions together. At the right edge, slide both back to the left edge
+    // by the SAME amount, so the difference m - n (the thing the demo is about) never changes.
+    const s = 4; const mm = document.getElementById("ropeM"), nn = document.getElementById("ropeN");
+    if (Math.max(m, n) + s > 40) { const lo = Math.min(m, n); m -= lo; n -= lo; } else { m += s; n += s; }
+    mm.value = m; nn.value = n;
+    document.querySelector('output[for="ropeM"]').textContent = m;
+    document.querySelector('output[for="ropeN"]').textContent = n;
+    update();
+  };
+  update();
+})();
+</script>
+</body>
+</html>

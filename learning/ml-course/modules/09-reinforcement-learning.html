@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>09 · Reinforcement learning</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="09">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Reinforcement learning</h1>
+  <p class="subtitle">Learning from reward instead of labels.</p>
+
+  <h2>A different kind of learning signal</h2>
+  <p>In supervised learning, a teacher gives the right answer for each example. In <strong>reinforcement learning</strong> (RL), there is no such teacher. The learner takes <strong>actions</strong>. Later, it gets a number, the <strong>reward</strong>, that says how well things went. Nobody says which action was the right one. The learner must find out.</p>
+  <p>RL has its own inductive bias. It assumes that the world is a <strong>sequence of decisions</strong>: each action changes the situation, and the sum of future rewards is what counts. This is the right bias for games, robots, and control of machines. It is the wrong tool for a simple prediction task where labels are available.</p>
+
+  <h2>The vocabulary</h2>
+  <div class="pipeline">
+    <div class="step"><b>Agent</b><br><small>the learner and decision maker</small></div>
+    <span class="arrow">→ action →</span>
+    <div class="step"><b>Environment</b><br><small>the world: game, robot, plant</small></div>
+    <span class="arrow">→ new state + reward →</span>
+    <div class="step"><b>Agent</b></div>
+  </div>
+  <ul>
+    <li><strong>State</strong> <span class="m">s</span>: what the agent knows about the situation now (a board position, sensor readings).</li>
+    <li><strong>Action</strong> <span class="m">a</span>: what the agent can do (move left, set a valve to 40%).</li>
+    <li><strong>Reward</strong> <span class="m">r</span>: a number after each step. You design it. Higher is better.</li>
+    <li><strong>Policy</strong> <span class="m">π(a | s)</span>: the agent's rule for choosing an action in each state. This is the thing we want to learn. It is the "model" of RL.</li>
+  </ul>
+  <p>The agent plays <strong>episodes</strong>: a game, a robot attempt, a day of plant control. In each episode it collects a sequence of states, actions and rewards. Learning means to change the policy so that the total reward goes up.</p>
+
+  <h3>Return and the discount factor</h3>
+  <p>The agent does not want the biggest <em>next</em> reward. It wants the biggest <em>total</em> reward. This total is the <strong>return</strong>:</p>
+  <div class="math">G = r₀ + γ·r₁ + γ²·r₂ + γ³·r₃ + …</div>
+  <p>The <strong>discount factor</strong> <span class="m">γ</span> (gamma) is a number between 0 and 1. A reward that comes <em>k</em> steps later counts <span class="m">γᵏ</span> times as much. With <span class="m">γ = 0</span> the agent is short-sighted and only cares about the next reward. With <span class="m">γ</span> close to 1 it plans far ahead. A discount also keeps the sum finite and says "sooner is better".</p>
+
+  <h2>Exploration versus exploitation</h2>
+  <p>The agent must choose between two things. It can <strong>exploit</strong>: do the action that looks best so far. Or it can <strong>explore</strong>: try something else, to find out if it is even better. Pure exploitation can get stuck with a mediocre choice. Pure exploration never uses what it learned. Every RL method needs a balance.</p>
+  <p>The simplest balance is <strong>ε-greedy</strong>: with probability <span class="m">ε</span>, pick a random action. Otherwise pick the best known action. The classic small example is the <strong>multi-armed bandit</strong>: a row of slot machines with different, unknown average payouts. You have a limited number of pulls. Which machines do you try?</p>
+
+  <h3>Figure 1: a bandit</h3>
+  <div class="figure">
+    <div class="row">
+      <canvas id="banArms"></canvas>
+      <canvas id="banCurve"></canvas>
+    </div>
+    <div class="controls">
+      <label>exploration ε <input type="range" id="banEps" min="0" max="1" step="0.01" value="0.1"><output for="banEps"></output></label>
+      <button id="banPlay" class="primary">Pause</button>
+      <button id="banReset">Restart</button>
+      <button id="banNew">New arms</button>
+    </div>
+    <div class="readout-line">pulls: <span class="readout" id="banN"></span> · average reward per pull: <span class="readout" id="banAvg"></span> · best arm would give: <span class="readout" id="banBest"></span></div>
+    <div class="caption"><b>Left:</b> six slot machines. The <span class="chip" style="background:#7ee787"></span>green outline is the true average payout (the agent does not know it). The <span class="chip" style="background:#5fb3ff"></span>blue bar is the agent's estimate from its own pulls. Numbers show how often it pulled each arm. <b>Right:</b> total reward so far (blue), compared with always pulling the best arm (dashed). <b>Try:</b> set ε = 0 and press Restart a few times, or press "New arms". <b>Notice</b> that the agent often locks on to an early lucky arm and never tests the others, so the gap to the dashed line grows steadily. Now try ε = 0.1: the estimates become correct and the agent finds the best arm. Then try ε = 1: it explores forever, so the gap also grows. The best value is in between.</div>
+  </div>
+
+  <h2>Value functions and Q-learning</h2>
+  <p>A good way to plan is to know how good each situation is. The <strong>value</strong> of a state is the return the agent expects from there, if it follows its policy. The <strong>Q-value</strong> <span class="m">Q(s, a)</span> is the expected return if the agent does action <span class="m">a</span> in state <span class="m">s</span>, and then acts well. If we know <span class="m">Q</span> for every state and action, the policy is easy: in each state, take the action with the highest Q.</p>
+  <p>How do we learn <span class="m">Q</span>? We use a recursive fact called the <strong>Bellman equation</strong>. In plain words: <em>the value of an action is the reward you get now, plus the discounted value of the best thing you can do next.</em></p>
+  <div class="math">Q(s, a) = r + γ · max<sub>a′</sub> Q(s′, a′)</div>
+  <p>This simple form is for a world where an action always has the same result. In a random world, the right side is an <em>average</em> over the possible rewards and next states. Q-learning does not need to know this average: each update uses one real sample, and many small updates approximate the average.</p>
+  <p>The <strong>Q-learning</strong> update uses this as a target. After each step, the agent compares its old estimate with the better one it just saw, and moves a little toward it:</p>
+  <div class="math">Q(s, a) ← Q(s, a) + α · [ r + γ · max<sub>a′</sub> Q(s′, a′) − Q(s, a) ]</div>
+  <p>The part in brackets is the <strong>temporal-difference error</strong>: "what I saw" minus "what I expected". The step size <span class="m">α</span> is a learning rate (lesson 2). Information flows <em>backward</em> from the goal. First the cell next to the goal learns that it is good. Then the cell next to that cell learns it, and so on. This is "bootstrapping": the agent improves an estimate by using another estimate.</p>
+  <p>For big problems (video games, images as state) a table is too large. <strong>Deep Q-networks (DQN)</strong> replace the table by a neural network that predicts the Q-values from the state. DeepMind used this to play Atari games from pixels.</p>
+
+  <h3>Figure 2: Q-learning in a gridworld</h3>
+  <p>The agent <span style="color:#ffb454">●</span> starts at the bottom left. It can move up, down, left or right. Each step costs a small penalty (−0.04). The green cell is the goal (+1). The red cells are pits (−1). The dark cells are walls. Each cell shows four small triangles, one for each action. The color of a triangle is the Q-value of that action: <span style="color:#ffb454">orange</span> is good, <span style="color:#5fb3ff">blue</span> is bad. The arrow shows the best action. The dashed green line is the path that the greedy policy would follow now.</p>
+  <div class="figure">
+    <canvas id="gridCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>exploration ε <input type="range" id="gEps" min="0" max="1" step="0.01" value="0.2"><output for="gEps"></output></label>
+      <label>learning rate α <input type="range" id="gAlpha" min="0.05" max="1" step="0.05" value="0.5"><output for="gAlpha"></output></label>
+      <label>discount γ <input type="range" id="gGamma" min="0" max="0.99" step="0.01" value="0.9"><output for="gGamma"></output></label>
+    </div>
+    <div class="controls">
+      <button id="gTrain" class="primary">Train</button>
+      <button id="gStep">One step</button>
+      <button id="gReset">Reset</button>
+    </div>
+    <div class="readout-line">episodes: <span class="readout" id="gEp"></span> · last episode return: <span class="readout" id="gRet"></span> · greedy path: <span class="readout" id="gPath"></span></div>
+    <div class="caption"><b>Try:</b> press Train and watch. At first all values are zero and the agent wanders. When it first reaches the goal, the cell next to the goal turns orange. The color then spreads <em>backward</em>, one cell at a time, along good paths. The pits turn blue and the agent learns to avoid them. <b>Notice</b> what the sliders do. With γ = 0, only cells next to the goal ever learn anything (no planning). With ε = 0 the agent may stick with the first path that worked. With ε = 1 it moves randomly, but Q-learning still learns (it learns about the <em>best</em> policy even while it acts randomly; this is called off-policy learning).</div>
+  </div>
+
+  <h2>Policy gradient: change the policy directly</h2>
+  <p>Q-learning learns values first, and derives a policy from them. <strong>Policy gradient</strong> methods skip the values and train the policy network directly, with gradient ascent (lesson 2) on the expected return. The core idea, in words:</p>
+  <div class="callout intuition">Play some episodes. For each action taken, look at how well the episode went. If it went well, make that action <strong>more likely</strong> in that state. If it went badly, make it <strong>less likely</strong>. Repeat.</div>
+  <p>This is the <strong>REINFORCE</strong> algorithm. The update is the gradient of the log-probability of each action, weighted by the return:</p>
+  <div class="math">∇J ≈ average over episodes of Σₜ ∇ log π(aₜ | sₜ) · ( G − b )</div>
+  <p>The number <span class="m">b</span>, a <strong>baseline</strong>, is subtracted from the return. It makes the weight positive for better-than-usual episodes and negative for worse-than-usual ones. This greatly lowers the noise of the gradient. Compare with supervised learning: there, the "log-probability of the correct label" is the loss (lesson 4). Here, the action that <em>the agent itself</em> chose plays the role of the label, and the reward says how much to trust it.</p>
+  <h3>Actor-critic and PPO</h3>
+  <p>The baseline can be a learned value function. Then there are two networks: the <strong>actor</strong> (the policy) and the <strong>critic</strong> (the value estimate that judges how good a state is). This combination, <strong>actor-critic</strong>, has lower noise than pure REINFORCE. <strong>PPO</strong> (proximal policy optimization) is the most used actor-critic method. It adds one safety rule: the new policy must not move too far from the old one in a single update (the update is "clipped"). Big jumps can destroy a policy that took a long time to learn. PPO is simple, stable, and the standard method behind much of modern RL, including RLHF for LLMs.</p>
+
+  <h2>Model-based RL</h2>
+  <p>Q-learning and policy gradients are <strong>model-free</strong>: they learn what to do by trial and error, without a picture of how the world works. <strong>Model-based</strong> RL also learns a <strong>model of the environment</strong>: a network that predicts the next state and reward from the current state and action. The agent can then <em>plan</em> in its head. It imagines many possible futures, and picks the best action. This uses far fewer real interactions, which matters when each one is costly (a real robot, a real plant). The weak point: a wrong model gives wrong plans, and errors add up over long imagined sequences. AlphaZero plans with the exact rules of the game. MuZero and Dreamer learn their own model.</p>
+
+  <h2>Why RL is hard</h2>
+  <ul>
+    <li><strong>Credit assignment.</strong> A reward may come after thousands of actions. Which action earned it? A chess win comes at the end of 80 moves. The signal for each move is weak and delayed.</li>
+    <li><strong>Sample inefficiency.</strong> RL often needs millions of trial episodes. A human learns a video game in minutes. This is fine in a fast simulator, and a big problem on real hardware.</li>
+    <li><strong>Reward hacking.</strong> The agent maximizes the reward <em>you wrote</em>, not the goal you had in mind. A famous example: a boat-racing agent learned to circle and hit bonus targets forever, and never finished the race. You get exactly what you measure. Writing a good reward is hard.</li>
+    <li><strong>Instability and sensitivity.</strong> The data depends on the policy, and the policy changes during learning. Results vary much between random seeds and small settings.</li>
+    <li><strong>Safety.</strong> Exploration means trying bad actions. That is acceptable in a game, and not acceptable on a real furnace.</li>
+  </ul>
+  <div class="callout warn">If you have <strong>labeled examples</strong> of the right action (for example, logs of expert operators), try supervised learning first (this is called <em>imitation learning</em>). Use RL when the right action is not known, only the outcome is, and you can afford to try things in a simulator.</div>
+
+  <h2>Where RL is used</h2>
+  <ul>
+    <li><strong>Games.</strong> TD-Gammon, Atari DQN, then <strong>AlphaGo</strong> (2016) and <strong>AlphaZero</strong>. AlphaGo combined neural networks (a policy and a value function) with tree search, first learned from human games, then improved by self-play. AlphaZero learned Go, chess and shogi from the rules alone. Games are ideal: a perfect simulator, a clear reward (win or lose), and unlimited play.</li>
+    <li><strong>Robotics.</strong> RL trains walking and manipulation controllers, mostly in simulation. The <strong>sim-to-real gap</strong> is the problem: a policy that is perfect in simulation can fail on a real robot, because friction, delays and sensor noise differ. Common fixes are randomizing the simulation (domain randomization) and fine-tuning on the real machine.</li>
+    <li><strong>Industrial control.</strong> DeepMind reported large cooling-energy savings in Google data centers with an RL-based controller. RL has also been tried for building HVAC, chemical process control and power-grid operation.</li>
+  </ul>
+  <div class="callout industry"><strong>Honest caveat.</strong> In industry, classical control (PID loops, model predictive control) is still the default. It is proven, understood, and certifiable. RL is used when the system is complex, nonlinear, and has a good simulator or a lot of logged data, and when you can add <strong>safety limits</strong>: hard bounds on actions, a fallback controller, and a human who can override. Often the learned policy first runs in "advice mode" and a human approves the actions. Many industrial RL results come from <em>offline RL</em>, which learns from logged data without risky exploration.</div>
+
+  <h2>RL and LLMs</h2>
+  <p>RL is now a standard step in building LLMs. Here the roles are:</p>
+  <table>
+    <tr><th>RL word</th><th>In an LLM</th></tr>
+    <tr><td>Agent / policy</td><td>The LLM itself</td></tr>
+    <tr><td>Action</td><td>Choosing the next token (a whole answer is a sequence of actions)</td></tr>
+    <tr><td>State</td><td>The prompt plus the tokens written so far</td></tr>
+    <tr><td>Reward</td><td>A score for the complete answer (arrives at the end)</td></tr>
+  </table>
+  <ul>
+    <li><strong>RLHF</strong> (reinforcement learning from human feedback). People compare pairs of answers. A <strong>reward model</strong> is trained to predict which answer they prefer. Then the LLM is trained with PPO-like RL to produce answers that get a high reward, with a penalty that keeps it close to the original model. This is a large part of why chat models act as helpful assistants, and do not only continue text (instruction tuning, lesson 13, does much of the rest). Reward hacking happens here too: the model may learn to flatter the reward model. DPO, a simpler alternative, and the full details are in lesson 13.</li>
+    <li><strong>RL with verifiable rewards.</strong> For math, code and logic, the reward needs no human. A program can check the final answer or run the unit tests. The model writes a long chain of thought, and gets reward 1 if the answer is right, 0 if not. Training on this signal makes "reasoning" models better at long step-by-step thinking. The reward is sparse and comes at the end, so credit assignment is the hard part. Methods such as GRPO sample several answers to the same prompt, and use the average reward of the group as the baseline.</li>
+  </ul>
+  <div class="callout llm">Pretraining gives the LLM what is <em>likely</em> to be written. RL gives it a push toward what is <em>rewarded</em>. The first uses a plentiful, dense signal (every token). The second uses a rare, costly signal (a score per answer), so it is used after pretraining, in smaller amounts.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>RL learns from <strong>reward</strong> after actions, with no correct answers given. The agent follows a <strong>policy</strong> and tries to maximize the discounted <strong>return</strong>.</li>
+      <li>The agent must balance <strong>exploration</strong> and <strong>exploitation</strong> (for example ε-greedy).</li>
+      <li><strong>Q-learning</strong> learns the value of each action, by moving each estimate toward "reward now + discounted best value next". Values spread backward from the goal.</li>
+      <li><strong>Policy gradient</strong> (REINFORCE) makes good actions more likely. <strong>Actor-critic</strong> and <strong>PPO</strong> make this stable. <strong>Model-based</strong> RL learns a model and plans.</li>
+      <li>RL is hard: credit assignment, many trials, reward hacking, and safety. Industry uses it with simulators, safety limits and often offline data.</li>
+      <li>LLMs use RL for <strong>RLHF</strong> and for <strong>verifiable-reward</strong> reasoning training (lesson 13 has details).</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: a 6-armed bandit with epsilon-greedy.
+ * Purpose: make exploration vs exploitation visible. With eps=0 the agent
+ * commits to whichever arm paid off first; with eps=1 it never exploits.
+ * Rewards are Gaussian (sd 0.5) around each arm's true mean, so single
+ * pulls are noisy and the agent must AVERAGE to find out. Estimates use the
+ * incremental mean:  Q <- Q + (r - Q) / n   (no need to store old rewards).
+ * Initial estimates are 0, below every true mean, on purpose: a greedy
+ * agent then sticks with the first arm that gives any positive reward.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, loop, C } = ML;
+  const cArms = document.getElementById("banArms"), cCurve = document.getElementById("banCurve");
+  const rand = rng(77);
+  const K = 6;
+  let means, est, cnt, total, hist, t, eps = 0.1, playing = true, acc = 0, seed = 3;
+
+  function newArms() {
+    // Arm means between 0.2 and 1.4; the best arm is NOT the highest-index one.
+    const r = rng(seed * 101);
+    means = Array.from({ length: K }, () => 0.2 + 1.2 * r());
+    restart();
+  }
+  function restart() {
+    est = new Array(K).fill(0); cnt = new Array(K).fill(0);
+    total = 0; t = 0; hist = [0];
+  }
+  const best = () => Math.max(...means);
+
+  function pull() {
+    let a;
+    if (rand() < eps) a = Math.floor(rand() * K);
+    else { a = 0; for (let i = 1; i < K; i++) if (est[i] > est[a]) a = i; }   // greedy; ties -> lowest index
+    const r = means[a] + 0.5 * rand.normal();
+    cnt[a]++; est[a] += (r - est[a]) / cnt[a];
+    total += r; t++; hist.push(total);
+  }
+
+  const sA = setupCanvas(cArms, draw), sC = setupCanvas(cCurve, draw);
+  function draw() {
+    // ---- left: bars
+    let p = new Plot(sA, 0, K, 0, 1.8, 34);
+    p.clear(); p.axes("arm", "value", false);
+    let c = p.ctx;
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "right"; c.textBaseline = "middle";
+    for (const v of [0, 0.5, 1, 1.5]) c.fillText(String(v), p.left - 5, p.Y(v));
+    const bw = (p.right - p.left) / K;
+    for (let i = 0; i < K; i++) {
+      const x0 = p.left + i * bw + bw * 0.18, w = bw * 0.64;
+      c.fillStyle = C.blue; c.fillRect(x0, p.Y(Math.max(0, est[i])), w, p.Y(0) - p.Y(Math.max(0, est[i])));
+      c.strokeStyle = C.green; c.lineWidth = 2.5; c.strokeRect(x0 - 2, p.Y(means[i]), w + 4, p.Y(0) - p.Y(means[i]));
+      c.fillStyle = C.text; c.textAlign = "center"; c.textBaseline = "top";
+      c.fillText(`${i + 1}`, x0 + w / 2, p.bottom + 4);
+      c.fillStyle = C.dim; c.textBaseline = "bottom";
+      c.fillText(`${cnt[i]}×`, x0 + w / 2, p.Y(Math.max(est[i], means[i])) - 4);
+    }
+
+    // ---- right: cumulative reward vs always-best-arm line
+    const xmax = Math.max(100, t);
+    p = new Plot(sC, 0, xmax, 0, Math.max(10, best() * xmax * 1.05), 44);
+    p.clear(); p.axes("pulls", "total reward", false);
+    c = p.ctx;
+    // Own tick labels: the default formatter prints 1000 as "1e+3", which is hard to read.
+    c.fillStyle = C.dim; c.font = "11px system-ui";
+    c.textAlign = "center"; c.textBaseline = "top";
+    for (const v of ML.niceTicks(0, xmax, 6)) c.fillText(v.toLocaleString("en-US"), p.X(v), p.bottom + 4);
+    c.textAlign = "right"; c.textBaseline = "middle";
+    for (const v of ML.niceTicks(p.ymin, p.ymax, 5)) c.fillText(v.toLocaleString("en-US"), p.left - 5, p.Y(v));
+    c.setLineDash([5, 4]); p.line([0, xmax], [0, best() * xmax], C.green, 1.8); c.setLineDash([]);
+    // Draw at most 400 points of the history (long runs would waste time).
+    const stp = Math.max(1, Math.floor(hist.length / 400));
+    const xs = [], ys = [];
+    for (let i = 0; i < hist.length; i += stp) { xs.push(i); ys.push(hist[i]); }
+    xs.push(hist.length - 1); ys.push(hist[hist.length - 1]);
+    p.line(xs, ys, C.blue, 2.5);
+
+    document.getElementById("banN").textContent = t;
+    document.getElementById("banAvg").textContent = t ? (total / t).toFixed(2) : "–";
+    document.getElementById("banBest").textContent = best().toFixed(2);
+  }
+
+  slider("banEps", (v) => { eps = v; }, (v) => v.toFixed(2));
+  const btn = document.getElementById("banPlay");
+  btn.onclick = () => { playing = !playing; btn.textContent = playing ? "Pause" : "Play"; };
+  document.getElementById("banReset").onclick = () => { restart(); draw(); };
+  document.getElementById("banNew").onclick = () => { seed++; newArms(); draw(); };
+  // 2 pulls per frame (~120/s): slow enough to watch, fast enough to see a trend in seconds.
+  loop(cArms, () => { if (!playing) return; if (t < 3000) { pull(); pull(); } draw(); });
+  newArms(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: tabular Q-learning in a small gridworld.
+ * Purpose: show how value information spreads backward from the goal and
+ * how epsilon / alpha / gamma change learning. The update is exactly the
+ * formula in the text:
+ *     Q(s,a) += alpha * ( r + gamma * max_a' Q(s',a') - Q(s,a) )
+ * with max_a' Q = 0 when s' is terminal (no future after the episode ends).
+ * Dynamics are deterministic, so the behaviour is easy to follow.
+ */
+(function () {
+  const { setupCanvas, rng, slider, loop, C, mix, clamp } = ML;
+  const canvas = document.getElementById("gridCanvas");
+  const rand = rng(2024);
+  // Map: . free, # wall, G goal, P pit, S start. Row 0 is the top row.
+  const MAP = [
+    "......G",
+    ".##.#.P",
+    "....#..",
+    ".#P....",
+    "S...#..",
+  ];
+  const R = MAP.length, W = MAP[0].length;
+  const ACT = [[-1, 0], [0, 1], [1, 0], [0, -1]];       // up, right, down, left
+  const STEP_COST = -0.04, GOAL = 1, PIT = -1, MAX_STEPS = 80;
+  let start = [0, 0];
+  for (let r = 0; r < R; r++) for (let c = 0; c < W; c++) if (MAP[r][c] === "S") start = [r, c];
+  const cell = (r, c) => MAP[r][c];
+
+  let Q, pos, steps, episodes, lastRet, ret, eps = 0.2, alpha = 0.5, gamma = 0.9, training = false;
+
+  function reset() {
+    Q = Array.from({ length: R }, () => Array.from({ length: W }, () => [0, 0, 0, 0]));
+    episodes = 0; lastRet = null; newEpisode();
+  }
+  function newEpisode() { pos = start.slice(); steps = 0; ret = 0; }
+
+  /** Environment: returns next position, reward, done. Moving into a wall or the edge = stay put. */
+  function env(p, a) {
+    let r = p[0] + ACT[a][0], c = p[1] + ACT[a][1];
+    if (r < 0 || r >= R || c < 0 || c >= W || cell(r, c) === "#") { r = p[0]; c = p[1]; }
+    const ch = cell(r, c);
+    if (ch === "G") return { s: [r, c], rew: GOAL, done: true };
+    if (ch === "P") return { s: [r, c], rew: PIT, done: true };
+    return { s: [r, c], rew: STEP_COST, done: false };
+  }
+  const argmax = (q) => { let b = 0; for (let i = 1; i < 4; i++) if (q[i] > q[b]) b = i; return b; };
+
+  function agentStep() {
+    const q = Q[pos[0]][pos[1]];
+    // epsilon-greedy: explore with probability eps
+    const a = rand() < eps ? Math.floor(rand() * 4) : argmax(q);
+    const e = env(pos, a);
+    const next = e.done ? 0 : Math.max(...Q[e.s[0]][e.s[1]]);
+    q[a] += alpha * (e.rew + gamma * next - q[a]);          // the Q-learning update
+    ret += e.rew; pos = e.s; steps++;
+    if (e.done || steps >= MAX_STEPS) { lastRet = ret; episodes++; newEpisode(); }
+  }
+
+  /** Greedy path from the start; stops at a terminal cell, a loop, or 40 steps. */
+  function greedyPath() {
+    const path = [start.slice()], seen = new Set([start.join(",")]);
+    let p = start.slice(), outcome = "no path yet";
+    for (let i = 0; i < 40; i++) {
+      const q = Q[p[0]][p[1]];
+      if (q.every((v) => v === 0)) break;                     // nothing learned here yet
+      const e = env(p, argmax(q));
+      path.push(e.s);
+      if (e.done) { outcome = cell(e.s[0], e.s[1]) === "G" ? `reaches goal in ${path.length - 1} steps` : "falls in a pit"; break; }
+      const key = e.s.join(",");
+      if (seen.has(key)) { outcome = "loops"; break; }
+      seen.add(key); p = e.s;
+    }
+    return { path, outcome };
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    const cs = Math.floor(Math.min((st.w - 20) / W, (st.h - 20) / R));
+    const x0 = Math.round((st.w - cs * W) / 2), y0 = Math.round((st.h - cs * R) / 2);
+    // Colour scale for Q: fixed range [-1, 1] so colours mean the same thing all the time.
+    const qcol = (v) => {
+      const t = clamp(v, -1, 1);
+      return t >= 0 ? mix("#1b212c", "#ffb454", Math.pow(t, 0.7)) : mix("#1b212c", "#5fb3ff", Math.pow(-t, 0.7));
+    };
+    for (let r = 0; r < R; r++) for (let q = 0; q < W; q++) {
+      const x = x0 + q * cs, y = y0 + r * cs, ch = cell(r, q);
+      if (ch === "#") { c.fillStyle = "#07090d"; c.fillRect(x, y, cs - 2, cs - 2); continue; }
+      if (ch === "G" || ch === "P") {
+        c.fillStyle = ch === "G" ? "#2d6a3a" : "#7a2c2c"; c.fillRect(x, y, cs - 2, cs - 2);
+        c.fillStyle = "#fff"; c.font = `bold ${cs * 0.28}px system-ui`; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText(ch === "G" ? "+1" : "−1", x + cs / 2 - 1, y + cs / 2 - 1);
+        continue;
+      }
+      // Four triangles, one per action, coloured by Q(s,a). Apex at the cell centre.
+      const cx = x + cs / 2 - 1, cy = y + cs / 2 - 1, m = cs - 2, qv = Q[r][q];
+      const tri = [
+        [[x, y], [x + m, y]],            // up: top edge
+        [[x + m, y], [x + m, y + m]],    // right
+        [[x + m, y + m], [x, y + m]],    // down
+        [[x, y + m], [x, y]],            // left
+      ];
+      for (let a = 0; a < 4; a++) {
+        c.fillStyle = qcol(qv[a]);
+        c.beginPath(); c.moveTo(cx, cy); c.lineTo(tri[a][0][0], tri[a][0][1]); c.lineTo(tri[a][1][0], tri[a][1][1]); c.closePath(); c.fill();
+      }
+      c.strokeStyle = "#0f1218"; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + m, y + m); c.moveTo(x + m, y); c.lineTo(x, y + m); c.stroke();
+      // arrow for the best action (only where something was learned)
+      if (qv.some((v) => v !== 0)) {
+        const a = argmax(qv), d = ACT[a], L = cs * 0.2;
+        const ax = cx + d[1] * L, ay = cy + d[0] * L;
+        c.strokeStyle = "#fff"; c.fillStyle = "#fff"; c.lineWidth = 2;
+        c.beginPath(); c.moveTo(cx - d[1] * L * 0.6, cy - d[0] * L * 0.6); c.lineTo(ax, ay); c.stroke();
+        const px = -d[0], py = d[1];
+        c.beginPath(); c.moveTo(ax + d[1] * 5, ay + d[0] * 5); c.lineTo(ax - d[1] * 2 + px * 5, ay - d[0] * 2 + py * 5); c.lineTo(ax - d[1] * 2 - px * 5, ay - d[0] * 2 - py * 5); c.closePath(); c.fill();
+      }
+      if (ch === "S") { c.fillStyle = "#fff"; c.font = `bold ${cs * 0.18}px system-ui`; c.textAlign = "left"; c.textBaseline = "top"; c.fillText("START", x + 4, y + 3); }
+    }
+    // Greedy path (dashed green) through cell centres.
+    const gp = greedyPath();
+    c.strokeStyle = C.green; c.lineWidth = 3; c.setLineDash([7, 5]);
+    c.beginPath();
+    gp.path.forEach((p, i) => { const X = x0 + p[1] * cs + cs / 2 - 1, Y = y0 + p[0] * cs + cs / 2 - 1; i ? c.lineTo(X, Y) : c.moveTo(X, Y); });
+    c.stroke(); c.setLineDash([]);
+    // Agent.
+    const ax = x0 + pos[1] * cs + cs / 2 - 1, ay = y0 + pos[0] * cs + cs / 2 - 1;
+    c.fillStyle = C.orange; c.strokeStyle = "#fff"; c.lineWidth = 2.5;
+    c.beginPath(); c.arc(ax, ay, cs * 0.17, 0, 7); c.fill(); c.stroke();
+
+    document.getElementById("gEp").textContent = episodes;
+    document.getElementById("gRet").textContent = lastRet === null ? "–" : (Math.abs(lastRet) < 0.005 ? 0 : lastRet).toFixed(2);
+    document.getElementById("gPath").textContent = gp.outcome;
+  }
+
+  slider("gEps", (v) => { eps = v; }, (v) => v.toFixed(2));
+  slider("gAlpha", (v) => { alpha = v; }, (v) => v.toFixed(2));
+  slider("gGamma", (v) => { gamma = v; }, (v) => v.toFixed(2));
+  const tb = document.getElementById("gTrain");
+  tb.onclick = () => { training = !training; tb.textContent = training ? "Pause" : "Train"; };
+  document.getElementById("gStep").onclick = () => { training = false; tb.textContent = "Train"; agentStep(); draw(); };
+  document.getElementById("gReset").onclick = () => { reset(); draw(); };
+  // 4 environment steps per frame: ~25 episodes/s once paths are short. Visible but quick.
+  loop(canvas, () => { if (!training) return; for (let i = 0; i < 4; i++) agentStep(); draw(); });
+  reset(); draw();
+})();
+</script>
+</body>
+</html>

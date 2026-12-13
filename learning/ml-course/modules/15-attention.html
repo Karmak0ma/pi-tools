@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>15 · Attention and the transformer block</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+  <style>
+    /* Small numeric tables for the 3-token worked example. */
+    table.ex td, table.ex th { text-align: center; font-family: var(--mono); font-size: .9em; }
+    table.ex td.l { text-align: left; font-family: var(--font); }
+  </style>
+</head>
+<body data-module="15">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Attention and the transformer block</h1>
+  <p class="subtitle">Queries, keys and values, multi-head attention, the causal mask, MLP and MoE.</p>
+
+  <h2>Where we are</h2>
+  <p>Lesson 7 gave the short version: in a transformer, every token can look at every other token. Lesson 14 showed how text becomes one vector per token, and how those vectors live in a shared <em>residual stream</em>. This lesson opens the box in the middle. We build attention from one idea, then assemble the full block, then count its parameters.</p>
+  <p>We use one running example, a Llama-style 8B model: model width <span class="m">d</span> = 4096, 32 layers, 32 query heads, 8 key/value heads, head dimension 128, MLP width 14336.</p>
+
+  <h2>Attention is a soft dictionary lookup</h2>
+  <p>A normal dictionary (hash map) stores <strong>key → value</strong> pairs. You give a <strong>query</strong>. The dictionary finds the key that equals the query. It returns that key's value. The match is all-or-nothing.</p>
+  <p>Attention is the same idea, with a soft match. The query is compared to <em>all</em> keys. Each comparison gives a number: how well does this key match? The numbers become weights that sum to 1. The result is a <strong>weighted mix of all values</strong>. A key that matches well contributes a lot. A key that matches poorly contributes almost nothing.</p>
+  <div class="callout intuition">Think of a library. Each book has a <strong>label</strong> on its spine (the key: "what I contain") and its <strong>content</strong> (the value: "what I pass on if you read me"). You walk in with a <strong>question</strong> (the query: "what am I looking for?"). You compare your question with every label. Then you read all books, but you give more attention to the books whose label matched best. You leave with one blended summary.</div>
+  <p>In a transformer, <strong>every token plays all three roles</strong>. Each token publishes a key and a value. Each token also asks a query. Take the sentence "The animal didn't cross the street because it was tired". When the model processes the word "it", the query of "it" asks "which earlier thing am I?". The key of "animal" says "I am an animate noun". The two match. So "it" receives a large part of the value of "animal". That value carries information about "animal" into the vector of "it".</p>
+  <div class="callout key">The query, key and value are not stored facts. They are three <strong>different linear views</strong> of the same token vector. The model learns three matrices that decide what each token asks, what it advertises and what it passes on.</div>
+
+  <h2>The formulas</h2>
+  <p>Let <span class="m">X</span> be the matrix of input vectors, one row per token. Its shape is <span class="m">n × d</span> (<span class="m">n</span> tokens, width <span class="m">d</span>). Three learned matrices project it:</p>
+  <div class="math">Q = X W<sub>Q</sub>     K = X W<sub>K</sub>     V = X W<sub>V</sub></div>
+  <p>Here <span class="m">W<sub>Q</sub></span> and <span class="m">W<sub>K</sub></span> have shape <span class="m">d × d<sub>k</sub></span>, and <span class="m">W<sub>V</sub></span> has shape <span class="m">d × d<sub>v</sub></span>. Then:</p>
+  <div class="math">scores = Q Kᵀ / √d<sub>k</sub>   (n × n)<br>weights = softmax( scores )   (softmax on each row)<br>output = weights · V   (n × d<sub>v</sub>)</div>
+  <p>Step by step:</p>
+  <ol>
+    <li><span class="m">Q Kᵀ</span> gives one number for every (query token, key token) pair. Each number is a dot product. A large dot product means "these two vectors point the same way".</li>
+    <li>Divide by <span class="m">√d<sub>k</sub></span> (explained next).</li>
+    <li><strong>Softmax</strong> on each row (lesson 4) turns the row of scores into positive weights that sum to 1. Row <span class="m">i</span> says how token <span class="m">i</span> splits its attention.</li>
+    <li>Multiply the weights by <span class="m">V</span>. Row <span class="m">i</span> of the output is the weighted average of all value vectors.</li>
+  </ol>
+
+  <h3>Why divide by √d<sub>k</sub>?</h3>
+  <p>Suppose the entries of <span class="m">q</span> and <span class="m">k</span> are independent, with mean 0 and variance 1. The dot product is a sum of <span class="m">d<sub>k</sub></span> products. Each product has variance 1. So the sum has variance <span class="m">d<sub>k</sub></span>, and a typical size of <span class="m">√d<sub>k</sub></span>. With <span class="m">d<sub>k</sub></span> = 128, raw scores are around ±11.</p>
+  <p>Softmax of numbers that far apart is almost one-hot. One weight is near 1 and the rest are near 0. Then the gradient through the softmax is almost zero (the softmax is <em>saturated</em>), and learning stalls. Dividing by <span class="m">√d<sub>k</sub></span> brings the score variance back to about 1, whatever the head size is. Figure 1 shows the effect.</p>
+
+  <h2>Figure 1: an attention calculator</h2>
+  <p>The sentence has 10 tokens. Each token has a <strong>hand-made 2-number query, key and value</strong>. These are toy numbers, NOT learned by a real model. We designed them so that the query of "it" matches "animal" best and "street" second best. Click a token to make it the query. The arcs show how much attention it pays to each other token. The bars show the softmax weights. The orange dot in the small plane is the weighted sum of the values.</p>
+  <p>The two controls on the figure copy what happens in a real model. The slider "pretend d<sub>k</sub>" multiplies the raw scores by <span class="m">√(d<sub>k</sub>/2)</span>. This mimics a bigger head: with more dimensions of the same size, dot products grow like <span class="m">√d<sub>k</sub></span>. The checkbox applies the <span class="m">1/√d<sub>k</sub></span> fix.</p>
+
+  <div class="figure">
+    <canvas id="calcCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>pretend d<sub>k</sub> <input type="range" id="calcDk" min="0" max="4" step="1" value="0"><output for="calcDk"></output></label>
+      <label><input type="checkbox" id="calcScale" checked> divide scores by √d<sub>k</sub></label>
+      <span class="readout-line" id="calcOut" style="margin:0"></span>
+    </div>
+    <div class="caption">Toy 2D vectors, hand-designed. This figure shows <b>all</b> tokens, also the ones after the query, to keep the idea simple. A decoder LLM hides the later tokens with the causal mask (next figure). <b>Try:</b> click "it". Then raise the slider to 512 with the checkbox <i>off</i>. <b>Notice:</b> the weights collapse onto one token (saturation). Turn the checkbox <i>on</i>: the pattern returns to the same shape for every d<sub>k</sub>. Click other tokens to see that each one asks a different question.</div>
+  </div>
+
+  <h2>A tiny example by hand</h2>
+  <p>Three tokens, <span class="m">d<sub>k</sub></span> = 2, with the <strong>causal mask</strong> (explained below: a token may only look at itself and earlier tokens). We skip <span class="m">W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub></span> and give <span class="m">Q, K, V</span> directly:</p>
+  <div class="math">Q = [[1, 0], [0, 1], [1, 1]]   K = [[1, 0], [0, 2], [1, 1]]   V = [[1, 0], [0, 1], [2, 2]]</div>
+  <p><strong>Step 1.</strong> Raw scores <span class="m">Q Kᵀ</span>. Entry (i, j) is the dot product of query i and key j. Example: query 3 · key 2 = 1·0 + 1·2 = 2.</p>
+  <table class="ex">
+    <tr><th></th><th>key 1</th><th>key 2</th><th>key 3</th></tr>
+    <tr><td class="l">query 1</td><td>1</td><td>0</td><td>1</td></tr>
+    <tr><td class="l">query 2</td><td>0</td><td>2</td><td>1</td></tr>
+    <tr><td class="l">query 3</td><td>1</td><td>2</td><td>2</td></tr>
+  </table>
+  <p><strong>Step 2.</strong> Divide by <span class="m">√2 ≈ 1.414</span>. Then <strong>mask</strong>: set the entries above the diagonal to −∞. Then softmax on each row. Since e<sup>−∞</sup> = 0, masked entries get weight exactly 0.</p>
+  <table class="ex">
+    <tr><th></th><th>scaled and masked</th><th>weights (softmax)</th></tr>
+    <tr><td class="l">query 1</td><td>[0.707, −∞, −∞]</td><td>[1, 0, 0]</td></tr>
+    <tr><td class="l">query 2</td><td>[0, 1.414, −∞]</td><td>[0.196, 0.804, 0]</td></tr>
+    <tr><td class="l">query 3</td><td>[0.707, 1.414, 1.414]</td><td>[0.198, 0.401, 0.401]</td></tr>
+  </table>
+  <p>Check row 3: e<sup>0.707</sup> = 2.03 and e<sup>1.414</sup> = 4.11. The sum is 2.03 + 4.11 + 4.11 = 10.25. So the weights are 0.198, 0.401, 0.401.</p>
+  <p><strong>Step 3.</strong> Output = weights · <span class="m">V</span>. Row 3: 0.198·(1, 0) + 0.401·(0, 1) + 0.401·(2, 2) = (1.000, 1.203).</p>
+  <table class="ex">
+    <tr><th></th><th>output</th></tr>
+    <tr><td class="l">token 1</td><td>(1, 0)  — only itself</td></tr>
+    <tr><td class="l">token 2</td><td>(0.196, 0.804)</td></tr>
+    <tr><td class="l">token 3</td><td>(1.000, 1.203)</td></tr>
+  </table>
+  <p>Token 1 has no earlier token, so it can only copy its own value. Token 3 blends all three values. This is the whole mechanism. Everything else in this lesson is bookkeeping around it.</p>
+
+  <h2>The causal mask</h2>
+  <p>An LLM predicts the next token. At training time, we have the whole text. We want to train <strong>all positions at once</strong>: position 1 predicts token 2, position 2 predicts token 3, and so on. This is much faster than predicting one token at a time. It has one danger. If position 2 could <em>see</em> token 3, it could copy the answer. The loss would drop to zero and the model would learn nothing.</p>
+  <p>The <strong>causal mask</strong> prevents this. Before the softmax, we set every score where the key is <em>after</em> the query to −∞. The attention matrix becomes lower-triangular. Position <span class="m">i</span> sees only positions ≤ <span class="m">i</span>. During training, one forward pass gives <span class="m">n</span> valid next-token predictions, each one blind to its own future. The loss is the average cross-entropy over all of them (lesson 4).</p>
+  <div class="callout key">The mask is why the same network works for training (all positions in parallel) and for generation (one new token at a time). A token's vector never depends on tokens after it. At generation time we can store the old keys and values and reuse them. That is the KV cache (lesson 16).</div>
+  <p>Encoder models such as BERT use <em>no</em> mask. Every token sees every other token, in both directions. They suit tasks that read a full text (classification, search embeddings in lesson 17) but they cannot generate text token by token.</p>
+
+  <h2>Multi-head attention</h2>
+  <p>One attention head makes one softmax per query. That is a single "pointer": the token can spread its attention, but only in one pattern. Language needs many relations at once. A verb needs its subject. A pronoun needs its noun. A closing bracket needs its opening bracket. The previous token matters for grammar.</p>
+  <p><strong>Multi-head attention</strong> runs <span class="m">h</span> heads in parallel. Each head has its own <span class="m">W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub></span>, projecting into a smaller space of size <span class="m">d<sub>head</sub></span>. Each head computes its own attention pattern. The head outputs are concatenated and mixed by one more matrix <span class="m">W<sub>O</sub></span>:</p>
+  <div class="math">head<sub>i</sub> = Attention( X W<sub>Q,i</sub> , X W<sub>K,i</sub> , X W<sub>V,i</sub> )<br>MHA(X) = Concat( head<sub>1</sub>, …, head<sub>h</sub> ) · W<sub>O</sub></div>
+  <h3>Shapes in our 8B model</h3>
+  <table>
+    <tr><th>Object</th><th>Shape</th><th>Comment</th></tr>
+    <tr><td><span class="m">X</span></td><td>n × 4096</td><td>one row per token</td></tr>
+    <tr><td><span class="m">W<sub>Q</sub></span></td><td>4096 × 4096</td><td>32 query heads × 128 dims each</td></tr>
+    <tr><td><span class="m">W<sub>K</sub>, W<sub>V</sub></span></td><td>4096 × 1024 each</td><td>only 8 key/value heads × 128 dims</td></tr>
+    <tr><td>scores, one head</td><td>n × n</td><td>32 of these per layer</td></tr>
+    <tr><td>Concat of heads</td><td>n × 4096</td><td>32 heads × 128</td></tr>
+    <tr><td><span class="m">W<sub>O</sub></span></td><td>4096 × 4096</td><td>mixes the heads, back to width <span class="m">d</span></td></tr>
+  </table>
+  <p>Notice the total width: heads × head dim = 32 × 128 = 4096 = <span class="m">d</span>. Splitting into heads does not add width. It splits the same budget into parallel subspaces.</p>
+  <p>The model has 8 key/value heads for 32 query heads. This is <strong>grouped-query attention (GQA)</strong>. Four query heads share one key/value head. Why? At generation time, every key and value of the past is stored in memory (the KV cache, lesson 16). With GQA, this cache is 4 times smaller. Quality drops very little. The extreme case, one KV head for all, is called multi-query attention (MQA).</p>
+
+  <h2>Figure 2: attention patterns of several heads</h2>
+  <p>Below, the matrix has one row per query token and one column per key token. A bright cell means "this row pays much attention to this column". Each row sums to 1. We built three <strong>toy heads</strong> from simple rules, plus the average. They are NOT trained heads. They mimic patterns that people have actually found in real models: a head that looks at the previous token, a head that always looks at the first token, and a head that looks at earlier copies of the same word.</p>
+
+  <div class="figure">
+    <canvas id="headCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>Head
+        <select id="headSel">
+          <option value="prev">previous-token head</option>
+          <option value="first">first-token head</option>
+          <option value="same">same-word head</option>
+          <option value="avg">average of the three</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="headMask" checked> causal mask</label>
+      <span class="readout-line" id="headOut" style="margin:0">Hover over a cell.</span>
+    </div>
+    <div class="caption">Toy heads built from rules, with a little seeded noise. <b>Try:</b> switch heads, then turn the causal mask off. <b>Notice:</b> with the mask, the upper triangle is empty. Row 1 has one allowed cell, so it is always 1. Without the mask, the same-word head also looks forward at later copies of "the" and "cat". The previous-token head draws a clean diagonal. The first-token head draws a bright column: many models use the first token as a "parking place" when nothing else is relevant.</div>
+  </div>
+
+  <h2>The cost: quadratic in sequence length</h2>
+  <p>The score matrix has <span class="m">n × n</span> entries per head. The work to compute it, and to apply it to <span class="m">V</span>, grows with <span class="m">n²</span>. Per layer, this part costs about <span class="m">4 · n² · d</span> multiply-adds (two matrix products, each <span class="m">2 n² d</span> FLOPs, summed over heads). Doubling the text length makes this part 4 times more costly.</p>
+  <p>For comparison, the projections and the MLP cost about <span class="m">24 · n · d²</span> FLOPs per layer (this is 2 × the weights per layer × the n tokens). The two parts are equal when <span class="m">n ≈ 6d</span>. For <span class="m">d</span> = 4096 this is around 24,000 tokens. Below that, the weights dominate. Above that, attention dominates. This is why long context is expensive.</p>
+  <p>There is also a memory problem. At <span class="m">n</span> = 8192, one head has 67 million scores. With 32 heads, one layer has 2.1 billion scores. Written out in 16-bit numbers, that is about 4 GB per layer.</p>
+  <h3>FlashAttention, in one paragraph</h3>
+  <p>FlashAttention computes <strong>exactly the same result</strong>. It changes only <em>where the data lives</em>. A GPU has a large but slow main memory (HBM) and a small but very fast on-chip memory (SRAM). Naive attention writes the full <span class="m">n × n</span> matrix to HBM and reads it back. FlashAttention cuts <span class="m">Q, K, V</span> into tiles. It loads one tile at a time into SRAM. It keeps a running softmax (the "online softmax" trick) so it never needs the whole row at once. The big matrix is never stored. The arithmetic is the same, but memory traffic falls a lot. So it runs several times faster and memory use grows only linearly with <span class="m">n</span>.</p>
+  <div class="callout industry">Attention is often limited by memory traffic, not by arithmetic. Many "speed-up" tricks in production (FlashAttention, GQA, the KV cache, paged memory) reduce data movement. They do not reduce the number of multiplications.</div>
+
+  <h2>The full transformer block</h2>
+  <p>Attention alone is not a layer. A modern decoder block has two <strong>sub-layers</strong>, each wrapped in a normalization and a residual connection:</p>
+  <div class="math">x′ = x + Attention( Norm( x ) )<br>x″ = x′ + MLP( Norm( x′ ) )</div>
+  <p>The model stacks 32 of these blocks (in our example). Let us go through each piece.</p>
+  <ul>
+    <li><strong>Residual add.</strong> The sub-layer output is <em>added</em> to the stream, not substituted. This is the residual stream from lesson 14. It gives gradients a direct path to early layers (lesson 7, ResNet) and lets each layer make a small edit.</li>
+    <li><strong>Normalization.</strong> Without it, the size of the stream can grow with depth and training becomes unstable. <strong>RMSNorm</strong> rescales each token's vector to unit root-mean-square, then multiplies by a learned gain per dimension:
+      <div class="math">RMSNorm(x) = g ⊙ x / √( mean(x²) + ε )</div>
+      It is a cheaper variant of LayerNorm: it does not subtract the mean.</li>
+    <li><strong>Pre-norm.</strong> The norm sits <em>inside</em> the branch, before the sub-layer (as in the formula above). The stream itself is never normalized. This keeps the identity path clean. Early transformers put the norm after the add (post-norm). Deep post-norm models are harder to train, so almost all modern LLMs use pre-norm.</li>
+  </ul>
+
+  <h2>Figure 3: one block, step by step</h2>
+  <p>The left vertical line is the residual stream. Time goes up. Each sub-layer takes a <em>copy</em> from the stream, processes it, and adds the result back. Press <em>Next step</em> to move through the six steps. The right side explains each step.</p>
+  <div class="figure">
+    <canvas id="blockCanvas" class="tall"></canvas>
+    <div class="controls">
+      <button class="primary" id="blockNext">Next step</button>
+      <button id="blockPlay">Auto-play</button>
+      <button id="blockReset">Reset</button>
+    </div>
+    <div class="caption">Schematic of a Llama-style block with pre-norm. <b>Try:</b> step through slowly. <b>Notice:</b> the stream (left) is never replaced. It only grows by additions. Attention is the only step that moves information <i>between</i> tokens. Everything else works on each token separately.</div>
+  </div>
+
+  <h2>The MLP: where each token thinks alone</h2>
+  <p>After attention has mixed information between tokens, the <strong>MLP</strong> processes each token's vector on its own. It uses the same weights for every position and never looks at other tokens. Modern LLMs use a gated variant called <strong>SwiGLU</strong>:</p>
+  <div class="math">MLP(x) = W<sub>down</sub> · ( SiLU( x W<sub>gate</sub> ) ⊙ ( x W<sub>up</sub> ) )</div>
+  <p>The input is projected up to a wider space <span class="m">d<sub>ff</sub></span>, in two parallel ways. One path (the gate, passed through the smooth non-linearity SiLU) decides how much of the other path (up) is let through, unit by unit. Then <span class="m">W<sub>down</sub></span> projects back to width <span class="m">d</span>. In our 8B model: 4096 → 14336 → 4096.</p>
+  <p><strong>What is it for?</strong> A popular view (from analysis papers such as "Transformer feed-forward layers are key-value memories") reads the MLP as a memory. Each hidden unit has an input weight vector (a "key") that detects a pattern in the stream. Its output weight vector (a "value") writes something into the stream when the pattern is present. Many facts ("the capital of France is Paris") seem to be stored this way. Treat this as a useful picture and not a proven law. Facts are spread over many units and layers.</p>
+  <p>Attention routes information. The MLP transforms and recalls it. Both are needed.</p>
+
+  <h3>Where the parameters live</h3>
+  <p>Per layer, with <span class="m">d</span> the model width:</p>
+  <ul>
+    <li><strong>Attention</strong> (full multi-head): four <span class="m">d × d</span> matrices (<span class="m">W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub>, W<sub>O</sub></span>), about <strong>4d²</strong>. With GQA, <span class="m">W<sub>K</sub></span> and <span class="m">W<sub>V</sub></span> are smaller, so it is a bit less.</li>
+    <li><strong>MLP, classic</strong> (two matrices, hidden width 4d): <strong>8d²</strong>.</li>
+    <li><strong>MLP, SwiGLU</strong> (three matrices, <span class="m">d × d<sub>ff</sub></span> each): <strong>3 · d · d<sub>ff</sub></strong>. With <span class="m">d<sub>ff</sub> ≈ (8/3) d</span> this equals 8d² too. Llama 3 8B uses <span class="m">d<sub>ff</sub></span> = 14336 = 3.5d.</li>
+  </ul>
+  <p>So the MLP holds most of the parameters of a block. For our 8B model (with GQA, which makes attention even smaller) it is about four fifths:</p>
+  <table>
+    <tr><th>Part</th><th>Count</th><th>Parameters</th></tr>
+    <tr><td>Attention per layer</td><td>4096² (Q) + 2 × 4096 × 1024 (K, V) + 4096² (O)</td><td>≈ 42 M</td></tr>
+    <tr><td>MLP per layer</td><td>3 × 4096 × 14336</td><td>≈ 176 M</td></tr>
+    <tr><td>One layer</td><td></td><td>≈ 218 M</td></tr>
+    <tr><td>32 layers</td><td></td><td>≈ 7.0 B</td></tr>
+    <tr><td>Embedding + output head</td><td>2 × 128,256 × 4096</td><td>≈ 1.05 B</td></tr>
+    <tr><td><strong>Total</strong></td><td></td><td><strong>≈ 8.0 B</strong></td></tr>
+  </table>
+  <p>The norms hold only a few <span class="m">d</span> numbers per layer. They are negligible in this count.</p>
+
+  <h2>Mixture of experts (MoE)</h2>
+  <p>The MLP holds most of the parameters. Here is a trick to get more parameters without more compute. Replace the one MLP by <span class="m">E</span> separate MLPs, called <strong>experts</strong>. Add a small <strong>router</strong>: a linear layer <span class="m">d × E</span> that scores every expert for every token. Each token goes to its <strong>top-k</strong> experts only. The outputs are combined with the router's softmax weights:</p>
+  <div class="math">MoE(x) = Σ<sub>i ∈ top-k( x W<sub>r</sub> )</sub> g<sub>i</sub>(x) · Expert<sub>i</sub>(x)</div>
+  <p>Only the MLP is replaced. Attention, norms and embeddings stay shared. Mixtral 8×7B uses <span class="m">E</span> = 8 and <span class="m">k</span> = 2 in each of its 32 layers.</p>
+  <ul>
+    <li><strong>Total parameters</strong> count all experts. They set the memory needed: every expert must be loaded.</li>
+    <li><strong>Active parameters</strong> count only the experts used for one token (plus attention and embeddings). They set the compute per token.</li>
+  </ul>
+  <p>Mixtral 8×7B has about 47 B total parameters and about 13 B active per token. It costs about as much to run per token as a 13B dense model, and has the knowledge capacity of a much bigger one. The price is memory, plus more complex serving.</p>
+  <h3>Load balancing</h3>
+  <p>A naive router can collapse. A few experts win every token. They get trained more, which makes them better, which makes the router pick them more. The other experts stay idle and waste memory. Two common cures: an <strong>auxiliary loss</strong> that penalizes uneven expert use, added to the training loss, or a per-expert <strong>bias</strong> on the router scores that is nudged up or down to even out the load (used by some recent models). Another practical limit: all tokens of a batch must be sent to the experts, which may sit on different GPUs. That communication is a main engineering cost of MoE.</p>
+
+  <h2>Figure 4: parameters and compute</h2>
+  <p>Change the shape of the model. The top bar splits the <strong>total</strong> parameters into embedding/head, attention, MLP (or experts) and router. The second bar shows the <strong>active</strong> parameters used by one token. Defaults are the 8B example. Use the presets to see a real MoE.</p>
+  <p>Formulas used (all exact for the stated architecture, norm weights ignored):</p>
+  <div class="math" style="font-size:1em">embedding = V·d (tied: output head shares it; untied: ×2)<br>attention / layer = d·(n<sub>q</sub>·128) + 2·d·(n<sub>kv</sub>·128) + (n<sub>q</sub>·128)·d, where n<sub>q</sub> = d/128<br>MLP / expert = 3·d·d<sub>ff</sub>, d<sub>ff</sub> = ratio·d     router / layer = d·E<br>FLOPs per token ≈ 2 · (active layer parameters + V·d)  (ignores attention scores)</div>
+
+  <div class="figure">
+    <canvas id="parCanvas"></canvas>
+    <div class="controls">
+      <label>d<sub>model</sub> <input type="range" id="pD" min="1024" max="8192" step="256" value="4096"><output for="pD"></output></label>
+      <label>layers <input type="range" id="pL" min="8" max="96" step="1" value="32"><output for="pL"></output></label>
+      <label>vocab <input type="range" id="pV" min="32000" max="256000" step="256" value="128256"><output for="pV"></output></label>
+      <label>d<sub>ff</sub> / d <input type="range" id="pR" min="1" max="6" step="0.25" value="3.5"><output for="pR"></output></label>
+      <label>experts E <input type="range" id="pE" min="1" max="64" step="1" value="1"><output for="pE"></output></label>
+      <label>top-k <input type="range" id="pK" min="1" max="8" step="1" value="1"><output for="pK"></output></label>
+      <label><input type="checkbox" id="pGQA" checked> GQA (8 KV heads)</label>
+      <label><input type="checkbox" id="pTie"> tie embeddings</label>
+    </div>
+    <div class="controls">
+      <button id="pLlama">Preset: Llama-3-8B-like</button>
+      <button id="pMix">Preset: Mixtral-8×7B-like</button>
+    </div>
+    <div class="readout-line" id="parOut"></div>
+    <div class="caption">Exact arithmetic from the formulas above, for a Llama-style architecture (head dimension fixed at 128). The presets reproduce the published sizes: about 8.0 B total for the Llama-3-8B-like setting, and about 46.7 B total and 12.9 B active for the Mixtral-like one. <b>Try:</b> start from the Mixtral preset and raise top-k from 2 to 8. <b>Notice:</b> total parameters do not change, but active parameters and FLOPs rise. Then drop E to 1: the model becomes a dense model again.</div>
+  </div>
+
+  <h2>What interpretability has found (carefully)</h2>
+  <p>Researchers try to reverse-engineer what trained transformers compute. The best-supported finding is the <strong>induction head</strong>. It is a two-head circuit across two layers. Suppose the text contains the pattern <code>[A][B] … [A]</code>. A <em>previous-token head</em> in an early layer copies information about each token into the next position: position of [B] now "knows" its predecessor was [A]. A later <em>induction head</em> at the second [A] searches for earlier positions whose predecessor was [A], finds [B], and copies [B] forward. The model predicts [B] again.</p>
+  <p>This gives the model a simple form of <strong>in-context copying</strong>: it can repeat a name or a string it saw earlier in the prompt. Anthropic researchers reported that induction heads form during a sharp "phase change" in training, at the same time as in-context learning ability improves. The evidence is strong for small models. For large models it is mostly correlational.</p>
+  <div class="callout warn">Two cautions. First, a head with a clean attention pattern is not proof of what the model uses it for. Attention weights show where a head looks, not what it does with the values. Second, most behavior is spread across many heads and MLP units. The tidy circuits that are known explain a small part of what a large model does.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Attention is a soft dictionary lookup. A query is scored against all keys. Softmax makes weights. The output is the weighted sum of the values.</li>
+      <li><span class="m">softmax(QKᵀ/√d<sub>k</sub>)V</span>. The √d<sub>k</sub> keeps scores at a size where softmax is not saturated and gradients flow.</li>
+      <li>The causal mask hides future tokens. It allows all positions to be trained in parallel without cheating.</li>
+      <li>Multi-head attention runs several patterns in parallel and mixes them with <span class="m">W<sub>O</sub></span>. Attention costs <span class="m">O(n²)</span> in sequence length. FlashAttention makes it faster by reducing memory traffic, with the same result.</li>
+      <li>A block is: norm → attention → add, then norm → MLP → add. Attention moves information between tokens. The MLP processes each token alone and holds most of the parameters (about four fifths in a Llama-3-8B-style block).</li>
+      <li>Mixture of experts replaces the MLP by many experts and a router. Total parameters set memory. Active parameters set compute per token.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: interactive attention calculator.
+ * All Q/K/V vectors are HAND-MADE 2D toy numbers, not from a trained
+ * model. Design intent: make softmax(q·k) visible for one query token, and
+ * show WHY the 1/sqrt(d_k) factor exists.
+ * Honest simulation of "bigger d_k": in a real model with unit-variance
+ * entries the raw score has standard deviation sqrt(d_k). Our toy has
+ * d_k = 2, so to mimic a larger d_k we multiply the raw scores by
+ * sqrt(d_k / 2). With the "divide by sqrt(d_k)" box ticked, the result
+ * is raw * sqrt(d_k/2) / sqrt(d_k) = raw / sqrt(2): the same for every
+ * d_k. That is the point of the factor.
+ */
+(function () {
+  const { setupCanvas, C, slider, mix } = ML;
+  const canvas = document.getElementById("calcCanvas");
+  const TOK = ["The", "animal", "didn't", "cross", "the", "street", "because", "it", "was", "tired"];
+  // Hand-designed 2D vectors. Dim 0 ~ "thing-ness", dim 1 ~ "action/state-ness". Toy values.
+  const K = [[0, .2], [2, .3], [.2, .5], [.3, 1], [0, .2], [1.5, .2], [.2, .6], [1, .5], [.1, .8], [.3, 1.5]];
+  const Q = [[1, 0], [.5, .5], [.5, 1], [1.5, .3], [1, 0], [.5, .8], [.3, 1.5], [1.5, .6], [1, 1], [1.2, .4]];
+  const V = [[0, 0], [2, .2], [0, .5], [.2, 1.5], [0, 0], [1.6, 0], [0, .4], [.8, .4], [0, .6], [.2, 1.8]];
+  const DKS = [2, 8, 32, 128, 512]; // values of the "pretend d_k" slider
+  let qi = 7, dk = 2, useScale = true;
+
+  const st = setupCanvas(canvas, draw);
+
+  function compute() {
+    const mult = Math.sqrt(dk / 2);
+    const raw = K.map((k) => (Q[qi][0] * k[0] + Q[qi][1] * k[1]) * mult);
+    const sc = raw.map((s) => (useScale ? s / Math.sqrt(dk) : s));
+    // Numerically stable softmax: subtract the max before exp (otherwise e^50 overflows nothing here, but this is the habit).
+    const mx = Math.max(...sc), ex = sc.map((s) => Math.exp(s - mx)), sum = ex.reduce((a, b) => a + b, 0);
+    const w = ex.map((e) => e / sum);
+    const out = [0, 0];
+    w.forEach((wi, j) => { out[0] += wi * V[j][0]; out[1] += wi * V[j][1]; });
+    return { raw, sc, w, out };
+  }
+
+  function draw() {
+    const c = st.ctx, W = st.w, H = st.h;
+    c.clearRect(0, 0, W, H);
+    const { raw, sc, w, out } = compute();
+    const n = TOK.length, cw = (W - 20) / n, x0 = 10;
+    const cx = (j) => x0 + cw * (j + 0.5);
+    const yTok = 130;
+    // Arcs from the query token to every key, width ~ weight.
+    for (let j = 0; j < n; j++) {
+      if (j === qi) continue;
+      const a = cx(qi), b = cx(j), mid = (a + b) / 2, hgt = 6 + Math.abs(a - b) * 0.07; // keep arcs inside the canvas
+      c.strokeStyle = mix(C.border, C.orange, Math.min(1, w[j] * 2.5)); c.lineWidth = 0.6 + w[j] * 14;
+      c.beginPath(); c.moveTo(a, yTok - 2); c.quadraticCurveTo(mid, yTok - 2 - hgt * 2, b, yTok - 2); c.stroke();
+    }
+    c.font = "12px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    // Token boxes. The query box is highlighted.
+    for (let j = 0; j < n; j++) {
+      const bw = cw - 6;
+      c.fillStyle = j === qi ? C.orange : C.card; c.strokeStyle = j === qi ? C.orange : C.border; c.lineWidth = 1;
+      c.beginPath(); c.roundRect(cx(j) - bw / 2, yTok, bw, 26, 5); c.fill(); c.stroke();
+      c.fillStyle = j === qi ? "#0b1020" : C.text; c.fillText(TOK[j], cx(j), yTok + 13);
+    }
+    c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("query (click a token)", 10, 18);
+    c.textAlign = "center";
+    // Raw scores row.
+    c.fillStyle = C.dim; c.font = "11px system-ui";
+    for (let j = 0; j < n; j++) c.fillText((raw[j]).toFixed(raw[j] > 99 ? 0 : 1), cx(j), 172);
+    c.textAlign = "left"; c.fillText("raw score q·k" + (dk > 2 ? " (×√(d_k/2))" : ""), 10, 188);
+    // Bars: softmax weights.
+    const base = 300, maxH = 105;
+    c.strokeStyle = C.border; c.beginPath(); c.moveTo(10, base); c.lineTo(W - 10, base); c.stroke();
+    for (let j = 0; j < n; j++) {
+      const bw = cw * 0.55;
+      // Bars are scaled so that a weight of 1 fills the whole height.
+      const hh = w[j] * (base - 190);
+      c.fillStyle = j === qi ? C.dim : C.blue; c.fillRect(cx(j) - bw / 2, base - hh, bw, hh);
+      c.fillStyle = C.text; c.textAlign = "center"; c.font = "11px system-ui";
+      c.fillText((w[j] * 100).toFixed(w[j] < 0.1 && w[j] > 0 ? 1 : 0) + "%", cx(j), base + 12);
+    }
+    c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("softmax weight (scaled: " + (useScale ? "÷√d_k" : "not scaled") + ")", 10, 204);
+    // Bottom: weighted sum in the value plane.
+    const px0 = W - 150, py0 = 328, ps = 88;
+    const X = (v) => px0 + (v + 0.2) / 2.4 * ps, Y = (v) => py0 + ps - (v + 0.2) / 2.2 * ps;
+    c.strokeStyle = C.border; c.strokeRect(px0, py0, ps, ps);
+    for (let j = 0; j < n; j++) { c.fillStyle = "rgba(95,179,255,.55)"; c.beginPath(); c.arc(X(V[j][0]), Y(V[j][1]), 2 + 5 * w[j], 0, 7); c.fill(); }
+    c.fillStyle = C.orange; c.beginPath(); c.arc(X(out[0]), Y(out[1]), 6, 0, 7); c.fill();
+    c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.stroke();
+    c.fillStyle = C.dim; c.textAlign = "center"; c.fillText("value plane", px0 + ps / 2, py0 + ps + 14);
+    // Text: the output sum.
+    c.textAlign = "left"; c.font = "13px system-ui"; c.fillStyle = C.text;
+    c.fillText(`output = Σ wⱼ · vⱼ = (${out[0].toFixed(2)}, ${out[1].toFixed(2)})`, 10, 352);
+    c.fillStyle = C.dim; c.font = "12px system-ui";
+    c.fillText(`query "${TOK[qi]}": q = (${Q[qi][0]}, ${Q[qi][1]})`, 10, 376);
+    const top = w.map((v, j) => [v, j]).sort((a, b) => b[0] - a[0])[0];
+    c.fillText(`strongest key: "${TOK[top[1]]}" with ${(top[0] * 100).toFixed(0)}%`, 10, 396);
+    document.getElementById("calcOut").textContent = `d_k = ${dk} · max weight ${(top[0] * 100).toFixed(0)}% · scaling ${useScale ? "on" : "off"}`;
+  }
+
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    if (my < 60 || my > 190) return; // only the token row (and arcs just above it) is clickable
+    const j = Math.floor((mx - 10) / ((st.w - 20) / TOK.length));
+    if (j >= 0 && j < TOK.length) { qi = j; draw(); }
+  });
+  slider("calcDk", (v) => { dk = DKS[v]; draw(); }, (v) => DKS[v]);
+  document.getElementById("calcScale").addEventListener("change", (e) => { useScale = e.target.checked; draw(); });
+  draw();
+})();
+
+/*
+ * Figure 2: attention heatmaps for three toy heads.
+ * Scores are built from simple rules (not trained): the patterns copy
+ * ones documented in real models. A little seeded noise (rng) makes them
+ * look less artificial. We compute softmax per row, with the causal mask
+ * applied by setting the masked scores to -Infinity BEFORE the softmax,
+ * exactly as in the formulas in the text.
+ */
+(function () {
+  const { setupCanvas, C, rng, mix } = ML;
+  const canvas = document.getElementById("headCanvas");
+  const T = ["The", "cat", "sat", "on", "the", "mat", "and", "the", "cat", "slept"];
+  const n = T.length;
+  const r = rng(11);
+  const noise = Array.from({ length: n }, () => Array.from({ length: n }, () => (r() - 0.5) * 0.6));
+  const low = (t) => t.toLowerCase();
+  const rules = {
+    // previous-token head: strong on column i-1 (row 0 has no previous token, so it looks at itself)
+    prev: (i, j) => (j === (i === 0 ? 0 : i - 1) ? 5 : 0),
+    // first-token head: strong on column 0, a common "parking place" for attention
+    first: (i, j) => (j === 0 ? 4 : 0),
+    // same-word head: other copies of the same word score high, itself a bit lower
+    same: (i, j) => (low(T[i]) === low(T[j]) ? (i === j ? 2 : 5) : 0),
+  };
+  let head = "prev", masked = true;
+
+  function weights() {
+    const rows = [];
+    for (let i = 0; i < n; i++) {
+      const s = [];
+      for (let j = 0; j < n; j++) {
+        let v;
+        if (head === "avg") v = null; else v = rules[head](i, j) + noise[i][j];
+        s.push(v);
+      }
+      rows.push(s);
+    }
+    function softmaxRow(f, i) {
+      const sc = Array.from({ length: n }, (_, j) => (masked && j > i ? -Infinity : f(j)));
+      const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sm = ex.reduce((a, b) => a + b, 0);
+      return ex.map((e) => e / sm);
+    }
+    if (head !== "avg") return rows.map((_, i) => softmaxRow((j) => rows[i][j], i));
+    // average of the three heads' weight matrices (what a reader would see if heads were summed)
+    return Array.from({ length: n }, (_, i) => {
+      const parts = ["prev", "first", "same"].map((h) => softmaxRow((j) => rules[h](i, j) + noise[i][j], i));
+      return parts[0].map((_, j) => (parts[0][j] + parts[1][j] + parts[2][j]) / 3);
+    });
+  }
+
+  let hover = null, cell = 0, ox = 0, oy = 0;
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const c = st.ctx, W = st.w, H = st.h;
+    c.clearRect(0, 0, W, H);
+    const w = weights();
+    cell = Math.min((H - 70) / n, (W - 230) / n);
+    ox = 70; oy = 50;
+    c.font = "12px system-ui"; c.textBaseline = "middle";
+    c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("keys (columns) →", ox, 12);
+    c.save(); c.translate(14, oy + cell * n / 2); c.rotate(-Math.PI / 2); c.textAlign = "center"; c.fillText("queries (rows)", 0, 0); c.restore();
+    for (let i = 0; i < n; i++) {
+      c.fillStyle = C.text; c.textAlign = "right"; c.fillText(`${T[i]}`, ox - 6, oy + cell * (i + 0.5));
+      c.save(); c.translate(ox + cell * (i + 0.5), oy - 6); c.rotate(-Math.PI / 4); c.textAlign = "left"; c.fillText(T[i], 0, 0); c.restore();
+      for (let j = 0; j < n; j++) {
+        const x = ox + j * cell, y = oy + i * cell;
+        const masked_ = masked && j > i;
+        if (masked_) {
+          // Masked cells: dark with a diagonal hatch, so "hidden" is not confused with "zero attention".
+          c.fillStyle = "#12161e"; c.fillRect(x, y, cell - 1, cell - 1);
+          c.strokeStyle = "#2a3242"; c.lineWidth = 1; c.beginPath(); c.moveTo(x + 3, y + cell - 4); c.lineTo(x + cell - 4, y + 3); c.stroke();
+        } else {
+          // sqrt makes small weights visible; the number inside gives the exact value.
+          c.fillStyle = mix(C.bg, C.blue, Math.sqrt(w[i][j])); c.fillRect(x, y, cell - 1, cell - 1);
+          if (w[i][j] > 0.06) { c.fillStyle = w[i][j] > 0.5 ? "#0b1020" : C.text; c.textAlign = "center"; c.font = "10px system-ui"; c.fillText(w[i][j].toFixed(2), x + cell / 2, y + cell / 2); c.font = "12px system-ui"; }
+        }
+        if (hover && hover.i === i && hover.j === j) { c.strokeStyle = C.orange; c.lineWidth = 2; c.strokeRect(x, y, cell - 1, cell - 1); }
+      }
+    }
+    // Side notes: what this head does.
+    const tx = ox + cell * n + 24;
+    c.textAlign = "left"; c.fillStyle = C.dim; c.font = "12px system-ui";
+    const notes = {
+      prev: ["Previous-token head:", "each token looks at the", "token just before it."],
+      first: ["First-token head:", "every token parks most of", "its attention on token 1."],
+      same: ["Same-word head:", "each token looks at other", "copies of the same word."],
+      avg: ["Average of the three:", "a mix of all patterns. A real", "layer keeps heads separate", "until W_O mixes them."],
+    }[head];
+    notes.forEach((t, k) => c.fillText(t, tx, oy + 10 + k * 18));
+    c.fillText("Each row sums to 1.", tx, oy + 120);
+    if (masked) c.fillText("Hatched = masked (future).", tx, oy + 140);
+    if (hover) document.getElementById("headOut").textContent = `query "${T[hover.i]}" (pos ${hover.i + 1}) → key "${T[hover.j]}" (pos ${hover.j + 1}): ${masked && hover.j > hover.i ? "masked" : w[hover.i][hover.j].toFixed(3)}`;
+  }
+  canvas.addEventListener("mousemove", (e) => {
+    const rc = canvas.getBoundingClientRect(), j = Math.floor((e.clientX - rc.left - ox) / cell), i = Math.floor((e.clientY - rc.top - oy) / cell);
+    hover = i >= 0 && i < n && j >= 0 && j < n ? { i, j } : null; draw();
+  });
+  document.getElementById("headSel").onchange = (e) => { head = e.target.value; draw(); };
+  document.getElementById("headMask").onchange = (e) => { masked = e.target.checked; draw(); };
+  draw();
+})();
+
+/*
+ * Figure 3: animated data-flow diagram of one transformer block.
+ * Purpose: make the pre-norm residual structure visible. The stream (left)
+ * is a vertical line, time goes up. Each sub-layer is a side branch that
+ * reads a copy and adds its result back at a "+" node. Elements are drawn
+ * from tables (boxes, wires) so that the geometry is data, and the step
+ * logic only decides colors. Active wires use a moving dash so the eye
+ * follows the direction of flow.
+ */
+(function () {
+  const { setupCanvas, C, loop } = ML;
+  const canvas = document.getElementById("blockCanvas");
+  let step = 0, playing = false, tAcc = 0, dash = 0;
+  const SX = 80, CX = 280; // x of the stream, x of the branch column
+  const Y = { in: 425, tap1: 405, norm1: 375, attn: 310, add1: 250, tap2: 232, norm2: 190, mlp: 125, add2: 70, out: 22 };
+  // Boxes: {label, y, step, color}. `step` = the step at which the box is the focus.
+  const boxes = [
+    { t: "RMSNorm", y: Y.norm1, s: 1, col: C.purple, w: 120, h: 34 },
+    { t: "Multi-head attention", y: Y.attn, s: 2, col: C.blue, w: 170, h: 44 },
+    { t: "RMSNorm", y: Y.norm2, s: 4, col: C.purple, w: 120, h: 34 },
+    { t: "MLP (SwiGLU)", y: Y.mlp, s: 5, col: C.green, w: 170, h: 44 },
+  ];
+  // Wires: points and the step where they light up.
+  const wires = [
+    { p: [[SX, Y.in], [SX, Y.add1]], s: 0, stream: true },
+    { p: [[SX, Y.tap1], [CX, Y.tap1], [CX, Y.norm1 + 17]], s: 1 },
+    { p: [[CX, Y.norm1 - 17], [CX, Y.attn + 22]], s: 2 },
+    { p: [[CX, Y.attn - 22], [CX, Y.add1], [SX + 12, Y.add1]], s: 3 },
+    { p: [[SX, Y.add1], [SX, Y.add2]], s: 3, stream: true },
+    { p: [[SX, Y.tap2], [CX, Y.tap2], [CX, Y.norm2 + 17]], s: 4 },
+    { p: [[CX, Y.norm2 - 17], [CX, Y.mlp + 22]], s: 5 },
+    { p: [[CX, Y.mlp - 22], [CX, Y.add2], [SX + 12, Y.add2]], s: 6 },
+    { p: [[SX, Y.add2], [SX, Y.out]], s: 6, stream: true },
+  ];
+  const TXT = [
+    ["Step 0 — the stream arrives", "x is the residual stream: one vector of", "size d = 4096 per token, shape [n × 4096].", "It enters the layer and will leave it", "changed only by two additions."],
+    ["Step 1 — normalize a COPY", "RMSNorm rescales each token vector to", "unit root-mean-square, times a learned", "gain. Only the branch sees the normalized", "copy. The stream itself stays raw (pre-norm)."],
+    ["Step 2 — attention", "Project to Q, K, V. Per head compute", "softmax(QKᵀ/√d_k + causal mask)·V.", "32 heads concatenated, then W_O.", "The only step where tokens exchange information."],
+    ["Step 3 — add to the stream", "x′ = x + Attention(Norm(x)).", "The layer WRITES its result into the", "stream. If attention has nothing useful,", "it can output about zero and x passes through."],
+    ["Step 4 — normalize again", "A second RMSNorm, with its own gain,", "on the updated stream x′.", "Again, only a copy is normalized."],
+    ["Step 5 — MLP (SwiGLU)", "Per token, no mixing across positions:", "4096 → 14336 (gate and up) → 4096 (down).", "About four fifths of the layer's weights.", "Reads like a key-value memory of facts."],
+    ["Step 6 — add again", "x″ = x′ + MLP(Norm(x′)).", "This is the output of the block and the", "input of the next one. A 32-layer model", "repeats this 32 times, then the unembedding."],
+  ];
+  const st = setupCanvas(canvas, draw);
+
+  function poly(c, pts) { c.beginPath(); pts.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]))); c.stroke(); }
+  function draw() {
+    const c = st.ctx, W = st.w;
+    c.clearRect(0, 0, W, st.h);
+    // Wires.
+    for (const wi of wires) {
+      c.setLineDash([]);
+      if (wi.s === step || (wi.stream && wi.s <= step && step < nextStreamStep(wi.s))) {
+        c.strokeStyle = C.orange; c.lineWidth = 3; c.setLineDash([8, 6]); c.lineDashOffset = -dash;
+      } else if (wi.s < step) { c.strokeStyle = C.blue; c.lineWidth = 2.5; }
+      else { c.strokeStyle = "#3a4458"; c.lineWidth = 2; }
+      poly(c, wi.p);
+    }
+    c.setLineDash([]);
+    // Boxes.
+    c.font = "13px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    for (const b of boxes) {
+      const act = b.s === step, done = b.s < step;
+      c.fillStyle = act ? b.col : C.card; c.strokeStyle = act ? "#fff" : done ? b.col : C.border; c.lineWidth = act ? 2 : 1.5;
+      c.beginPath(); c.roundRect(CX - b.w / 2, b.y - b.h / 2, b.w, b.h, 7); c.fill(); c.stroke();
+      c.fillStyle = act ? "#0b1020" : C.text; c.fillText(b.t, CX, b.y);
+    }
+    // Add nodes (circles with a plus).
+    for (const [y, s] of [[Y.add1, 3], [Y.add2, 6]]) {
+      const act = step === s;
+      c.fillStyle = act ? C.orange : C.card; c.strokeStyle = act ? "#fff" : step > s ? C.orange : C.border; c.lineWidth = 2;
+      c.beginPath(); c.arc(SX, y, 12, 0, 7); c.fill(); c.stroke();
+      c.strokeStyle = act ? "#0b1020" : C.text; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(SX - 6, y); c.lineTo(SX + 6, y); c.moveTo(SX, y - 6); c.lineTo(SX, y + 6); c.stroke();
+    }
+    // Stream labels.
+    c.fillStyle = C.text; c.font = "13px system-ui"; c.textAlign = "left"; c.textBaseline = "middle";
+    c.fillText("x  (input)", SX + 10, Y.in);
+    c.fillText("x′", SX + 20, Y.add1 + 22);
+    c.fillText("x″  (output → next layer)", SX + 10, Y.out);
+    c.fillStyle = C.dim; c.save(); c.translate(SX - 18, 250); c.rotate(-Math.PI / 2); c.textAlign = "center"; c.fillText("residual stream, time goes up →", 0, 0); c.restore();
+    // Explanation text on the right.
+    const tx = Math.min(CX + 120, W - 330);
+    c.textAlign = "left";
+    TXT[step].forEach((t, i) => {
+      c.fillStyle = i === 0 ? C.orange : C.text; c.font = (i === 0 ? "bold 14px" : "13px") + " system-ui";
+      c.fillText(t, tx, 140 + i * 22);
+    });
+    c.fillStyle = C.dim; c.font = "12px system-ui"; c.fillText(`step ${step} of 6`, tx, 140 + 6 * 22 + 6);
+  }
+  // A stream segment stays "active" until the next stream segment lights up.
+  function nextStreamStep(s) { return s === 0 ? 3 : s === 3 ? 6 : 7; }
+
+  const anim = loop(canvas, (dt) => {
+    dash += dt * 40;
+    if (playing) { tAcc += dt; if (tAcc > 1.6) { tAcc = 0; step = (step + 1) % 7; } }
+    draw();
+  });
+  document.getElementById("blockNext").onclick = () => { step = (step + 1) % 7; tAcc = 0; draw(); };
+  document.getElementById("blockPlay").onclick = (e) => { playing = !playing; e.target.textContent = playing ? "Pause" : "Auto-play"; tAcc = 0; };
+  document.getElementById("blockReset").onclick = () => { step = 0; playing = false; document.getElementById("blockPlay").textContent = "Auto-play"; draw(); };
+  draw();
+})();
+
+/*
+ * Figure 4: parameter and FLOP breakdown for a Llama-style model.
+ * Everything here is exact arithmetic from the formulas in the text; it is
+ * not a toy. Assumptions (stated in the caption): head dim 128, so
+ * n_q = d/128; GQA uses 8 KV heads, MHA uses n_q; SwiGLU MLP with
+ * d_ff = ratio * d; norm weights ignored (about 2*d per layer, negligible).
+ * "Active" counts the router, attention, embeddings and only top-k experts.
+ * FLOPs/token use 2 FLOPs per multiply-add over the matrices a token
+ * actually multiplies: the active layer weights plus the output head V*d
+ * (the input embedding is a lookup, so it costs no FLOPs).
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("parCanvas");
+  const S = { d: 4096, L: 32, V: 128256, R: 3.5, E: 1, K: 1, gqa: true, tie: false };
+  const st = setupCanvas(canvas, draw);
+  const el = (id) => document.getElementById(id);
+  const fmtP = (x) => (x >= 1e9 ? (x / 1e9).toFixed(2) + " B" : (x / 1e6).toFixed(0) + " M");
+
+  function calc() {
+    const { d, L, V, R, E, gqa } = S, K = Math.min(S.K, E);
+    const nq = d / 128, nkv = gqa ? 8 : nq;
+    const emb = V * d * (S.tie ? 1 : 2);
+    const attn = (d * nq * 128 + 2 * d * nkv * 128 + nq * 128 * d) * L;
+    const expert = 3 * d * Math.round(R * d);
+    const mlp = expert * E * L;
+    const router = E > 1 ? d * E * L : 0;
+    const total = emb + attn + mlp + router;
+    const activeMlp = expert * K * L;
+    const active = emb + attn + activeMlp + router;
+    // matrices multiplied per token: layers' active weights + output head
+    const flops = 2 * (attn + activeMlp + router + V * d);
+    return { emb, attn, mlp, router, total, activeMlp, active, flops };
+  }
+
+  function draw() {
+    const c = st.ctx, W = st.w, H = st.h;
+    c.clearRect(0, 0, W, H);
+    const r = calc();
+    const L = 14, R = W - 14, maxW = R - L;
+    // Both bars use the same scale (the total), so active/total is visible by length.
+    function bar(y, label, segs, scaleTo) {
+      c.font = "13px system-ui"; c.fillStyle = C.text; c.textAlign = "left"; c.textBaseline = "alphabetic"; c.fillText(label, L, y - 8);
+      let x = L;
+      for (const s of segs) {
+        const w = s.v / scaleTo * maxW;
+        c.fillStyle = s.col; c.fillRect(x, y, Math.max(0, w), 40);
+        if (w > 70) { c.fillStyle = "#0b1020"; c.font = "11px system-ui"; c.textAlign = "center"; c.fillText(s.n + " " + fmtP(s.v), x + w / 2, y + 24); }
+        x += w;
+      }
+    }
+    const cols = { emb: C.orange, attn: C.blue, mlp: C.green, router: C.red };
+    bar(46, `Total parameters: ${fmtP(r.total)}`, [
+      { n: "embed+head", v: r.emb, col: cols.emb }, { n: "attention", v: r.attn, col: cols.attn },
+      { n: "MLP/experts", v: r.mlp, col: cols.mlp }, { n: "router", v: r.router, col: cols.router }], r.total);
+    bar(130, `Active parameters per token: ${fmtP(r.active)}  (${(100 * r.active / r.total).toFixed(0)}% of total)`, [
+      { n: "embed+head", v: r.emb, col: cols.emb }, { n: "attention", v: r.attn, col: cols.attn },
+      { n: "MLP (top-k)", v: r.activeMlp, col: cols.mlp }, { n: "router", v: r.router, col: cols.router }], r.total);
+    // Legend and FLOP line.
+    c.font = "12px system-ui"; c.textAlign = "left";
+    let lx = L;
+    for (const [k, col, t] of [["emb", cols.emb, "embedding + head"], ["attn", cols.attn, "attention"], ["mlp", cols.mlp, "MLP / experts"], ["router", cols.router, "router"]]) {
+      c.fillStyle = col; c.fillRect(lx, 196, 12, 12); c.fillStyle = C.dim; c.fillText(t, lx + 18, 206); lx += 30 + c.measureText(t).width;
+    }
+    c.fillStyle = C.text; c.font = "13px system-ui";
+    c.fillText(`Forward FLOPs per token ≈ 2 × matrices multiplied ≈ ${(r.flops / 1e9).toFixed(1)} GFLOP (plus attention scores, which grow with context length)`, L, 240);
+    // Where the weights live inside one layer (share of layer parameters, total).
+    const layerTot = r.attn + r.mlp + r.router;
+    c.fillStyle = C.dim; c.font = "12px system-ui";
+    c.fillText(`Inside the layers (total): attention ${(100 * r.attn / layerTot).toFixed(0)}%, MLP/experts ${(100 * r.mlp / layerTot).toFixed(0)}%, router ${(100 * r.router / layerTot).toFixed(1)}%.`, L, 264);
+    c.fillText(`Memory for weights in bf16 (2 bytes each): total ≈ ${(r.total * 2 / 1e9).toFixed(1)} GB.  Memory read per token ≈ active ≈ ${(r.active * 2 / 1e9).toFixed(1)} GB.`, L, 286);
+    el("parOut").textContent = `d=${S.d} · layers=${S.L} · V=${S.V} · d_ff=${Math.round(S.R * S.d)} · E=${S.E} top-${Math.min(S.K, S.E)} · heads=${S.d / 128} (KV: ${S.gqa ? 8 : S.d / 128})`;
+  }
+
+  const b = (id, key, fmt) => slider(id, (v) => { S[key] = v; draw(); }, fmt);
+  b("pD", "d", (v) => v); b("pL", "L", (v) => v); b("pV", "V", (v) => v);
+  b("pR", "R", (v) => v.toFixed(2)); b("pE", "E", (v) => v); b("pK", "K", (v) => v);
+  el("pGQA").onchange = (e) => { S.gqa = e.target.checked; draw(); };
+  el("pTie").onchange = (e) => { S.tie = e.target.checked; draw(); };
+
+  // Presets: set state, then push the values into the sliders and their outputs.
+  function preset(p) {
+    Object.assign(S, p);
+    for (const [id, key] of [["pD", "d"], ["pL", "L"], ["pV", "V"], ["pR", "R"], ["pE", "E"], ["pK", "K"]]) {
+      el(id).value = S[key];
+      const out = document.querySelector(`output[for="${id}"]`);
+      out.textContent = key === "R" ? S[key].toFixed(2) : S[key];
+    }
+    el("pGQA").checked = S.gqa; el("pTie").checked = S.tie;
+    draw();
+  }
+  el("pLlama").onclick = () => preset({ d: 4096, L: 32, V: 128256, R: 3.5, E: 1, K: 1, gqa: true, tie: false });
+  el("pMix").onclick = () => preset({ d: 4096, L: 32, V: 32000, R: 3.5, E: 8, K: 2, gqa: true, tie: false });
+  draw();
+})();
+</script>
+</body>
+</html>

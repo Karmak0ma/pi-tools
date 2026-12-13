@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01 · What is machine learning?</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="01">
+<nav id="sidebar"></nav>
+<main>
+  <h1>What is machine learning?</h1>
+  <p class="subtitle">Data, model, loss, optimizer: the four parts of every ML system.</p>
+
+  <h2>Programs that are found, not written</h2>
+  <p>In normal programming, a person writes the rules. The computer applies the rules to the input and gives an output.</p>
+  <p>In machine learning, a person gives <strong>examples</strong> of inputs and outputs. The computer <strong>finds</strong> the rules. More exactly: the person writes a program with many adjustable numbers (the <em>parameters</em>). An algorithm then changes these numbers until the program gives good outputs on the examples.</p>
+  <div class="pipeline">
+    <div class="step">Classic programming<br><small>rules + input → output</small></div>
+    <span class="arrow">vs</span>
+    <div class="step">Machine learning<br><small>inputs + outputs → rules</small></div>
+  </div>
+  <div class="callout llm">An LLM is exactly this. Its "program" is the transformer architecture. Its "adjustable numbers" are billions of weights. Its "examples" are text, where each next token is the correct output for the tokens before it. Everything in this course applies to LLMs too. LLMs are one point in a much bigger space.</div>
+
+  <h2>The four parts</h2>
+  <p>Every ML system, from a line fit to GPT, has the same four parts. Learn to find them in each new model, and the field becomes much easier.</p>
+  <table>
+    <tr><th>Part</th><th>Question it answers</th><th>Line-fit example</th><th>LLM example</th></tr>
+    <tr><td><strong>Data</strong></td><td>What examples do we learn from?</td><td>Pairs (<span class="m">x</span>, <span class="m">y</span>)</td><td>Trillions of tokens of text</td></tr>
+    <tr><td><strong>Model</strong></td><td>What family of functions can we choose from?</td><td><span class="m">ŷ = w·x + b</span></td><td>A transformer with weights θ</td></tr>
+    <tr><td><strong>Loss</strong></td><td>How do we measure "wrong"?</td><td>Mean squared error</td><td>Cross-entropy of the next token</td></tr>
+    <tr><td><strong>Optimizer</strong></td><td>How do we change parameters to reduce the loss?</td><td>Gradient descent</td><td>AdamW (a gradient descent variant)</td></tr>
+  </table>
+  <div class="callout key">A model is a <strong>family</strong> of functions. Training picks <strong>one member</strong> of the family: the one with the lowest loss on the data.</div>
+
+  <h2>Try it: be the optimizer</h2>
+  <p>Below is a small dataset. The model is a straight line, <span class="m">ŷ = w·x + b</span>. It has two parameters: the slope <span class="m">w</span> and the intercept <span class="m">b</span>. Move the sliders to fit the line to the points.</p>
+  <p>The vertical red lines are the <strong>residuals</strong>: the difference between the true value <span class="m">y</span> and the prediction <span class="m">ŷ</span>. The loss is the mean of the squared residuals:</p>
+  <div class="math">L(w, b) = (1/N) · Σᵢ ( yᵢ − (w·xᵢ + b) )²</div>
+
+  <div class="figure">
+    <canvas id="fitCanvas"></canvas>
+    <div class="controls">
+      <label>slope w <input type="range" id="w" min="-1" max="3" step="0.01" value="0.2"><output for="w"></output></label>
+      <label>intercept b <input type="range" id="b" min="-3" max="5" step="0.01" value="3.5"><output for="b"></output></label>
+      <button class="primary" id="autoFit">Let gradient descent do it</button>
+      <button id="newData">New data</button>
+    </div>
+    <div class="readout-line">Loss (MSE): <span class="readout" id="mse"></span> · best possible: <span class="readout" id="best"></span></div>
+    <div class="caption">The squares behind each residual show the <b>squared</b> error. The loss is (in data units) their average area: the drawing is only a visual guide, because the two axes have different scales. Large errors grow fast, because the error is squared.</div>
+  </div>
+
+  <p>When you moved the sliders, you did three things. You looked at the error. You guessed which direction to move each parameter. You took a step. Gradient descent does the same thing, but it calculates the direction exactly. Lesson 2 shows how.</p>
+
+  <div class="callout warn">"Machine learning finds the truth in the data." No. It finds the best function <strong>inside the family you gave it</strong>, as measured <strong>by the loss you chose</strong>, on <strong>the data you had</strong>. If one of the three is wrong, the result is wrong. The line fit above can never fit a curve.</div>
+
+  <h2>Kinds of learning</h2>
+  <p>The four parts stay the same. What changes is <strong>where the "correct answer" comes from</strong>.</p>
+  <table>
+    <tr><th>Kind</th><th>Where the signal comes from</th><th>Examples</th></tr>
+    <tr><td><strong>Supervised</strong></td><td>A human or a sensor gives the correct label for each input.</td><td>Classify defects in photos. Predict house price. Predict remaining life of a bearing.</td></tr>
+    <tr><td><strong>Unsupervised</strong></td><td>No labels. The model finds structure: groups, directions, density.</td><td>Group customers. Compress sensor data. Find unusual machine behavior.</td></tr>
+    <tr><td><strong>Self-supervised</strong></td><td>Labels are made from the data itself, by hiding a part and predicting it.</td><td>Next-token prediction (LLMs). Masked image modeling. Predict the next sensor value.</td></tr>
+    <tr><td><strong>Reinforcement</strong></td><td>A reward after actions. No one says what the correct action was.</td><td>Game playing. Robot control. RLHF for LLMs.</td></tr>
+  </table>
+  <div class="callout intuition">Self-supervised learning is why LLMs exist. Human labels are expensive and few. Text that can label itself ("predict the next word") is almost free and nearly unlimited.</div>
+
+  <h3>Two shapes of output</h3>
+  <ul>
+    <li><strong>Regression:</strong> the output is a number (temperature, price, force). The usual loss is squared error.</li>
+    <li><strong>Classification:</strong> the output is a category (defect / no defect, which token). The usual loss is cross-entropy. Lesson 4 explains why.</li>
+  </ul>
+  <p>Many complex tasks are a combination of these two. An object detector classifies <em>what</em> it sees and regresses <em>where</em> the box is. An LLM is a classifier with ~100,000 classes (the vocabulary), used again and again.</p>
+
+  <h2>Parameters vs hyperparameters</h2>
+  <p><strong>Parameters</strong> are the numbers that training changes (<span class="m">w</span> and <span class="m">b</span> above). <strong>Hyperparameters</strong> are the choices that <em>you</em> make before training: the model family, its size, the learning rate, how long to train. Training does not change hyperparameters. You choose them by experiment, with a separate validation set (lesson 3).</p>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>ML finds a program from examples, by adjusting parameters.</li>
+      <li>Every system has four parts: <strong>data, model, loss, optimizer</strong>.</li>
+      <li>The model is a family of functions. Training selects the member with the lowest loss.</li>
+      <li>Supervised, unsupervised, self-supervised and reinforcement learning differ in where the training signal comes from.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure: manual line fit with visible residuals and squared errors.
+ * Purpose: make "the loss" a concrete, visible quantity before lesson 2
+ * explains how to minimize it automatically.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider, loop } = ML;
+  const canvas = document.getElementById("fitCanvas");
+  let w = 0.2, b = 3.5;
+  let xs = [], ys = [], bestW = 0, bestB = 0;
+
+  function makeData(seed) {
+    const r = rng(seed);
+    const trueW = r.range(0.5, 1.5), trueB = r.range(-1, 1.5);
+    xs = []; ys = [];
+    for (let i = 0; i < 12; i++) {
+      const x = r.range(0.3, 5.7);
+      xs.push(x);
+      ys.push(trueW * x + trueB + r.normal() * 0.6);
+    }
+    // Closed-form least squares, only to show "best possible" loss.
+    const n = xs.length;
+    const mx = xs.reduce((a, v) => a + v, 0) / n, my = ys.reduce((a, v) => a + v, 0) / n;
+    let sxy = 0, sxx = 0;
+    for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+    bestW = sxy / sxx; bestB = my - bestW * mx;
+  }
+  const mse = (w, b) => xs.reduce((a, x, i) => a + (ys[i] - (w * x + b)) ** 2, 0) / xs.length;
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, 6, -1, 8);
+    p.clear(); p.axes("x", "y");
+    const c = p.ctx;
+    c.save(); p.clip();
+    // Squared-error boxes: a square whose side is the residual.
+    for (let i = 0; i < xs.length; i++) {
+      const yh = w * xs[i] + b, r = ys[i] - yh;
+      const side = Math.abs(p.Y(ys[i]) - p.Y(yh));
+      const x0 = p.X(xs[i]);
+      c.fillStyle = "rgba(255,123,114,0.18)";
+      c.fillRect(x0, Math.min(p.Y(ys[i]), p.Y(yh)), side, side);
+      c.strokeStyle = C.red; c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(x0, p.Y(ys[i])); c.lineTo(x0, p.Y(yh)); c.stroke();
+    }
+    c.restore();
+    p.func((x) => w * x + b, C.blue, 2.5);
+    for (let i = 0; i < xs.length; i++) p.dot(xs[i], ys[i], C.orange, 5);
+    document.getElementById("mse").textContent = mse(w, b).toFixed(3);
+    document.getElementById("best").textContent = mse(bestW, bestB).toFixed(3);
+  }
+
+  const wEl = slider("w", (v) => { w = v; draw(); }, (v) => v.toFixed(2));
+  const bEl = slider("b", (v) => { b = v; draw(); }, (v) => v.toFixed(2));
+
+  // Animated gradient descent. Gradients of MSE:
+  //   dL/dw = -(2/N) Σ x_i (y_i - ŷ_i),  dL/db = -(2/N) Σ (y_i - ŷ_i)
+  let animating = false, steps = 0;
+  const anim = loop(canvas, () => {
+    if (!animating) return;
+    for (let k = 0; k < 2; k++) {
+      let gw = 0, gb = 0;
+      for (let i = 0; i < xs.length; i++) {
+        const r = ys[i] - (w * xs[i] + b);
+        gw += -2 * xs[i] * r / xs.length; gb += -2 * r / xs.length;
+      }
+      w -= 0.02 * gw; b -= 0.02 * gb;
+    }
+    // Move the sliders to follow, but do NOT fire their input event:
+    // the slider step (0.01) would round w and b and stall the descent.
+    wEl.value = w; bEl.value = b;
+    document.querySelector('output[for="w"]').textContent = w.toFixed(2);
+    document.querySelector('output[for="b"]').textContent = b.toFixed(2);
+    draw();
+    if (++steps > 400) animating = false;
+  });
+  document.getElementById("autoFit").onclick = () => { animating = true; steps = 0; anim.start(); };
+  let seed = 3;
+  document.getElementById("newData").onclick = () => { makeData(++seed); draw(); };
+  // Stop the animation if the user grabs a slider: they are in control.
+  [wEl, bEl].forEach((el) => el.addEventListener("pointerdown", () => { animating = false; }));
+
+  makeData(seed); draw();
+})();
+</script>
+</body>
+</html>

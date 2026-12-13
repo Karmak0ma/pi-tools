@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>20 · Data ingestion pipelines</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+  <style>
+    /* Styles for the chunking playground and the dedup figure only. */
+    #chDoc { background: var(--bg); border-radius: 6px; padding: 12px 14px; margin-top: 12px; font-size: .86em; line-height: 1.75; max-height: 520px; overflow-y: auto; }
+    #chDoc .blk { margin: 3px 0; padding-left: 8px; border-left: 3px solid transparent; }
+    #chDoc .blk.g-ok { border-left-color: var(--accent-3); }
+    #chDoc .blk.g-bad { border-left-color: var(--accent-4); }
+    #chDoc .h { font-weight: 700; color: #fff; margin-top: 10px; }
+    #chDoc .tr { font-family: var(--mono); font-size: .92em; }
+    #chDoc .li { padding-left: 22px; }
+    #chDoc .warnb { color: var(--accent-2); }
+    #chDoc .w { border-radius: 3px; padding: 1px 0; }
+    #chDoc .w.ov { text-decoration: underline dashed var(--text-dim); }
+    #chDoc .badge { display: inline-block; font-family: var(--mono); font-size: .72em; background: var(--text); color: var(--bg); border-radius: 3px; padding: 0 4px; margin-right: 3px; vertical-align: middle; }
+    #chInfo { font-size: .86em; margin-top: 10px; }
+    #chInfo .ok { color: var(--accent-3); }
+    #chInfo .bad { color: var(--accent-4); }
+    .dupdoc { font-size: .84em; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; margin: 5px 0; }
+    .dupdoc b { color: var(--accent); font-family: var(--mono); }
+  </style>
+</head>
+<body data-module="20">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Data ingestion pipelines</h1>
+  <p class="subtitle">Parsing, cleaning, chunking, metadata, indexing and keeping the index fresh.</p>
+
+  <h2>The index is only as good as what you put in</h2>
+  <p>Lesson 19 showed how to retrieve and answer. This lesson covers the work that happens <em>before</em> the first question: <strong>ingestion</strong>. Ingestion turns raw files into an index that a retriever can search.</p>
+  <p>Ingestion is where most real RAG projects succeed or fail. A retriever cannot find a table that the parser destroyed. A model cannot answer from a chunk that is cut in half. The rule is old and still true: <strong>garbage in, garbage out</strong>. Teams often spend weeks tuning prompts and rerankers, and then find that the real problem is a PDF parser that drops the third column of every table.</p>
+  <div class="callout key">Fix ingestion before you tune retrieval. Retrieval can only rank what the index holds. If the right text is not in the index, or is broken, no model can rescue the answer.</div>
+
+  <h2>The pipeline at a glance</h2>
+  <div class="pipeline">
+    <div class="step">Sources</div><span class="arrow">→</span>
+    <div class="step">Parse</div><span class="arrow">→</span>
+    <div class="step">Clean</div><span class="arrow">→</span>
+    <div class="step">Dedup</div><span class="arrow">→</span>
+    <div class="step">Chunk</div><span class="arrow">→</span>
+    <div class="step">Enrich + metadata</div><span class="arrow">→</span>
+    <div class="step">Embed</div><span class="arrow">→</span>
+    <div class="step">Index</div><span class="arrow">→</span>
+    <div class="step">Serve</div>
+  </div>
+  <p>Each stage has a different failure mode. The sections below follow the order of the diagram. Then we cover the operations side: how to keep the index fresh, traceable, secure and healthy. At the end, a short section shows how the data pipelines for LLM <em>pre-training</em> look. They use many of the same ideas at a much larger scale.</p>
+
+  <h2>1 · Sources and connectors</h2>
+  <p>A <strong>connector</strong> is a small program that reads one kind of source and hands out documents with their metadata. Industrial sources are varied:</p>
+  <ul>
+    <li><strong>File shares and document systems:</strong> PDFs, Word, Excel, PowerPoint, drawings.</li>
+    <li><strong>Wikis and intranets</strong> (SharePoint- or Confluence-type): pages, attachments, page history.</li>
+    <li><strong>Databases:</strong> asset registers, bills of materials.</li>
+    <li><strong>CMMS maintenance logs</strong> (computerized maintenance management systems): work orders with short, terse, abbreviation-heavy text.</li>
+    <li><strong>Scanned documents:</strong> old manuals, signed forms. These are pictures of text.</li>
+    <li><strong>Emails and tickets.</strong></li>
+  </ul>
+  <p>A good connector does four things. It lists what exists. It detects what changed since the last run. It fetches the content. And it captures <strong>permissions</strong> and basic metadata (author, date, path, version). Capture the permissions at this first step. You cannot reconstruct them later.</p>
+
+  <h2>2 · Parsing: the number one quality problem</h2>
+  <p><strong>Parsing</strong> turns a file into clean text with structure. For PDFs this is hard, because a PDF is not a text document. A PDF is a list of drawing instructions: "put this glyph at this position". The file does not say what is a heading, a paragraph or a table cell. The parser must guess the reading order from the positions.</p>
+  <h3>Text layer or OCR?</h3>
+  <ul>
+    <li>A <strong>born-digital</strong> PDF has a <strong>text layer</strong>. A parser can read the characters directly. This is fast and exact.</li>
+    <li>A <strong>scanned</strong> PDF has only images. You need <strong>OCR</strong> (optical character recognition) to read the text. OCR makes errors: "0" for "O", "1" for "l", broken words. For manuals with part numbers, one wrong character can make the part number unsearchable.</li>
+    <li>Some PDFs mix both. Detect it per page: if a page has little or no text layer, send it to OCR.</li>
+  </ul>
+  <h3>Layout analysis</h3>
+  <p>A <strong>layout analysis</strong> step finds the regions of a page: title, paragraph, table, figure, caption, header, footer, footnote, and the reading order. Two-column pages are a classic trap. A naive parser reads straight across both columns and mixes the sentences. Modern layout models (vision-based) find the regions first, and then read each region in turn.</p>
+  <h3>Tables</h3>
+  <p>Tables hold much of the value in technical documents: torque values, limits, part lists. They break easily. Typical failures are lost column alignment, merged cells read as one blob, and a header that is separated from the rows on the next page. Good practice: extract the table as a structured object. Then store it as Markdown, HTML or CSV text, with the header repeated on each chunk. For very large tables, load them into a database and use text-to-SQL (lesson 19).</p>
+  <h3>Headers, footers and page furniture</h3>
+  <p>Every page of a PDF may repeat "Page 14 of 52 — Pump P-200 Manual — Confidential". This text pollutes the chunks. It also makes unrelated chunks look similar to each other. Detect lines that repeat at the same position on many pages, and remove them. Keep the page number as <em>metadata</em>, because it is useful for citations.</p>
+  <h3>Images and diagrams</h3>
+  <p>Manuals contain wiring diagrams, exploded views and charts. Plain text extraction ignores them. A <strong>vision-language model</strong> can write a text description of each figure ("Exploded view of seal assembly: gland plate, seal, shaft sleeve...") and read the labels in it. You index that description, and keep a link to the image. Check the output: descriptions can be wrong, and a wrong description is worse than none.</p>
+  <div class="callout warn">Do not trust a parser because it ran without errors. <strong>Look at the output.</strong> Open 20 pages from your real documents. Compare the extracted text with the page image. Look for scrambled order, missing tables, lost units, and repeated headers. Do this before you build anything else, and repeat it for each new document family.</div>
+
+  <h2>3 · Cleaning and normalization</h2>
+  <p>After parsing, the text is still messy. Typical cleaning steps:</p>
+  <ul>
+    <li><strong>Boilerplate removal:</strong> navigation menus, cookie notices, legal footers, repeated disclaimers.</li>
+    <li><strong>Unicode normalization:</strong> the same character can have several encodings (for example an accented letter as one code point or as two). Normalize to one form. Replace non-breaking spaces, soft hyphens and "smart" quotes. Join words that a line break split with a hyphen ("align-<br>ment" → "alignment").</li>
+    <li><strong>Whitespace and structure:</strong> keep paragraph breaks and headings. They are the signals the chunker uses later. Do not flatten everything to one line.</li>
+    <li><strong>Units and numbers:</strong> make notation consistent where it matters ("7,1 mm/s" and "7.1 mm/s", "bar" and "bara"). Do not <em>convert</em> values silently. A wrong conversion is a safety risk. Normalize the format, and keep the original value.</li>
+    <li><strong>Abbreviations in logs:</strong> maintenance logs use shorthand ("repl. mech seal, p200, ok"). Keep the original text. Optionally add an expanded version as extra searchable text.</li>
+  </ul>
+  <div class="callout warn">Cleaning can remove useful signal. A "footer" may hold the revision number. A "boilerplate" warning may be the safety notice. Review what the cleaner removes on a sample, and keep removed text in the raw store, so you can re-run with better rules.</div>
+
+  <h2>4 · Deduplication</h2>
+  <p>Real corpora hold many copies. The same manual exists in five revisions. The same email is forwarded ten times. The same disclaimer appears on every page.</p>
+  <h3>Why duplicates hurt retrieval</h3>
+  <ul>
+    <li><strong>Crowding:</strong> if the top-5 results are five copies of one paragraph, you have wasted four of your five slots (lesson 19: top-k).</li>
+    <li><strong>Bias:</strong> a repeated claim looks more important to the model than a unique one.</li>
+    <li><strong>Conflict:</strong> near-duplicates with different numbers (an old and a new revision) give the model contradicting evidence.</li>
+    <li><strong>Cost:</strong> you embed and store everything several times.</li>
+  </ul>
+  <h3>Exact and near-duplicate detection</h3>
+  <p><strong>Exact duplicates</strong> are easy. Compute a hash (a short fingerprint, for example SHA-256) of the normalized text. Two documents with the same hash are identical. This is fast, and it also serves as <em>change detection</em> later.</p>
+  <p><strong>Near-duplicates</strong> differ by a few words: a new date, a page number, a changed value. A hash cannot find them, because one changed character gives a completely different hash. Instead, use set similarity:</p>
+  <ol>
+    <li>Cut each text into <strong>shingles</strong>: overlapping windows of <span class="m">k</span> consecutive words.</li>
+    <li>Compare the two shingle sets with the <strong>Jaccard similarity</strong>: <span class="m">J(A, B) = |A ∩ B| / |A ∪ B|</span>. It is 1 for identical sets and 0 for disjoint sets.</li>
+    <li>For millions of documents, comparing all pairs is too slow. <strong>MinHash</strong> compresses each shingle set into a short signature of <span class="m">n</span> numbers. With ideal random hash functions, the chance that two signatures agree at one position <em>equals</em> the Jaccard similarity (the figure uses simple hashes, so it is only close). So the fraction of matching positions estimates Jaccard. Add <strong>LSH</strong> (locality-sensitive hashing) to find candidate pairs without comparing all of them. <strong>SimHash</strong> is a related method that gives a single short fingerprint per document.</li>
+  </ol>
+  <p>Try it below. The five short texts are made up. Change the shingle size, the number of hash functions and the threshold.</p>
+
+  <div class="figure">
+    <div id="dupDocs"></div>
+    <canvas id="dupCanvas"></canvas>
+    <div class="controls">
+      <label>shingle size k (words) <input type="range" id="dupK" min="1" max="5" step="1" value="3"><output for="dupK"></output></label>
+      <label>MinHash functions n <input type="range" id="dupN" min="4" max="256" step="4" value="32"><output for="dupN"></output></label>
+      <label>duplicate threshold <input type="range" id="dupT" min="30" max="95" step="5" value="60"><output for="dupT"></output></label>
+      <button id="dupSeed">New random hashes</button>
+    </div>
+    <div class="caption"><b>Toy documents, live computation.</b> Blue = exact Jaccard. Orange = MinHash estimate. <b>Try:</b> press "New random hashes" with n = 8 and see the orange bars jump. Raise n to 256 and they settle on the blue ones. <b>Notice:</b> A–C (same text plus page furniture) and A–B (one changed number) are found as near-duplicates. A–D has the same <em>meaning</em> in other words, so word shingles miss it. Finding such pairs needs embeddings (lesson 17). Also note: A–B differ in an important fact (8000 vs 6000 hours). Dropping one of them blindly could drop the correct revision.</div>
+  </div>
+  <div class="callout warn">Near-duplicate removal is a <em>decision</em>, not a clean-up. When two versions differ in a number, you must keep the right one, usually the newest. Use document metadata (revision, date) to choose the survivor. Or keep both and let the metadata filter select by revision at query time.</div>
+
+  <h2>5 · Chunking</h2>
+  <p>A <strong>chunk</strong> is the unit of text that you embed, index, retrieve and put in a prompt. The model never sees "the document". It sees the chunks that the retriever returns. So the chunk boundaries decide what the system can answer.</p>
+  <h3>Strategies</h3>
+  <table>
+    <tr><th>Strategy</th><th>How it works</th><th>Strength</th><th>Weakness</th></tr>
+    <tr><td><strong>Fixed size</strong></td><td>Cut every <span class="m">N</span> tokens (or words or characters).</td><td>Simple. Predictable size.</td><td>Cuts through sentences, tables, procedures.</td></tr>
+    <tr><td><strong>Fixed + overlap</strong></td><td>Same, but each chunk repeats the last part of the previous one.</td><td>Facts at a boundary appear whole in at least one chunk.</td><td>More chunks, more duplicate text. Does not fix structure.</td></tr>
+    <tr><td><strong>Recursive by separators</strong></td><td>Try to split at paragraph breaks first. If a piece is still too big, split at sentences, then words.</td><td>Respects natural breaks. A common default.</td><td>Does not know what a procedure or a table is.</td></tr>
+    <tr><td><strong>Structure-aware</strong></td><td>Use headings and sections from the parser. Keep tables and numbered procedures whole.</td><td>Chunks match how people write. Gives a section path for metadata.</td><td>Needs good parsing. Sections vary in size.</td></tr>
+    <tr><td><strong>Semantic chunking</strong></td><td>Embed each sentence. Start a new chunk where the meaning shifts (the similarity between neighbors drops).</td><td>Can find topic boundaries in unstructured text.</td><td>Extra cost. Unstable. Often no better than structure-aware chunks on structured manuals.</td></tr>
+  </table>
+  <h3>Special cases</h3>
+  <ul>
+    <li><strong>Tables:</strong> keep a small table in one chunk. For a large table, split by rows and <em>repeat the header row</em> in every chunk. Add the table caption. A row like "Gland bolt M10 | 25 | ..." means nothing without its header.</li>
+    <li><strong>Procedures:</strong> keep numbered steps together with their intro line and any warning. A step cut off from a safety warning is dangerous.</li>
+    <li><strong>Code and configuration:</strong> split at function or block boundaries, never in the middle of a block.</li>
+    <li><strong>Maintenance logs:</strong> one work order is often one natural chunk. Do not merge unrelated work orders into one chunk.</li>
+  </ul>
+  <p>Use the playground below. The text is a short invented manual with a warning, a table and a nine-step procedure. Watch the colored bars at the left of the text: <span style="color:var(--accent-3)">green</span> means the table, the procedure or the warning is whole inside one chunk. <span style="color:var(--accent-4)">Red</span> means a chunk boundary cuts through it.</p>
+
+  <div class="figure">
+    <div class="controls">
+      <label>Strategy <select id="chStrat">
+        <option value="fixed">fixed size</option>
+        <option value="overlap">fixed size + overlap</option>
+        <option value="recursive">recursive (paragraphs → sentences)</option>
+        <option value="headings">by headings (split big sections recursively)</option>
+        <option value="atomic">by headings, keep tables and procedures whole</option>
+      </select></label>
+      <label>chunk size (words) <input type="range" id="chSize" min="30" max="300" step="5" value="120"><output for="chSize"></output></label>
+      <label>overlap (words) <input type="range" id="chOv" min="0" max="60" step="5" value="20"><output for="chOv"></output></label>
+    </div>
+    <div class="readout-line" id="chStats"></div>
+    <div id="chInfo"></div>
+    <div id="chDoc"></div>
+    <div class="caption"><b>Invented sample text; size counted in words</b> (a token is roughly 0.75 words, so 120 words ≈ 160 tokens). Each color is one chunk. The small number marks where a chunk starts. A dashed underline marks words that are repeated from the previous chunk (overlap). <b>Try:</b> "fixed size" at 120 words and see which parts break. Then switch to "recursive". Then to the last strategy. <b>Notice:</b> a larger overlap does not fix a broken table. It only repeats words. Structure-aware chunking fixes it. If the chunk limit is smaller than the procedure, something must still break. Then you must choose between a larger limit and a clean cut at a step boundary.</div>
+  </div>
+
+  <h3>How big should a chunk be?</h3>
+  <p>Chunk size is a trade-off between two forces:</p>
+  <ul>
+    <li><strong>Small chunks</strong> have one focused idea. Their embedding is sharp, and the match is precise. But they often lack context: "It must be replaced every 8000 hours" does not say what "it" is.</li>
+    <li><strong>Large chunks</strong> hold more context. But the embedding is an average of many ideas, so it is diluted. The retriever matches less precisely. Large chunks also cost more prompt tokens.</li>
+  </ul>
+  <p>As a <em>common starting point</em>, many teams try chunks of a few hundred tokens (for example 200 to 500) for prose, with small or no overlap, then test. These are not rules. The right size depends on your documents, your embedding model and your questions. Test two or three sizes on your golden set (lesson 19) and compare recall@k (lesson 18).</p>
+
+  <div class="figure">
+    <canvas id="szCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>chunk size (tokens) <input type="range" id="szSize" min="50" max="1500" step="10" value="300"><output for="szSize"></output></label>
+    </div>
+    <div class="readout-line" id="szRead"></div>
+    <div class="caption"><b>Schematic, not measured data.</b> The two curves are drawn by hand: context completeness rises with size, embedding focus falls with size. The product (blue) has a peak. Where the peak sits depends on the corpus and the model. The shaded band is a common <em>starting</em> range, to be tested. <b>Try:</b> slide to each end and read the message.</div>
+  </div>
+  <div class="callout key">Small-to-big retrieval (lesson 19) lets you avoid the trade-off. Embed small chunks for precise matching. Store the link to the large parent. Return the parent to the model.</div>
+
+  <h2>6 · Enrichment and metadata</h2>
+  <p>A bare chunk has little context. <strong>Enrichment</strong> adds information around it. There are two kinds.</p>
+  <h3>Metadata (stored next to the chunk)</h3>
+  <table>
+    <tr><th>Field</th><th>Use</th></tr>
+    <tr><td>Title, section path ("P-200 manual › 6 Seal replacement › 6.4 Procedure")</td><td>Context for the model. Display in citations.</td></tr>
+    <tr><td>Source id, URL or file path, page number</td><td>Citations and traceability.</td></tr>
+    <tr><td>Date, revision, version status (current / superseded)</td><td>Filter old revisions. Resolve conflicts.</td></tr>
+    <tr><td>Equipment id, plant, product line, document type</td><td>Filtered search (lesson 17). Prevents "wrong machine" answers.</td></tr>
+    <tr><td>Language</td><td>Route to the right model or filter.</td></tr>
+    <tr><td>Access rights (groups, roles, classification)</td><td>Enforce permissions at query time.</td></tr>
+  </table>
+  <h3>Enrichment text (added to what you embed)</h3>
+  <ul>
+    <li><strong>Contextual headers.</strong> Put the title and section path in front of the chunk text before embedding. The embedding then "knows" which machine and section the chunk comes from. Lesson 19 describes the stronger variant, <strong>contextual retrieval</strong>, where an LLM writes the context sentence for each chunk.</li>
+    <li><strong>LLM-generated summaries.</strong> A short summary of a long chunk or a table. Embed the summary, and return the original.</li>
+    <li><strong>LLM-generated questions.</strong> For each chunk, an LLM writes the questions that the chunk answers. Embed the questions. A user question matches a stored question better than it matches a manual sentence, because both are written as questions. It narrows the vocabulary gap from lesson 19.</li>
+  </ul>
+  <div class="callout warn">Every LLM enrichment step costs money per chunk, and it can add errors (a wrong summary, an invented question). Keep the original text as the source of truth. Sample and check the generated text. And track which model and prompt wrote it, because you will redo it when you change them.</div>
+
+  <h2>7 · Embedding</h2>
+  <p>The embedding step turns each chunk (with its header) into a vector (lesson 17). Practical points:</p>
+  <ul>
+    <li><strong>Batching.</strong> Send many chunks per request to the embedding model. It is much faster and cheaper than one call per chunk. Respect the model's maximum input length: a chunk longer than the limit is silently cut, and the cut part is not searchable.</li>
+    <li><strong>Model choice.</strong> Test candidate models on <em>your</em> documents and questions with your golden set. Check language support, the maximum input length, vector size (which drives storage and search cost), and whether the model handles your domain words and part numbers. Pair dense search with BM25 for codes (lesson 18).</li>
+    <li><strong>Versioning.</strong> Vectors from different models live in different spaces. You cannot compare them. <strong>If you change the embedding model, you must re-embed the whole corpus</strong>, and you cannot mix old and new vectors in one index. Even a new version of "the same" model can differ. Store the model name and version with each vector. Build the new index next to the old one. Switch when it passes the evaluation. Then delete the old one.</li>
+    <li><strong>Queries use the same model.</strong> Some models need a different prefix for queries and for documents. Follow the model's documentation.</li>
+  </ul>
+
+  <h2>8 · Indexing and serving</h2>
+  <p>A production RAG index is usually <em>three</em> stores that work together:</p>
+  <ul>
+    <li>A <strong>vector index</strong> for dense search (HNSW, IVF, ... see lesson 17).</li>
+    <li>A <strong>lexical index</strong> for BM25 (lesson 18).</li>
+    <li>A <strong>metadata store</strong> for filters, access control and the raw chunk text. Many databases combine all three in one system. Others use separate systems, which then need careful synchronization.</li>
+  </ul>
+  <p>At serving time, the query goes through all three: filter by metadata and permissions, search dense and lexical, fuse the results and rerank (lesson 18). The retrieved chunk text and its metadata then go into the prompt (lesson 19).</p>
+
+  <h2>9 · Keeping the index fresh</h2>
+  <p>Documents change. A first full ingestion is easy. The hard part is the daily life of the pipeline.</p>
+  <h3>Incremental updates</h3>
+  <p>Re-processing the whole corpus on every change is slow and costly, mostly because of the embedding calls and any LLM enrichment. The better way is <strong>incremental</strong> ingestion:</p>
+  <ol>
+    <li><strong>Change detection.</strong> Compare the source's modification time or version with the last run, or compare a <strong>content hash</strong>. A timestamp can change without any real change (a re-save). A hash tells you if the content really changed.</li>
+    <li><strong>Re-process only changed documents</strong> through parse and chunk.</li>
+    <li><strong>Compare chunk hashes.</strong> A chunk with the same hash as before is unchanged: reuse its vector. Embed only the new or changed chunks. A small edit to a long document then costs a few embeddings, not hundreds.</li>
+    <li><strong>Upsert and delete.</strong> An <em>upsert</em> inserts a chunk, or replaces it if its id exists. When a chunk or a whole document disappears, you must <em>delete</em> its entries. A <strong>tombstone</strong> is a marker that says "this id is deleted". It lets deletions travel through queues and replicas, and it lets you remove the chunk from all three stores. A retriever that returns a chunk of a deleted or superseded document is a serious bug.</li>
+  </ol>
+  <p>Chunk ids should be <em>stable</em>. Derive them from the document id and a hash of the chunk content, or from the position in the structure. If ids change on every run, nothing can be reused.</p>
+  <p>The animation below shows the difference. It is a simulation, with invented numbers.</p>
+
+  <div class="figure">
+    <canvas id="pipeCanvas" class="tall"></canvas>
+    <div class="controls">
+      <button class="primary" id="pipeInit">First full ingest</button>
+      <button id="pipeInc">Document updated → incremental</button>
+      <button id="pipeFull">Document updated → full re-index</button>
+    </div>
+    <div class="readout-line" id="pipeRead"></div>
+    <div class="caption"><b>Simulation with invented numbers.</b> Six documents, about five chunks each. Squares are chunks (blue = work is done, grey = unchanged and reused, red = delete). The number under each stage counts the squares that reached it in the current run. <b>Try:</b> press "First full ingest". Then "incremental" and watch most squares stop early. Then "full re-index" for the same one-chunk edit, and compare the embedding counts in the line below. <b>Notice:</b> the incremental run needs the hashes from the previous run. That is why the pipeline must store them.</div>
+  </div>
+
+  <h3>Idempotent and re-runnable</h3>
+  <p>A pipeline is <strong>idempotent</strong> when running it twice on the same input gives the same result as running it once. This matters because pipelines fail half way. A network call times out. A worker restarts. If the pipeline is idempotent, you simply run it again, and you do not get duplicate chunks. How to get there: use stable ids, write with upserts, do not append blindly, and record progress per document. Keep the <strong>raw files and the parsed text</strong> in storage, so that you can re-chunk or re-embed later without fetching everything again. Add a dead-letter list for documents that keep failing, so that one bad PDF does not stop the whole run.</p>
+
+  <h3>Lineage</h3>
+  <p><strong>Lineage</strong> means that you can trace every chunk back to where it came from. Store, for each chunk: the source document id, the document version or hash, the page or section, the parser name and version, the chunking settings, the embedding model and version, and the ingestion run id. This gives you three things. Citations that point to the exact page. A way to debug ("this wrong answer came from chunk X, which came from page 14 of revision C, parsed by parser v2.1"). And a way to find exactly which chunks to rebuild when a parser bug is fixed.</p>
+
+  <h3>Access control propagation</h3>
+  <p>Copy the permissions of each document onto each of its chunks at ingestion time. At query time, filter by the user's identity <em>before</em> the chunks reach the model (lesson 19). Two traps: permissions that change in the source after ingestion (a person leaves a project), and permissions of attachments or linked pages. Run a permission sync job often. Make it fail closed: if the permission is unknown, do not return the chunk.</p>
+
+  <h3>Monitoring</h3>
+  <ul>
+    <li><strong>Parse failure rate</strong> and the share of pages that needed OCR.</li>
+    <li><strong>Empty or tiny chunks</strong>, and chunks above the model's input limit.</li>
+    <li><strong>Chunk count per document</strong>: a sudden drop for one document often means a broken parse.</li>
+    <li><strong>Freshness lag:</strong> the time from a source change to the change being searchable.</li>
+    <li><strong>Embedding drift:</strong> the distribution of vectors (for example, the average similarity to a fixed set of probe texts) changes after a model update or after a new type of document arrives.</li>
+    <li><strong>Deletion checks:</strong> verify that deleted documents no longer return.</li>
+  </ul>
+
+  <h3>Evaluating the ingestion itself</h3>
+  <p>Do not judge ingestion by the answers alone. Keep a golden set of questions with known source passages (lesson 19). After each ingestion change (a new parser, a new chunk size, a new header format) re-run it and compare <strong>recall@k and MRR</strong> (lesson 18). If recall drops, the change hurt. Add questions that target your hard cases: tables, procedures, scanned pages, values with units. When a user finds a miss in production, add that question to the set.</p>
+
+  <h3>Cost</h3>
+  <p>Where does the money go? Rough order: (1) <strong>LLM enrichment</strong> (contextual headers, summaries, questions) if you use it: one call per chunk. (2) <strong>Vision and OCR models</strong> for scans and figures: priced per page. (3) <strong>Embedding</strong>: priced per token, usually cheap per chunk but large in total, and repeated whenever you change the model. (4) <strong>Storage and index memory</strong>: vectors take memory (lesson 17). (5) Compute for parsing. Incremental updates, content hashes, and caching of parse and enrichment results are the main tools to keep the cost low. Estimate the cost of a <em>full</em> re-ingest before you start. You will do it more than once.</p>
+  <div class="callout industry">In a plant, documents arrive in bursts: a new revision of a manual, a monthly dump of work orders. A scheduled incremental run (nightly) plus an event-driven path for urgent documents (a new safety bulletin) is a common pattern. Show "last updated" in the answer UI. It helps users to trust the answer, or to doubt it.</div>
+
+  <h2>10 · How LLM pre-training data pipelines look</h2>
+  <p>The same ideas exist at a different scale in the pipelines that build LLM training sets (lesson 12 and 13 cover training). Here the input is a crawl of billions of web pages, and the goal is a large, clean token stream. Typical stages:</p>
+  <div class="pipeline">
+    <div class="step">Crawl</div><span class="arrow">→</span>
+    <div class="step">Extract text<br><small>from HTML</small></div><span class="arrow">→</span>
+    <div class="step">Language ID</div><span class="arrow">→</span>
+    <div class="step">Quality filter</div><span class="arrow">→</span>
+    <div class="step">Dedup</div><span class="arrow">→</span>
+    <div class="step">PII removal</div><span class="arrow">→</span>
+    <div class="step">Toxicity filter</div><span class="arrow">→</span>
+    <div class="step">Tokenize</div><span class="arrow">→</span>
+    <div class="step">Mix</div>
+  </div>
+  <ul>
+    <li><strong>Extract text:</strong> strip HTML tags, menus and ads. This is the web version of the parsing problem.</li>
+    <li><strong>Language ID:</strong> a small classifier labels the language of each document. Keep the languages you want.</li>
+    <li><strong>Quality filtering:</strong> first, <em>heuristics</em>: minimum length, ratio of symbols to words, share of repeated lines, "does it end in punctuation". Second, <em>classifiers</em>: a model trained to tell "text like a high-quality reference set" from random web text. Some pipelines also score documents with an LLM.</li>
+    <li><strong>Dedup:</strong> exact (hash) and <strong>near-duplicate</strong> (MinHash with LSH, as in the figure above). It matters here too. Repeated text is memorized more easily, and it wastes training compute. It also removes benchmark text that leaked into the web.</li>
+    <li><strong>PII removal:</strong> find and mask personal data (emails, phone numbers, ids), with patterns and small classifiers.</li>
+    <li><strong>Toxicity and safety filtering:</strong> classifiers drop or down-weight harmful content. Over-filtering can remove useful text (and some dialects), so teams tune it with care.</li>
+    <li><strong>Tokenization:</strong> text becomes token ids (lesson 14). The result is stored in compact shards for fast loading.</li>
+    <li><strong>Mixture weights:</strong> the corpus is a blend of sources (web, books, code, math, multilingual, domain data). The weights say how often to sample each source. Higher-quality sources are often sampled more than once. The mix is a major design choice, tested with small training runs.</li>
+  </ul>
+  <div class="callout llm">RAG ingestion and pre-training data pipelines share one lesson: <strong>data quality work often gives more than model changes</strong>. Both need parsing, cleaning, dedup and measurement. They differ in goal. Pre-training wants broad, clean text for learning patterns. RAG ingestion wants accurate, traceable, current <em>facts</em>, with permissions.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Ingestion decides RAG quality. Parsing, especially of PDFs and tables, is the most common root cause of bad answers. Inspect the parser output by eye.</li>
+      <li>Clean, normalize and deduplicate before chunking. Exact duplicates use hashes. Near-duplicates use shingles, Jaccard and MinHash. Choose which version survives using metadata.</li>
+      <li>Chunk along the structure of the document. Keep tables, procedures and warnings whole. Treat chunk size as a trade-off that you test on a golden set.</li>
+      <li>Add metadata (section path, source, date, revision, equipment id, access rights) and optional context text. Changing the embedding model means re-embedding everything.</li>
+      <li>Run the pipeline incrementally, with stable ids, content hashes, upserts and tombstones. Make it idempotent. Store lineage for every chunk.</li>
+      <li>Copy permissions onto chunks, monitor parse and freshness metrics, and evaluate each ingestion change with retrieval metrics. Pre-training pipelines use the same ideas (extract, filter, dedup, mix) at web scale.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure: near-duplicate detection (shingles, Jaccard, MinHash).
+ * All documents are short, invented texts. Everything is computed live in
+ * the browser. The MinHash here is a teaching version: it uses cheap
+ * multiply-add hash functions, which is enough to show the estimator but is
+ * not what a production system would use.
+ */
+(function () {
+  const { setupCanvas, C, slider, rng } = ML;
+  const DOCS = [
+    { id: "A", t: "Replace the mechanical seal every 8000 operating hours. Use only seals of type S-12 supplied by the manufacturer. Record the replacement date in the work order.", note: "original" },
+    { id: "B", t: "Replace the mechanical seal every 6000 operating hours. Use only seals of type S-12 supplied by the manufacturer. Record the replacement date in the work order.", note: "new revision: one number changed" },
+    { id: "C", t: "Page 14 of 52 - Pump P-200 Manual. Replace the mechanical seal every 8000 operating hours. Use only seals of type S-12 supplied by the manufacturer. Record the replacement date in the work order. Confidential.", note: "same text + page header and footer" },
+    { id: "D", t: "Mechanical seals need replacement after 8000 hours of operation. Only genuine S-12 seals from the manufacturer are allowed. Write the date of the change into the work order.", note: "same meaning, different words" },
+    { id: "E", t: "Lubricate the motor bearings every 2000 hours with 15 g of grease type XL-2. Wipe off the old grease before you add the new grease.", note: "unrelated" },
+  ];
+  document.getElementById("dupDocs").innerHTML = DOCS.map((d) => `<div class="dupdoc"><b>${d.id}</b> <small>(${d.note})</small> ${d.t}</div>`).join("");
+
+  let K = 3, N = 32, T = 0.6, seed = 7;
+  const canvas = document.getElementById("dupCanvas");
+
+  function shingles(text, k) {
+    // Lowercase and drop punctuation so that "hours." and "hours" are the same word.
+    const w = text.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/).filter(Boolean);
+    const s = new Set();
+    for (let i = 0; i + k <= w.length; i++) s.add(w.slice(i, i + k).join(" "));
+    return s;
+  }
+  // FNV-1a: turns a shingle string into a 32-bit integer.
+  function fnv(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return h >>> 0;
+  }
+  const jaccard = (a, b) => { let i = 0; a.forEach((x) => { if (b.has(x)) i++; }); return i / (a.size + b.size - i); };
+
+  // MinHash signature: for each of n hash functions, keep the MINIMUM hash over all shingles.
+  // Why it works: the shingle with the smallest hash is a uniformly random member of the union
+  // of A and B. It lies in the intersection with probability |A∩B| / |A∪B| = Jaccard.
+  function signature(set, n, rnd) {
+    const hs = [...set].map(fnv);
+    const sig = [];
+    for (let i = 0; i < n; i++) {
+      const a = (Math.floor(rnd.range(1, 2 ** 30)) * 2 + 1) >>> 0, b = Math.floor(rnd.range(0, 2 ** 31)) >>> 0;
+      let m = 0xffffffff;
+      for (const x of hs) {
+        let v = (Math.imul(a, x) + b) >>> 0;
+        v ^= v >>> 15; v = Math.imul(v, 0x2c1b3c6d) >>> 0; // extra mixing: multiply-add alone is weak
+        if (v < m) m = v;
+      }
+      sig.push(m);
+    }
+    return sig;
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    const sets = DOCS.map((d) => shingles(d.t, K));
+    // Every document must use the SAME hash functions, so re-create the generator with the same seed per document.
+    const sigs = sets.map((s) => signature(s, N, rng(seed)));
+    const pairs = [];
+    for (let i = 0; i < DOCS.length; i++) for (let j = i + 1; j < DOCS.length; j++) {
+      let match = 0; for (let q = 0; q < N; q++) if (sigs[i][q] === sigs[j][q]) match++;
+      pairs.push({ l: DOCS[i].id + " – " + DOCS[j].id, ex: jaccard(sets[i], sets[j]), est: match / N });
+    }
+    const x0 = 56, x1 = st.w - 250, rowH = (st.h - 40) / pairs.length;
+    c.font = "12px system-ui"; c.textBaseline = "middle";
+    pairs.forEach((p, i) => {
+      const y = 16 + i * rowH + rowH / 2;
+      c.fillStyle = C.text; c.textAlign = "left"; c.fillText(p.l, 8, y);
+      c.fillStyle = C.blue; c.fillRect(x0, y - 9, (x1 - x0) * p.ex, 8);
+      c.fillStyle = C.orange; c.fillRect(x0, y + 1, (x1 - x0) * p.est, 8);
+      const dup = p.est >= T, exDup = p.ex >= T;
+      c.fillStyle = C.dim; c.textAlign = "left";
+      c.fillText(`J ${p.ex.toFixed(2)} · est ${p.est.toFixed(2)}`, x1 + 8, y);
+      c.fillStyle = dup ? C.green : C.dim;
+      c.fillText(dup ? "near-dup" : "distinct", x1 + 112, y);
+      // Flag the case where the cheap estimate gives a different decision than the exact value.
+      if (dup !== exDup) { c.fillStyle = C.red; c.fillText("≠ exact", x1 + 172, y); }
+    });
+    // Threshold line.
+    c.strokeStyle = C.red; c.setLineDash([4, 4]);
+    c.beginPath(); c.moveTo(x0 + (x1 - x0) * T, 8); c.lineTo(x0 + (x1 - x0) * T, st.h - 26); c.stroke(); c.setLineDash([]);
+    c.fillStyle = C.red; c.textAlign = "center"; c.fillText("threshold " + T.toFixed(2), x0 + (x1 - x0) * T, st.h - 14);
+    c.fillStyle = C.dim; c.textAlign = "left";
+    c.fillText(`shingles per doc (k=${K}): ` + sets.map((s, i) => DOCS[i].id + "=" + s.size).join("  "), 8, st.h - 4);
+  }
+  slider("dupK", (v) => { K = v; draw(); });
+  slider("dupN", (v) => { N = v; draw(); });
+  slider("dupT", (v) => { T = v / 100; draw(); }, (v) => (v / 100).toFixed(2));
+  document.getElementById("dupSeed").onclick = () => { seed = Math.floor(Math.random() * 1e6); draw(); };
+})();
+
+/*
+ * Figure: chunking playground.
+ * The document is invented. Sizes are counted in WORDS to keep the code
+ * simple (tokens ≈ words / 0.75). The point is not exact sizes. The point is
+ * to see WHERE each strategy cuts and whether it breaks structures that
+ * must stay whole.
+ */
+(function () {
+  const { slider } = ML;
+  // Block types: t = title, h = section heading, p = paragraph, w = warning, tr = table row, li = list item.
+  const DOC = [
+    { k: "t", x: "Pump P-200 Maintenance Manual, Section 6: Mechanical Seal Replacement" },
+    { k: "h", x: "6.1 Scope" },
+    { k: "p", x: "This section describes how to replace the mechanical seal on the centrifugal pump P-200. It applies to all pumps with serial numbers above 4000. Pumps with lower serial numbers use the older seal type S-8. Use the manual for the S-8 seal on those pumps." },
+    { k: "p", x: "Replace the seal every 8000 operating hours, or when the leakage at the seal exceeds 10 drops per minute. A trained mechanic must do this work. The work takes about three hours." },
+    { k: "h", x: "6.2 Safety" },
+    { k: "w", x: "WARNING: Lock out and tag out the motor before you start. Close the suction and discharge valves and release the pressure in the casing. Hot process fluid or stored pressure can cause serious injury. Never remove the gland bolts while the casing is under pressure." },
+    { k: "p", x: "Wear gloves, safety glasses and protective shoes. Let the pump cool to below 40 °C. If the process fluid is hazardous, flush the pump and follow the site rules for that fluid before you open the casing." },
+    { k: "h", x: "6.3 Tools and torque values" },
+    { k: "p", x: "Use only calibrated tools. The table lists the fasteners that you tighten during seal replacement and the correct torque for each one. Do not use impact tools on these fasteners." },
+    { k: "tr", x: "Fastener | Torque (Nm) | Tool" },
+    { k: "tr", x: "Gland bolt M10 | 25 | Torque wrench 10-60 Nm" },
+    { k: "tr", x: "Coupling bolt M12 | 45 | Torque wrench 10-60 Nm" },
+    { k: "tr", x: "Casing bolt M16 | 110 | Torque wrench 40-200 Nm" },
+    { k: "tr", x: "Drain plug G1/4 | 15 | Torque wrench 5-25 Nm" },
+    { k: "h", x: "6.4 Procedure" },
+    { k: "p", x: "Do the steps in the order shown. Do not skip a step. Mark each step in the work order when it is complete." },
+    { k: "li", x: "1. Isolate the pump and confirm that the motor is locked out." },
+    { k: "li", x: "2. Drain the casing through the drain plug and collect the fluid in a suitable container." },
+    { k: "li", x: "3. Remove the coupling guard and the spacer of the coupling." },
+    { k: "li", x: "4. Remove the gland bolts and slide the gland plate away from the seal chamber." },
+    { k: "li", x: "5. Pull the old seal off the shaft. Check the shaft sleeve for scratches and wear. Replace the sleeve if a scratch is deeper than 0.1 mm." },
+    { k: "li", x: "6. Clean the seal chamber. Wipe the shaft with a lint-free cloth. Do not use abrasive paper on the shaft." },
+    { k: "li", x: "7. Lubricate the new seal faces with clean process fluid. Do not use oil or grease on the seal faces." },
+    { k: "li", x: "8. Slide the new seal onto the shaft. Fit the gland plate and tighten the gland bolts in a cross pattern to 25 Nm." },
+    { k: "li", x: "9. Refit the coupling spacer and the guard. Tighten the coupling bolts to 45 Nm. Close the drain plug to 15 Nm." },
+    { k: "h", x: "6.5 Restart and checks" },
+    { k: "p", x: "Remove the lock-out only after all tools are out of the area. Open the suction valve fully and vent the casing. Check that the seal flush line is open. Start the pump and open the discharge valve slowly." },
+    { k: "p", x: "Look at the seal for leakage for 15 minutes. A new seal can show a few drops in the first minutes. Stop the pump if the leakage does not stop after 15 minutes. Record the vibration level. The limit for pump P-200 is 7.1 mm/s." },
+    { k: "h", x: "6.6 Troubleshooting" },
+    { k: "p", x: "If the seal leaks soon after the replacement, the most likely cause is damage to the seal faces during assembly. Check that the faces are clean and that no grease touched them. A second cause is a scratched shaft sleeve." },
+    { k: "p", x: "If the seal overheats, check that the flush line is open and that the pump did not run dry. Dry running destroys a new seal in less than 30 seconds. If the problem remains, contact the service department and give the serial number of the pump." },
+  ];
+
+  // Flatten to a word list. Every strategy returns ranges [start, end) of word indices.
+  const words = [];
+  DOC.forEach((b, i) => { b.s = words.length; b.x.split(/\s+/).forEach((w) => words.push({ t: w, b: i })); b.e = words.length; });
+  const NW = words.length;
+
+  // Structures that must stay whole: the warning, the table, the procedure.
+  const GROUPS = [];
+  (function () {
+    let cur = null;
+    DOC.forEach((b) => {
+      const kind = b.k === "w" ? "w1" : b.k;
+      if (b.k === "w") GROUPS.push({ name: "Safety warning (6.2)", s: b.s, e: b.e });
+      else if (b.k === "tr" || b.k === "li") {
+        if (cur && cur.kind === b.k) cur.e = b.e;
+        else { cur = { kind: b.k, name: b.k === "tr" ? "Torque table (6.3)" : "Procedure steps 1–9 (6.4)", s: b.s, e: b.e }; GROUPS.push(cur); }
+      } else cur = null;
+    });
+  })();
+  const blockGroup = DOC.map((b) => GROUPS.find((g) => b.s >= g.s && b.e <= g.e) || null);
+
+  // ---- splitting helpers ----
+  const isSentEnd = (w) => /[.!?:]$/.test(w) && !/^\d+\.$/.test(w); // "1." (list number) is not a sentence end
+  function sentences(r) {
+    const out = []; let s = r[0];
+    for (let i = r[0]; i < r[1]; i++) if (isSentEnd(words[i].t) || i === r[1] - 1) { out.push([s, i + 1]); s = i + 1; }
+    return out;
+  }
+  function wordSplit(r, size) { const out = []; for (let s = r[0]; s < r[1]; s += size) out.push([s, Math.min(r[1], s + size)]); return out; }
+
+  // Greedy packing: merge neighbouring units while the chunk stays <= size.
+  // A unit that is too big goes to `splitter`, which cuts it with the next finer separator.
+  // `soft` (optional) lets "atomic" units (table, procedure) exceed the limit a bit: keeping
+  // them whole is worth a bigger chunk, up to a point.
+  function pack(units, size, splitter, soft) {
+    const out = []; let cur = null;
+    for (const u of units) {
+      const len = u[1] - u[0], lim = u.atomic && soft ? size * soft : size;
+      if (len > lim) { if (cur) { out.push(cur); cur = null; } out.push(...splitter(u)); continue; }
+      if (len > size) { if (cur) { out.push(cur); cur = null; } out.push([u[0], u[1]]); continue; } // atomic, allowed to be big
+      if (cur && u[1] - cur[0] <= size) cur[1] = u[1];
+      else { if (cur) out.push(cur); cur = [u[0], u[1]]; }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  const blockSplit = (size) => (u) => pack(sentences(u), size, (v) => wordSplit(v, size));
+  const blocksIn = (s, e) => DOC.filter((b) => b.s >= s && b.e <= e).map((b) => [b.s, b.e]);
+
+  function sectionRanges() {
+    const starts = DOC.map((b, i) => (b.k === "h" ? i : -1)).filter((i) => i >= 0);
+    starts[0] = 0; // the title belongs to the first section
+    return starts.map((bi, n) => [DOC[bi].s, n + 1 < starts.length ? DOC[starts[n + 1]].s : NW]);
+  }
+  // Atomic units: consecutive table rows or list items become ONE unit.
+  function atomicUnits(s, e) {
+    const units = [];
+    blocksIn(s, e).forEach((r) => {
+      const b = DOC.find((x) => x.s === r[0]);
+      const last = units[units.length - 1];
+      if ((b.k === "tr" || b.k === "li") && last && last.k === b.k) last[1] = r[1];
+      else { const u = [r[0], r[1]]; if (b.k === "tr" || b.k === "li") { u.atomic = true; u.k = b.k; } units.push(u); }
+    });
+    return units;
+  }
+
+  function chunkify(strat, size, ov) {
+    if (strat === "fixed") return wordSplit([0, NW], size);
+    if (strat === "overlap") {
+      const out = [], step = Math.max(1, size - ov);
+      for (let s = 0; s < NW; s += step) { out.push([s, Math.min(NW, s + size)]); if (s + size >= NW) break; }
+      return out;
+    }
+    if (strat === "recursive") return pack(blocksIn(0, NW), size, blockSplit(size));
+    const out = [];
+    sectionRanges().forEach(([s, e]) => {
+      if (e - s <= size) { out.push([s, e]); return; }
+      if (strat === "headings") out.push(...pack(blocksIn(s, e), size, blockSplit(size)));
+      else out.push(...pack(atomicUnits(s, e), size, (u) => pack(blocksIn(u[0], u[1]), size, blockSplit(size)), 1.6));
+    });
+    return out;
+  }
+
+  const $ = (id) => document.getElementById(id);
+  const PALETTE = ["rgba(95,179,255,.28)", "rgba(255,180,84,.28)", "rgba(126,231,135,.26)", "rgba(210,168,255,.28)", "rgba(255,123,114,.26)", "rgba(150,200,200,.26)"];
+  let size = 120, ov = 20;
+
+  function render() {
+    const strat = $("chStrat").value;
+    const ch = chunkify(strat, size, ov);
+    $("chOv").disabled = strat !== "overlap";
+    // owner chunk (first chunk that covers a word) and overlap flag.
+    const owner = new Array(NW).fill(-1), cover = new Array(NW).fill(0), startAt = {};
+    ch.forEach((r, i) => { startAt[r[0]] = i; for (let w = r[0]; w < r[1]; w++) { if (owner[w] < 0) owner[w] = i; cover[w]++; } });
+
+    // Group status: intact only if ONE chunk contains the whole group.
+    const status = GROUPS.map((g) => {
+      const whole = ch.findIndex((r) => r[0] <= g.s && r[1] >= g.e);
+      const parts = ch.map((r, i) => (r[0] < g.e && r[1] > g.s ? i + 1 : 0)).filter(Boolean);
+      return { g, ok: whole >= 0, parts, whole };
+    });
+    // Mid-sentence starts: a chunk that begins in the middle of a sentence.
+    let mid = 0;
+    ch.forEach((r) => { if (r[0] > 0 && words[r[0]].b === words[r[0] - 1].b && !isSentEnd(words[r[0] - 1].t)) mid++; });
+    const lens = ch.map((r) => r[1] - r[0]);
+    $("chStats").innerHTML = `chunks: <span class="readout">${ch.length}</span> · avg size: <span class="readout">${Math.round(lens.reduce((a, b) => a + b, 0) / ch.length)}</span> words · largest: <span class="readout">${Math.max(...lens)}</span> · chunks starting mid-sentence: <span class="readout">${mid}</span> · structures split: <span class="readout">${status.filter((s) => !s.ok).length}/${GROUPS.length}</span>`;
+    $("chInfo").innerHTML = status.map((s) => s.ok
+      ? `<div class="ok">✓ ${s.g.name}: whole inside chunk ${s.whole + 1}</div>`
+      : `<div class="bad">✗ ${s.g.name}: cut across chunks ${s.parts.join(", ")}</div>`).join("");
+
+    // Draw the document: one div per block, one span per word.
+    let h = "";
+    DOC.forEach((b, bi) => {
+      const g = blockGroup[bi], gs = g ? status.find((s) => s.g === g) : null;
+      const cls = "blk " + (b.k === "h" || b.k === "t" ? "h " : b.k === "tr" ? "tr " : b.k === "li" ? "li " : b.k === "w" ? "warnb " : "") + (gs ? (gs.ok ? "g-ok" : "g-bad") : "");
+      h += `<div class="${cls}">`;
+      for (let w = b.s; w < b.e; w++) {
+        if (startAt[w] !== undefined) h += `<span class="badge">${startAt[w] + 1}</span>`;
+        h += `<span class="w${cover[w] > 1 ? " ov" : ""}" style="background:${PALETTE[owner[w] % PALETTE.length]}">${words[w].t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</span> `;
+      }
+      h += "</div>";
+    });
+    $("chDoc").innerHTML = h;
+  }
+  $("chStrat").onchange = render;
+  slider("chSize", (v) => { size = v; render(); });
+  slider("chOv", (v) => { ov = Math.min(v, size - 5); render(); });
+})();
+
+/*
+ * Figure: chunk size trade-off — SCHEMATIC.
+ * Both curves are hand-made shapes (no data). completeness = how much of the
+ * needed context a chunk tends to hold; focus = how sharp the embedding is.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("szCanvas");
+  let size = 300;
+  const comp = (x) => 1 - Math.exp(-x / 200);
+  const focus = (x) => Math.exp(-x / 800);
+  let peak = 0; for (let x = 50; x <= 1500; x += 5) peak = Math.max(peak, comp(x) * focus(x));
+  const overall = (x) => comp(x) * focus(x) / peak;
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 50, 1500, 0, 1.15, 30);
+    p.clear(); p.axes("chunk size (tokens)", "quality (schematic)", false);
+    const c = p.ctx;
+    // Common starting band (to be tested, not a rule).
+    c.fillStyle = "rgba(126,231,135,0.10)"; c.fillRect(p.X(200), p.top, p.X(500) - p.X(200), p.bottom - p.top);
+    c.fillStyle = C.green; c.font = "11px system-ui"; c.textAlign = "center"; c.textBaseline = "top";
+    c.fillText("common starting range (test it)", p.X(350), p.top + 4);
+    c.fillStyle = C.dim; c.textBaseline = "top";
+    [250, 500, 750, 1000, 1250].forEach((t) => c.fillText(String(t), p.X(t), p.bottom + 4));
+    p.func(comp, C.orange, 2.5); p.func(focus, C.purple, 2.5); p.func(overall, C.blue, 3.5);
+    p.dot(size, overall(size), C.blue, 7, C.text);
+    c.textAlign = "left"; c.textBaseline = "middle";
+    c.fillStyle = C.orange; c.fillText("context completeness ↑", p.X(900), p.Y(comp(900)) - 12);
+    c.fillStyle = C.purple; c.fillText("embedding focus ↓", p.X(1000), p.Y(focus(1000)) - 12);
+    c.fillStyle = C.blue; c.fillText("overall retrieval quality", p.X(60) + 12, p.Y(overall(60)) + 14);
+    let msg;
+    if (size < 150) msg = "Very small: sharp embeddings, but chunks often lack context (“it”, which machine?). Add headers, or use small-to-big retrieval.";
+    else if (size <= 600) msg = "Balanced region: enough context to be useful, still focused. Test two or three sizes on your golden set.";
+    else if (size <= 1000) msg = "Large: the embedding mixes several ideas, and every hit costs many prompt tokens. Consider splitting by section.";
+    else msg = "Very large: the vector is a blur, retrieval is imprecise, prompts are expensive. Use small chunks for matching and return the parent.";
+    document.getElementById("szRead").textContent = size + " tokens — " + msg;
+  }
+  slider("szSize", (v) => { size = v; draw(); });
+})();
+
+/*
+ * Figure: animated ingestion pipeline. SIMULATION with invented numbers.
+ * Purpose: show that an incremental run touches a few chunks, while a full
+ * re-index touches all of them. Tokens are chunks. A token stops where the
+ * pipeline would decide "nothing to do for this one".
+ */
+(function () {
+  const { setupCanvas, C, loop } = ML;
+  const canvas = document.getElementById("pipeCanvas");
+  const STAGES = ["Source", "Change detect", "Parse + clean", "Chunk + hash", "Embed", "Index"];
+  const ROWS = 6, SPEED = 1.1; // stages per second
+  let chunkCounts = [5, 5, 5, 5, 5, 5];
+  let tokens = [], stc = new Array(6).fill(0), nextEdit = 2;
+  const totals = { first: 0, inc: 0, full: 0 };
+  let lastRun = "Press a button to start.";
+
+  function spawn(row, j, delay, kind, stop, start = 0) { tokens.push({ row, j, delay, kind, stop, x: start, start, lc: start - 1, hold: 0, alpha: 1, on: false }); }
+
+  function startRun(mode) {
+    tokens = []; stc = new Array(6).fill(0);
+    let embeds = 0, parsed = 0, dels = 0;
+    if (mode === "first" || mode === "full") {
+      if (mode === "first") chunkCounts = [5, 5, 5, 5, 5, 5];
+      for (let r = 0; r < ROWS; r++) { parsed++; for (let j = 0; j < chunkCounts[r]; j++) { spawn(r, j, r * 0.12 + j * 0.2, "new", 5); embeds++; } }
+      totals[mode] += embeds;
+      lastRun = mode === "first"
+        ? `First ingest: parsed ${parsed} docs, embedded ${embeds} chunks.`
+        : `Full re-index: parsed ${parsed} docs, embedded ${embeds} chunks to reflect a one-chunk edit.`;
+    } else {
+      const d = nextEdit; nextEdit = (nextEdit + 1) % ROWS;
+      const n = chunkCounts[d], del = n > 3 ? 1 : 0, n2 = n - del;
+      for (let r = 0; r < ROWS; r++) {
+        if (r === d) continue;
+        spawn(r, 2, r * 0.1, "skip", 1); // doc-level hash is unchanged: stop at "Change detect"
+      }
+      parsed = 1;
+      for (let j = 0; j < n2; j++) {
+        if (j === n2 - 1) { spawn(d, j, 0.2, "new", 5); embeds++; } // the one changed chunk is re-embedded and upserted
+        else spawn(d, j, 0.2 + j * 0.15, "skip", 3);                // chunk hash is the same: reuse the old vector
+      }
+      if (del) { spawn(d, n2, 1.6, "del", 5, 3); dels = 1; }        // tombstone: remove the vanished chunk from the index
+      chunkCounts[d] = n2;
+      totals.inc += embeds;
+      lastRun = `Incremental: doc ${"ABCDEF"[d]} changed. Parsed ${parsed} doc, embedded ${embeds} chunk, deleted ${dels}. A full re-index would have embedded ${chunkCounts.reduce((a, b) => a + b, 0)}.`;
+    }
+    readout();
+  }
+  function readout() {
+    document.getElementById("pipeRead").innerHTML = lastRun + `<br>Embedding calls so far — first ingest: <span class="readout">${totals.first}</span> · incremental runs: <span class="readout">${totals.inc}</span> · full re-indexes: <span class="readout">${totals.full}</span>`;
+  }
+
+  const st = setupCanvas(canvas, draw);
+  const colW = () => (st.w - 60) / 6, X = (s) => 50 + (s + 0.5) * colW();
+  const Y = (t) => 70 + t.row * ((st.h - 130) / ROWS) + (t.j - 2) * 8;
+
+  function draw() {
+    const c = st.ctx; c.clearRect(0, 0, st.w, st.h);
+    const cw = colW();
+    c.font = "12px system-ui"; c.textBaseline = "middle";
+    STAGES.forEach((s, i) => {
+      c.fillStyle = i % 2 ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.05)";
+      c.fillRect(50 + i * cw, 8, cw, st.h - 16);
+      c.fillStyle = C.text; c.textAlign = "center"; c.fillText(s, X(i), 24);
+      c.fillStyle = C.accent || C.blue; c.font = "bold 16px ui-monospace, monospace"; c.fillText(String(stc[i]), X(i), st.h - 44); c.font = "12px system-ui";
+    });
+    c.fillStyle = C.dim; c.textAlign = "center"; c.fillText("squares reached this stage", 50 + 3 * cw, st.h - 22);
+    c.textAlign = "left";
+    for (let r = 0; r < ROWS; r++) { c.fillStyle = C.dim; c.fillText("Doc " + "ABCDEF"[r], 8, 70 + r * ((st.h - 130) / ROWS)); }
+    tokens.forEach((t) => {
+      if (!t.on) return;
+      c.globalAlpha = t.alpha;
+      c.fillStyle = t.kind === "new" ? C.blue : t.kind === "del" ? C.red : C.dim;
+      const x = X(t.x), y = Y(t);
+      c.fillRect(x - 6, y - 5, 12, 10);
+      if (t.kind === "skip" && t.hold > 0.1) { c.fillStyle = C.green; c.font = "10px system-ui"; c.textAlign = "left"; c.fillText(t.stop === 1 ? "unchanged, skip" : "reuse", x + 10, y); c.font = "12px system-ui"; }
+      c.globalAlpha = 1;
+    });
+  }
+
+  const anim = loop(canvas, (dt) => {
+    if (!tokens.length) { draw(); return; }
+    tokens.forEach((t) => {
+      if (t.delay > 0) { t.delay -= dt; if (t.delay > 0) return; }
+      if (!t.on) { t.on = true; stc[t.start]++; t.lc = t.start; }
+      if (t.x < t.stop) t.x = Math.min(t.stop, t.x + dt * SPEED);
+      while (t.lc < Math.floor(t.x + 1e-9)) { t.lc++; stc[t.lc]++; }
+      if (t.x >= t.stop) { t.hold += dt; if (t.hold > (t.kind === "skip" ? 1.4 : 0.5)) t.alpha = Math.max(0, t.alpha - dt * 1.5); }
+    });
+    tokens = tokens.filter((t) => t.alpha > 0);
+    draw();
+  });
+  // Keep the final counters visible: when the last token disappears we still show stc (it is not reset).
+  document.getElementById("pipeInit").onclick = () => { startRun("first"); anim.start(); };
+  document.getElementById("pipeInc").onclick = () => { startRun("inc"); anim.start(); };
+  document.getElementById("pipeFull").onclick = () => { startRun("full"); anim.start(); };
+  readout(); draw();
+})();
+</script>
+</body>
+</html>

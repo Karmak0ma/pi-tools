@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>16 · LLM inference</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="16">
+<nav id="sidebar"></nav>
+<main>
+  <h1>LLM inference</h1>
+  <p class="subtitle">Prefill and decode, the KV cache, sampling, quantization, batching, speculative decoding.</p>
+
+  <p>Lessons 14 and 15 explained what a transformer computes. This lesson explains how a trained transformer is <strong>run</strong>. This is called <strong>inference</strong>: the model is frozen, and we use it to produce text. Inference has its own physics. The main cost is not arithmetic. The main cost is <strong>moving bytes from memory</strong>. The central object is the <strong>KV cache</strong>.</p>
+  <p>All numbers below use one real shape: a Llama-3-8B-style model. It has 32 layers, <span class="m">d_model</span> = 4096, 32 query heads, 8 key/value heads (grouped-query attention, lesson 15) and head dimension 128. It has roughly 8 billion weights.</p>
+
+  <h2>The generation loop</h2>
+  <p>An LLM does not write a whole answer at once. It predicts <strong>one token</strong>, appends it to the text, and runs again. This is <strong>autoregressive</strong> generation (lesson 4: the model gives <span class="m">P(next token | all previous tokens)</span>).</p>
+  <div class="pipeline">
+    <div class="step">Prompt tokens</div><span class="arrow">→</span>
+    <div class="step">Forward pass<br><small>all layers</small></div><span class="arrow">→</span>
+    <div class="step">Logits for the next token</div><span class="arrow">→</span>
+    <div class="step">Pick one token<br><small>sampling</small></div><span class="arrow">→</span>
+    <div class="step">Append it, repeat</div>
+  </div>
+  <p>The loop stops when the model emits a special end-of-sequence token, or when a length limit is reached. A 500-token answer needs 500 passes through the whole network. Each pass depends on the previous one. The passes cannot run in parallel. This one fact explains most of this lesson.</p>
+
+  <h2>The naive cost: repeat everything</h2>
+  <p>Look at what one pass needs. In every layer, attention (lesson 15) computes for each token a query <span class="m">q</span>, a key <span class="m">k</span> and a value <span class="m">v</span>. Then the new token compares its <span class="m">q</span> with the <span class="m">k</span> of every earlier token, and mixes their <span class="m">v</span>.</p>
+  <p>A naive program runs the full network on the full text at every step. At step <span class="m">t</span> the text has <span class="m">t</span> tokens. So it processes <span class="m">t</span> tokens. The total for <span class="m">n</span> steps is:</p>
+  <div class="math">1 + 2 + 3 + … + n = n(n+1)/2 ≈ n²/2 token-passes</div>
+  <p>For <span class="m">n</span> = 1000 tokens, this is about 500,000 token-passes instead of 1000. Most of this work is wasted. It computes again the same numbers as the step before.</p>
+
+  <h2>The KV cache</h2>
+  <p>The model is <strong>causal</strong> (lesson 15): token <span class="m">j</span> only looks at tokens <span class="m">≤ j</span>. So the key and value of token <span class="m">j</span>, in every layer, depend only on tokens up to <span class="m">j</span>. When a new token arrives, the old tokens do not change. Their <span class="m">k</span> and <span class="m">v</span> stay exactly the same.</p>
+  <div class="callout key">The <strong>KV cache</strong> stores the key and value vectors of all past tokens, for every layer and every KV head. A new token computes only <strong>its own</strong> <span class="m">q, k, v</span>. It appends its <span class="m">k</span> and <span class="m">v</span> to the cache. Then its <span class="m">q</span> attends to the whole cache.</div>
+  <p>The cache stores K and V, but <strong>not Q</strong>. The reason: a query is used once, by its own token, at its own step. Later tokens never need an old query. Old keys and values are needed at every later step.</p>
+  <p>With the cache, the cost per step drops from "process <span class="m">t</span> tokens" to "process 1 token":</p>
+  <table>
+    <tr><th>Per step <span class="m">t</span></th><th>Without cache</th><th>With cache</th></tr>
+    <tr><td>Tokens through projections and MLP</td><td><span class="m">t</span></td><td>1</td></tr>
+    <tr><td>Query–key scores in attention (per layer, per head)</td><td><span class="m">t(t+1)/2</span></td><td><span class="m">t</span></td></tr>
+    <tr><td>Extra memory</td><td>none</td><td>K and V of all <span class="m">t</span> tokens</td></tr>
+  </table>
+  <p>The cache is a <strong>trade of memory for compute</strong>. We pay with GPU memory. Figure 1 shows the mechanism on a toy example.</p>
+
+  <h3>Figure 1: generating with and without the cache</h3>
+  <p>The model has a prompt of 5 tokens and generates 5 more. This toy shows one layer and one head, and 8 numbers per vector. Orange cells are computed in this step. Blue and purple cells are read from the cache.</p>
+
+  <div class="figure">
+    <canvas id="kvCanvas" class="tall"></canvas>
+    <div class="controls">
+      <button class="primary" id="kvPlay">Pause</button>
+      <button id="kvStep">Step</button>
+      <button id="kvReset">Reset</button>
+      <button id="kvMode">Mode: with cache</button>
+    </div>
+    <div class="readout-line" id="kvRead"></div>
+    <div class="caption"><b>What to try:</b> run with the cache, then press the mode button and run again. <b>What to notice:</b> with the cache, only the newest row is orange; every older K and V row is reused. Without the cache, every row is orange at every step, and the counters grow much faster. The green bars show the new query's attention over the cached keys: the attention work still grows with length, but it is one row, not a whole triangle. <i>Toy figure: random numbers stand in for real vectors; the counters are exact for this toy (one layer, one head).</i></div>
+  </div>
+
+  <div class="callout warn">The cache does not remove attention cost. Each new token still reads <strong>all</strong> past keys and values. The cost per step is still linear in the length of the text. The cache removes the <em>repeated</em> work, not the work itself.</div>
+
+  <h2>How big is the cache?</h2>
+  <p>For every token, we store one K vector and one V vector in every layer. Each vector has <span class="m">kv_heads × head_dim</span> numbers. So:</p>
+  <div class="math">cache bytes = 2 × layers × kv_heads × head_dim × seq_len × batch × bytes_per_value</div>
+  <p>The "2" counts K and V. The <span class="m">batch</span> is the number of separate conversations served at once (more below). Each conversation has its own cache.</p>
+  <p><strong>Worked example, 8B model, FP16 (2 bytes per value):</strong></p>
+  <ul>
+    <li>Per token: 2 × 32 × 8 × 128 × 2 bytes = 131,072 bytes = <strong>128 KiB</strong>.</li>
+    <li>At 8192 tokens, one conversation: 128 KiB × 8192 = <strong>1 GiB</strong> (about 1.07 GB).</li>
+    <li>At 128,000 tokens: roughly <strong>16 GB</strong> for one conversation. This is as large as the weights.</li>
+    <li>32 conversations at 8k each: roughly 32 GB. This is twice the weights.</li>
+  </ul>
+  <p>The weights are fixed: about 16 GB in FP16 (8 billion × 2 bytes). The cache grows with the context and with the number of users. In real servers, the cache, not the weights, often limits how many users fit on one GPU.</p>
+
+  <h3>Figure 2: the memory calculator</h3>
+  <div class="figure">
+    <canvas id="memCanvas"></canvas>
+    <div class="controls">
+      <label>layers <input type="range" id="mLayers" min="8" max="80" step="1" value="32"><output for="mLayers"></output></label>
+      <label>head dim <input type="range" id="mHd" min="64" max="256" step="64" value="128"><output for="mHd"></output></label>
+      <label>context (k tokens) <input type="range" id="mCtx" min="1" max="128" step="1" value="8"><output for="mCtx"></output></label>
+      <label>batch <input type="range" id="mBatch" min="1" max="128" step="1" value="16"><output for="mBatch"></output></label>
+    </div>
+    <div class="controls">
+      <label>KV heads <select id="mKv"><option value="32">32 (MHA)</option><option value="8" selected>8 (GQA)</option><option value="1">1 (MQA)</option></select></label>
+      <label>cache precision <select id="mBytes"><option value="2" selected>FP16</option><option value="1">FP8</option><option value="0.5">INT4</option></select></label>
+      <label>weights (B params) <input type="range" id="mParams" min="1" max="70" step="1" value="8"><output for="mParams"></output></label>
+      <label>weight precision <select id="mWBytes"><option value="2" selected>FP16</option><option value="1">INT8</option><option value="0.5">INT4</option></select></label>
+      <label>GPU <select id="mGpu"><option value="24">24 GB</option><option value="80" selected>80 GB</option></select></label>
+    </div>
+    <div class="readout-line" id="mRead"></div>
+    <div class="caption"><b>What to try:</b> set the batch to 16 and the GPU to 24 GB, then switch KV heads between MHA, GQA and MQA. Then lower the cache precision. <b>What to notice:</b> the orange cache bar passes the green GPU line long before the weights do. The three small bars at the bottom show what MHA, GQA and MQA would cost with all your other settings. The model sizes are a calculator, not a benchmark: the query-head count is fixed at 32 for the GQA/MQA comparison, and real servers also need some memory for activations.</div>
+  </div>
+
+  <h2>Shrinking the cache</h2>
+  <p>The cache is the main memory cost of long context. Many designs reduce it. They attack different factors in the formula.</p>
+  <table>
+    <tr><th>Method</th><th>Factor it attacks</th><th>Idea</th></tr>
+    <tr><td><strong>Multi-query attention (MQA)</strong></td><td>kv_heads → 1</td><td>All query heads share one K and one V. The cache is 32× smaller than MHA with 32 heads. Quality can drop a little.</td></tr>
+    <tr><td><strong>Grouped-query attention (GQA)</strong></td><td>kv_heads → groups</td><td>Query heads form groups. Each group shares one K/V pair. The 8B model uses 8 groups of 4 query heads: a 4× cut with little quality loss. Most modern open models use GQA.</td></tr>
+    <tr><td><strong>Sliding-window attention</strong></td><td>seq_len → window</td><td>A token sees only the last <span class="m">W</span> tokens. The cache never grows beyond <span class="m">W</span> tokens per layer. Mistral 7B used <span class="m">W</span> = 4096. Information still travels far through the stacked layers, but exact long-range recall is weaker. Some models mix a few full-attention layers with many windowed layers.</td></tr>
+    <tr><td><strong>Multi-head latent attention (MLA)</strong></td><td>per-token vector size</td><td>DeepSeek's design. Instead of K and V per head, it stores one small <strong>compressed latent vector</strong> per token. The full K and V are rebuilt from it by learned matrices when needed. DeepSeek reports a very large cache reduction against ordinary multi-head attention.</td></tr>
+    <tr><td><strong>Cache quantization</strong></td><td>bytes_per_value</td><td>Store K and V in FP8 or INT4 instead of FP16. This gives a 2× to 4× cut, with a small accuracy cost that grows at long context.</td></tr>
+  </table>
+  <div class="callout intuition">GQA works because many query heads ask similar questions about the same text. They do not need each their own private copy of the "index" (K) and the "content" (V). Sharing keeps most of the quality and gives most of the memory saving. The sharing must be chosen <em>at training time</em>: the architecture is part of the model.</div>
+
+  <h2>Prefill and decode</h2>
+  <p>One request has two very different phases.</p>
+  <table>
+    <tr><th></th><th>Prefill</th><th>Decode</th></tr>
+    <tr><td>What happens</td><td>The model reads the whole prompt in <strong>one parallel pass</strong>. It fills the KV cache.</td><td>The model makes <strong>one token per pass</strong>. It appends one entry to the cache.</td></tr>
+    <tr><td>Tokens per pass</td><td>Thousands</td><td>One (per user)</td></tr>
+    <tr><td>Limit</td><td><strong>Compute-bound</strong>: the GPU's arithmetic units are busy.</td><td><strong>Memory-bandwidth-bound</strong>: the GPU waits for data from memory.</td></tr>
+    <tr><td>Metric it controls</td><td><strong>Time to first token</strong> (TTFT)</td><td><strong>Tokens per second</strong> (speed of the stream)</td></tr>
+  </table>
+  <p>Why is decode memory-bound? One decode step must read <strong>every weight</strong> once (16 GB for the 8B model in FP16) and <strong>the whole cache</strong> of the conversation. But it does very little arithmetic with them: about 2 operations per weight (one multiply, one add), for one token. The GPU spends its time waiting for bytes.</p>
+  <p>This gives a simple upper bound on decode speed with a single user:</p>
+  <div class="math">tokens/s ≲ memory bandwidth ÷ bytes read per step</div>
+  <p>A data-center GPU of the H100 class has a memory bandwidth of roughly 3 TB/s. So 16 GB of weights take about 5 ms to read. The limit is then roughly 200 tokens/s, however fast the arithmetic units are. A consumer GPU with roughly 1 TB/s has a limit of roughly 60 tokens/s with the same model. These are upper bounds: real systems also read the KV cache and have overheads, so they are slower. Quantizing the weights to 4 bits (a quarter of the bytes) raises the limit about 4×.</p>
+  <p>Prefill is different. A 2,000-token prompt costs about 2 × 8 billion × 2,000 ≈ 32 TFLOP. A fast GPU does this in roughly 0.1 s. Each weight is read from memory once and used for 2,000 tokens, so the arithmetic units stay busy.</p>
+  <div class="callout key"><strong>Arithmetic intensity</strong> is the number of operations done per byte read from memory. Decode at batch 1 has an intensity of about 1 operation per byte: far too low. Prefill reuses each weight for thousands of tokens: high intensity. A GPU needs roughly 300 operations per byte to stay busy (its peak operations per second divided by its bandwidth). Below that number, memory limits the speed. Above it, compute limits the speed.</div>
+
+  <h2>Batching: share the weight read</h2>
+  <p>If memory reads limit decode, there is a trick. Serve <strong>many users in one step</strong>. The weights are read once, and all users share the read. Each user adds only a little extra arithmetic and the read of their own cache.</p>
+  <p>With batch size <span class="m">B</span>, one step reads about <span class="m">weights + B × (cache per user)</span> bytes and does <span class="m">B</span> times the arithmetic. Intensity grows nearly in proportion to <span class="m">B</span> (for FP16 weights, about <span class="m">B</span> operations per byte). So throughput grows almost linearly with <span class="m">B</span>, until one of two walls appears:</p>
+  <ol>
+    <li><strong>Compute wall:</strong> at <span class="m">B</span> near 300 for this model and GPU, the arithmetic units become the limit.</li>
+    <li><strong>Cache wall:</strong> the caches of all users must be read at every step, and they must fit in memory. With long contexts, cache reads can dominate long before the compute wall.</li>
+  </ol>
+
+  <h3>Figure 3: why a bigger batch is cheaper per token</h3>
+  <div class="figure">
+    <canvas id="roofCanvas"></canvas>
+    <div class="controls">
+      <label>batch (users) <input type="range" id="rBatch" min="0" max="12" step="0.05" value="0"><output for="rBatch"></output></label>
+      <label>context per user (tokens) <input type="range" id="rCtx" min="0" max="32768" step="512" value="4096"><output for="rCtx"></output></label>
+    </div>
+    <div class="readout-line" id="rRead"></div>
+    <div class="caption"><b>What to try:</b> start at batch 1, then slide the batch to the right. Then raise the context. <b>What to notice:</b> the blue line (total tokens/s for all users) climbs steeply at first, because the step time barely changes: the weight read is shared. Set the context to 0 to see the clean version. The orange line (tokens/s <em>for one user</em>) stays flat, then falls. That is the <b>throughput vs latency trade-off</b>: a bigger batch serves more users, but each user waits longer per token. A long context makes the cache read heavy and bends both lines down early. <i>Idealized model: H100-class numbers (roughly 1000 TFLOP/s FP16, roughly 3.35 TB/s), 8B model in FP16, perfect overlap of compute and memory, attention arithmetic ignored. Real systems reach perhaps half of these. The right end of the curves is unrealistic: a batch of 4096 users with long contexts would not fit in GPU memory (figure 2).</i></div>
+  </div>
+
+  <h3>Continuous batching</h3>
+  <p>Users do not start and finish together. One answer has 20 tokens. Another has 2,000. A simple server waits for the whole batch to end before it starts new work. The short requests finish early, and their GPU slots sit idle.</p>
+  <p><strong>Continuous batching</strong> (also called in-flight batching) fixes this. The server decides <strong>at every step</strong> which requests are in the batch. A finished request leaves. A waiting request joins, and its prefill runs in the next step (often split into chunks, so that a long prompt does not stall the other users' streams). The GPU stays full. This is the main reason a modern serving engine reaches several times the throughput of a simple loop.</p>
+
+  <h2>Managing the cache: paging and prefixes</h2>
+  <h3>PagedAttention</h3>
+  <p>A cache grows by one entry per step, and nobody knows in advance how long an answer will be. A simple server reserves one large contiguous block per request, sized for the maximum length. Most of that block stays empty. This wastes memory, and it <strong>fragments</strong> memory, as free gaps become too small to use.</p>
+  <p><strong>PagedAttention</strong> (the idea behind vLLM) borrows from the operating system's virtual memory. The cache is cut into small fixed-size <strong>pages</strong> (for example 16 tokens each). A table maps the logical positions of a conversation to physical pages, which can be anywhere. A new page is allocated only when the old one is full. Waste falls to less than one page per request. More users fit on the same GPU, so throughput rises.</p>
+  <h3>Prefix caching (prompt caching)</h3>
+  <p>Many requests start with the same text: a long system prompt, a tool list, a shared document. The cache for a given prefix is always the same, because the model is causal. So the server can <strong>keep it and reuse it</strong>. The new request skips the prefill of the shared part and starts at the first different token. Pages can be shared between requests, with copy-on-write behavior if they diverge.</p>
+  <div class="callout industry"><strong>Why API providers discount cached input tokens.</strong> A cache hit saves the prefill compute for those tokens. The provider pays only for the memory that holds the cache. So it charges less, and TTFT also drops. To benefit, put the stable text <strong>first</strong> and the changing text <strong>last</strong>. One changed token early in the prompt invalidates the cache for everything after it. Exact pricing rules differ by provider.</div>
+
+  <h2>Sampling: choosing the next token</h2>
+  <p>The last layer gives one <strong>logit</strong> per vocabulary token (about 128,000 tokens for Llama 3). The softmax (lesson 4) turns logits into probabilities. Then we <strong>choose</strong> one token. The rule for choosing is a <strong>decoding strategy</strong>. It changes the style of the text a lot. It does not change the model.</p>
+  <table>
+    <tr><th>Strategy</th><th>Rule</th><th>Effect</th></tr>
+    <tr><td><strong>Greedy</strong></td><td>Take the most probable token.</td><td>Deterministic. Can fall into <strong>loops</strong>: after a repeated phrase, the repeat is the most likely continuation, so the model repeats again, and again.</td></tr>
+    <tr><td><strong>Temperature</strong> <span class="m">T</span></td><td>Divide logits by <span class="m">T</span> before the softmax: <span class="m">p<sub>i</sub> ∝ exp(z<sub>i</sub> / T)</span>.</td><td>Low <span class="m">T</span> sharpens, high <span class="m">T</span> flattens. <span class="m">T</span> → 0 is greedy.</td></tr>
+    <tr><td><strong>Top-k</strong></td><td>Keep the <span class="m">k</span> most probable tokens. Renormalize.</td><td>Removes the long tail of nonsense tokens. A fixed <span class="m">k</span> is blunt: sometimes 5 tokens are plausible, sometimes 500.</td></tr>
+    <tr><td><strong>Top-p (nucleus)</strong></td><td>Keep the smallest set of top tokens whose total probability is at least <span class="m">p</span>. Renormalize.</td><td>Adapts to the model's confidence: few tokens when it is sure, many when it is not.</td></tr>
+    <tr><td><strong>Min-p</strong></td><td>Keep tokens with probability at least <span class="m">m</span> × (probability of the best token).</td><td>Another adaptive cut. The threshold scales with the top token.</td></tr>
+    <tr><td><strong>Repetition / frequency penalty</strong></td><td>Subtract from the logit of tokens that already appeared.</td><td>Reduces loops. A strong penalty harms text that must repeat words (code, names).</td></tr>
+  </table>
+  <p>Common practice combines them in this order: temperature, then top-k, then top-p, then min-p, with renormalization after each cut. Figure 4 lets you do this by hand.</p>
+
+  <h3>Figure 4: the sampling playground</h3>
+  <div class="figure">
+    <canvas id="sampCanvas"></canvas>
+    <div class="controls">
+      <label>temperature <input type="range" id="sT" min="0.05" max="2" step="0.05" value="1"><output for="sT"></output></label>
+      <label>top-k <input type="range" id="sK" min="1" max="12" step="1" value="12"><output for="sK"></output></label>
+      <label>top-p <input type="range" id="sP" min="0.1" max="1" step="0.01" value="1"><output for="sP"></output></label>
+      <label>min-p <input type="range" id="sM" min="0" max="0.5" step="0.01" value="0"><output for="sM"></output></label>
+      <button class="primary" id="sDraw">Sample 20</button>
+    </div>
+    <div class="readout-line" id="sRead">Press "Sample 20".</div>
+    <div class="caption"><b>What to try:</b> set the temperature to 0.2, then to 2. Then set top-p to 0.8. Then press "Sample 20" after each change. <b>What to notice:</b> the outline shows the probability after the temperature only. The solid bar shows what is left after all cuts, renormalized. Gray rows are removed and can never be drawn. At top-k = 1 (or very low temperature) every draw is the same token. <i>Toy figure: the logits are a made-up distribution for the text "The best way to learn is to …"; they do not come from a real model.</i></div>
+  </div>
+
+  <h3>Structured output (constrained decoding)</h3>
+  <p>Sometimes the output must follow a format: valid JSON, a fixed schema, a regular expression, a grammar. We cannot trust the model to obey. Instead, we <strong>mask</strong> at every step: a program tracks the grammar state, and finds which tokens are legal next. All other tokens get a logit of <span class="m">−∞</span> before the softmax, so their probability is exactly 0. The model chooses only among legal tokens. The output is valid by construction.</p>
+  <div class="callout warn">Masking guarantees the <em>form</em>, not the <em>content</em>. A valid JSON object can still hold wrong values. Hard masks can also hurt quality if the format forces the model into a spot where no good token is legal. Let the model "think" in free text first when the task needs reasoning.</div>
+
+  <h2>Quantizing the weights</h2>
+  <p>Decode reads all weights at every step. So the number of <strong>bytes per weight</strong> sets the speed. <strong>Quantization</strong> stores each weight with fewer bits. Lesson 13 used it for QLoRA. Here it serves a second goal: faster, cheaper serving.</p>
+  <table>
+    <tr><th>Format</th><th>Bytes per weight</th><th>8B model size</th><th>Notes</th></tr>
+    <tr><td>FP16 / BF16</td><td>2</td><td>about 16 GB</td><td>The normal training and serving format.</td></tr>
+    <tr><td>FP8 / INT8</td><td>1</td><td>about 8 GB</td><td>Usually almost no quality loss. FP8 is supported in hardware on recent GPUs.</td></tr>
+    <tr><td>INT4</td><td>0.5 (plus scales)</td><td>about 4–5 GB</td><td>Small but measurable quality loss. Fits on a laptop GPU.</td></tr>
+  </table>
+  <p>The basic recipe: split the weights into small groups (for example 64 or 128 values). For each group, store one scale factor <span class="m">s</span>. Store each weight as a small integer <span class="m">q</span>:</p>
+  <div class="math">w ≈ s · q, &nbsp; q = round(w / s), &nbsp; s = max|w| / (2<sup>bits−1</sup> − 1)</div>
+  <p>At run time the GPU reads the small integers and multiplies by <span class="m">s</span> on the fly. The rounding error is the quality cost. Smart methods (GPTQ, AWQ and others) choose the rounding using a small calibration set, so that the output of each layer changes as little as possible. Activations and the KV cache can be quantized too, but they are harder: a few large outlier values make the scale large and the small values lose precision.</p>
+  <div class="callout llm">Quantization gives memory <em>and</em> speed, in a memory-bound decode. A 4-bit 8B model uses a quarter of the bytes. It can run at up to about 3–4× the batch-1 speed of FP16, and it fits on a 12 GB GPU with room for a cache. The price is a small, uneven loss in quality. Always test on your own task: the loss is larger for small models, for reasoning and for math.</div>
+
+  <h2>Speculative decoding</h2>
+  <p>Decode is slow because the big model makes one token per pass, and each pass reads all weights. But look at the memory-bound regime again: reading the weights for <strong>one</strong> token costs almost the same as reading them for <strong>five</strong> tokens. The extra arithmetic is free. The problem is that the next token depends on the previous one.</p>
+  <p><strong>Speculative decoding</strong> turns this around:</p>
+  <ol>
+    <li>A small, fast <strong>draft model</strong> (for example 1B parameters) writes <span class="m">k</span> tokens ahead, one at a time. It is cheap.</li>
+    <li>The big <strong>target model</strong> checks all <span class="m">k</span> draft tokens in <strong>one parallel pass</strong>, like a tiny prefill. It computes its own probabilities at every position.</li>
+    <li>Going left to right, each draft token is <strong>accepted</strong> if the target agrees. At the first disagreement, the target's own token replaces the draft token. The rest of the draft is discarded.</li>
+    <li>If all <span class="m">k</span> tokens are accepted, the target pass also gives one extra "bonus" token.</li>
+  </ol>
+  <p>Every round yields at least one token (the target's own), so it never gives fewer tokens per target pass. It can still be slower in wall-clock time, if the draft model costs too much or most drafts are rejected. With sampling, the rule is: accept draft token <span class="m">x</span> with probability <span class="m">min(1, p(x)/q(x))</span>, where <span class="m">p</span> is the target and <span class="m">q</span> is the draft probability. On rejection, sample a replacement from the normalized residual <span class="m">max(0, p − q)</span>. This rule is <strong>exact</strong>: the final text has the same distribution as text from the target model alone. Speculation changes the speed, not the output.</p>
+  <p>Suppose each draft token is accepted with probability <span class="m">α</span>, independently. The expected number of tokens per target pass is:</p>
+  <div class="math">E[tokens per round] = (1 − α<sup>k+1</sup>) / (1 − α)</div>
+  <p>Let <span class="m">c</span> be the cost of one draft step relative to one target pass (for example 0.05). A round costs <span class="m">1 + c·k</span> target-pass units. So:</p>
+  <div class="math">speedup ≈ (1 − α<sup>k+1</sup>) / ( (1 − α) · (1 + c·k) )</div>
+  <p>Example: <span class="m">α</span> = 0.8, <span class="m">k</span> = 4, <span class="m">c</span> = 0.05. Tokens per round = (1 − 0.8⁵)/0.2 = 3.36. Cost = 1.2. Speedup ≈ 2.8×. The independence assumption is a simplification. Real acceptance varies with the text: code and boilerplate are easy to guess, creative writing is not.</p>
+
+  <h3>Figure 5: draft, verify, accept</h3>
+  <div class="figure">
+    <canvas id="specCanvas"></canvas>
+    <div class="controls">
+      <label>acceptance α <input type="range" id="spA" min="0.1" max="0.99" step="0.01" value="0.8"><output for="spA"></output></label>
+      <label>draft length k <input type="range" id="spK" min="1" max="8" step="1" value="4"><output for="spK"></output></label>
+      <label>draft cost c <input type="range" id="spC" min="0.01" max="0.3" step="0.01" value="0.05"><output for="spC"></output></label>
+      <button class="primary" id="spPlay">Pause</button>
+      <button id="spReset">Reset</button>
+    </div>
+    <div class="readout-line" id="spRead"></div>
+    <div class="caption"><b>What to try:</b> lower α to 0.3 and watch the rejections come early. Then raise k to 8 with α low: the long drafts are wasted. <b>What to notice:</b> <span class="chip" style="background:#7ee787"></span>green boxes are accepted draft tokens. The <span class="chip" style="background:#ff7b72"></span>red box is the first rejection, replaced by the target's token. Gray boxes after it are discarded. The speedup readout uses the formula above; the measured line counts this animation's own random rounds, so it moves around the formula. <i>Toy simulation: the words are a fixed sentence, and accept/reject outcomes are random draws with probability α.</i></div>
+  </div>
+
+  <h2>The metrics that matter</h2>
+  <table>
+    <tr><th>Metric</th><th>Meaning</th><th>Mostly set by</th></tr>
+    <tr><td><strong>TTFT</strong> (time to first token)</td><td>Delay from sending the request to the first output token.</td><td>Prefill speed, prompt length, queue wait, prefix-cache hits.</td></tr>
+    <tr><td><strong>Inter-token latency</strong> / tokens per second per user</td><td>How fast the stream flows after the first token.</td><td>Decode step time: weight bytes, cache bytes, batch size.</td></tr>
+    <tr><td><strong>Throughput</strong></td><td>Total tokens per second across all users, per GPU.</td><td>Batch size, cache memory, continuous batching.</td></tr>
+    <tr><td><strong>Cost per token</strong></td><td>GPU price divided by throughput.</td><td>Mostly throughput.</td></tr>
+  </table>
+  <p>The metrics pull against each other. A big batch raises throughput and lowers cost, but it slows each user's stream (figure 3). A chat product cares about TTFT and a stream faster than reading speed (roughly 10–20 tokens/s is enough for reading). A batch job that summarizes a million documents cares only about throughput. The operator must choose where on the curve to run.</p>
+
+  <h2>What long context costs</h2>
+  <ul>
+    <li><strong>Memory:</strong> the cache grows linearly with length. The 8B model needs about 1 GiB per 8k tokens, per user.</li>
+    <li><strong>Prefill time:</strong> the MLP and projection work grows linearly with prompt length. The attention work grows with the <em>square</em> of the length, so it dominates at very long lengths. Optimized kernels such as FlashAttention reduce the memory traffic, not the number of operations.</li>
+    <li><strong>Decode speed:</strong> every step reads the whole cache. A long context slows every token, and it cuts the number of users per GPU.</li>
+    <li><strong>Quality:</strong> a model can accept 128k tokens and still use the middle of the context badly. A long window is a capacity, not a guarantee of recall.</li>
+  </ul>
+  <div class="callout industry">This is why long-context requests are often priced higher or limited, why prefix caching matters for agents that resend a growing conversation, and why retrieval (lessons 17–19) is often better than filling the window: it sends 2k relevant tokens instead of 200k mixed ones.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Generation is a loop: one token per pass, appended, repeated. Passes cannot run in parallel.</li>
+      <li>The <strong>KV cache</strong> stores the keys and values of past tokens for every layer and KV head. It turns the repeated <span class="m">n²</span> work into <span class="m">n</span> token-passes, and it costs memory: <span class="m">2 × layers × kv_heads × head_dim × seq × batch × bytes</span>, which is 128 KiB per token for the 8B model.</li>
+      <li><strong>Prefill</strong> is compute-bound and sets TTFT. <strong>Decode</strong> is memory-bandwidth-bound and sets tokens per second. Batching shares the weight read, so it raises throughput at the cost of per-user speed.</li>
+      <li>GQA/MQA, sliding windows, MLA and cache quantization shrink the cache. PagedAttention removes fragmentation. Prefix caching reuses shared prompts.</li>
+      <li>Sampling (temperature, top-k, top-p, min-p, penalties, grammar masks) changes how the next token is chosen. Weight quantization cuts bytes per step. Speculative decoding verifies several draft tokens in one pass and keeps the target model's exact distribution.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: KV cache animation (toy, one layer, one head, 8-number vectors).
+ *
+ * Purpose: show WHY the cache saves work. A sentence of 10 tokens; the
+ * first 5 are the prompt. Step 0 is the prefill (5 tokens at once), steps
+ * 1..4 are decode steps. At every step we paint which Q/K/V rows are
+ * COMPUTED (orange) and which are only READ from the cache (blue/purple).
+ * The counters are exact for this toy, so the reader can verify them by hand.
+ */
+(function () {
+  const { setupCanvas, rng, C, loop, mix } = ML;
+  const canvas = document.getElementById("kvCanvas");
+  const words = ["The", "cat", "sat", "on", "the", "mat", "and", "purred", "softly", "."];
+  const PROMPT = 5, STEPS = 5, N = words.length, D = 8;
+  let step = 0, useCache = true, timer = 0;
+
+  // Random but fixed vectors (seeded: the figure looks the same on reload).
+  const r = rng(16);
+  const Q = [], K = [], V = [];
+  for (let i = 0; i < N; i++) {
+    Q.push(Array.from({ length: D }, r)); K.push(Array.from({ length: D }, r)); V.push(Array.from({ length: D }, r));
+  }
+  // Fixed attention scores per step so bars do not flicker between redraws.
+  const scores = [];
+  for (let s = 0; s < STEPS; s++) scores.push(Array.from({ length: N }, () => r.normal() * 1.2));
+
+  // L = number of tokens already in the text at step s.
+  const L = (s) => PROMPT + s;
+
+  // Exact operation counts, summed from step 0 to step s.
+  // "proj" = tokens that need Q/K/V projections (and MLP) computed.
+  // "pairs" = query-key dot products in attention.
+  function counts(s, cached) {
+    let proj = 0, pairs = 0;
+    for (let i = 0; i <= s; i++) {
+      const len = L(i);
+      if (cached) {
+        proj += i === 0 ? len : 1;                       // prefill does the prompt, then 1 token per step
+        pairs += i === 0 ? len * (len + 1) / 2 : len;     // the prefill triangle, then one row
+      } else {
+        proj += len;                                      // everything again, every step
+        pairs += len * (len + 1) / 2;                     // the whole triangle again, every step
+      }
+    }
+    return { proj, pairs };
+  }
+
+  function draw() {
+    const { ctx, w, h } = st;
+    ctx.clearRect(0, 0, w, h);
+    const len = L(step);
+    const cw = 10, ch = 18, gap = 14, rowH = 30, y0 = 58;
+    const xTok = 14, xQ = 84, xK = xQ + D * cw + gap, xV = xK + D * cw + gap, xA = xV + D * cw + gap + 8;
+    const barW = Math.max(40, w - xA - 14);
+    ctx.font = "12px system-ui"; ctx.textBaseline = "middle";
+    // Column headers.
+    ctx.fillStyle = C.dim; ctx.textAlign = "left";
+    ctx.fillText("token", xTok, 22); ctx.fillText("Q (query)", xQ, 22);
+    ctx.fillText("K cache", xK, 22); ctx.fillText("V cache", xV, 22);
+    ctx.fillText("attention of newest query", xA, 22);
+    ctx.fillStyle = useCache ? C.green : C.orange;
+    ctx.fillText(useCache ? `step ${step}: ${step === 0 ? "PREFILL (prompt in parallel)" : "DECODE (1 new token)"}` : `step ${step}: recompute all ${len} tokens`, xTok, 40);
+
+    // Softmax of this step's scores over the visible rows (causal: rows < len).
+    let mx = -1e9; for (let j = 0; j < len; j++) mx = Math.max(mx, scores[step][j]);
+    let sum = 0; const ex = []; for (let j = 0; j < len; j++) { ex[j] = Math.exp(scores[step][j] - mx); sum += ex[j]; }
+
+    for (let j = 0; j < N; j++) {
+      const y = y0 + j * rowH;
+      const present = j < len, ghost = j === len;
+      // Is this row computed in this step? Cached: only new rows. Naive: all.
+      const fresh = present && (!useCache || (step === 0 ? true : j === len - 1));
+      ctx.textAlign = "left";
+      ctx.fillStyle = present ? (j >= PROMPT ? C.green : C.text) : C.dim;
+      ctx.globalAlpha = present ? 1 : 0.35;
+      ctx.fillText(words[j] + (j < PROMPT ? "" : "  ·gen"), xTok, y + ch / 2);
+      ctx.globalAlpha = 1;
+      if (ghost) { ctx.fillStyle = C.green; ctx.fillText("← the model now predicts this token", xA, y + ch / 2); }
+      // Q/K/V cells.
+      for (const [x, arr, hue] of [[xQ, Q, C.green], [xK, K, C.blue], [xV, V, C.purple]]) {
+        for (let c = 0; c < D; c++) {
+          if (!present) { ctx.strokeStyle = C.border; ctx.strokeRect(x + c * cw + .5, y + .5, cw - 1, ch - 1); continue; }
+          // Q is only needed for rows computed in this step; a cached model never stores old Q.
+          if (x === xQ && !fresh) { ctx.strokeStyle = C.border; ctx.strokeRect(x + c * cw + .5, y + .5, cw - 1, ch - 1); continue; }
+          ctx.fillStyle = mix(C.bg, fresh ? C.orange : hue, 0.25 + 0.75 * arr[j][c]);
+          ctx.fillRect(x + c * cw, y, cw - 1, ch);
+        }
+      }
+      // Attention bar for the newest query (last present row): green, over all K rows.
+      if (present) {
+        const bw = (ex[j] / sum) * (barW - 36) * 1.6;
+        ctx.fillStyle = C.green; ctx.globalAlpha = 0.85;
+        ctx.fillRect(xA, y + 2, Math.min(barW - 36, bw), ch - 4); ctx.globalAlpha = 1;
+        ctx.fillStyle = C.dim; ctx.textAlign = "left";
+        ctx.fillText((ex[j] / sum).toFixed(2), xA + Math.min(barW - 36, bw) + 5, y + ch / 2);
+      }
+    }
+    // Highlight the newest query row.
+    ctx.strokeStyle = C.green; ctx.lineWidth = 1.5;
+    ctx.strokeRect(xQ - 4, y0 + (len - 1) * rowH - 3, xA - xQ - 10 + 0, ch + 6);
+    ctx.lineWidth = 1;
+
+    // Readout under the canvas.
+    const a = counts(step, true), b = counts(step, false), cur = useCache ? a : b;
+    document.getElementById("kvRead").innerHTML =
+      `Mode: <b>${useCache ? "with cache" : "without cache"}</b> · so far (this mode): ` +
+      `<b>${cur.proj}</b> token projections, <b>${cur.pairs}</b> q·k pairs · ` +
+      `with cache: ${a.proj} / ${a.pairs} · without: ${b.proj} / ${b.pairs} · ` +
+      `ratio ${(b.proj / a.proj).toFixed(1)}× / ${(b.pairs / a.pairs).toFixed(1)}×`;
+  }
+  const st = setupCanvas(canvas, draw);
+
+  function next() { step = (step + 1) % STEPS; timer = 0; draw(); }
+  const lp = loop(canvas, (dt) => { timer += dt; if (timer > 1.6) next(); });
+  const playBtn = document.getElementById("kvPlay");
+  playBtn.onclick = () => { if (lp.running) { lp.stop(); playBtn.textContent = "Play"; } else { lp.start(); playBtn.textContent = "Pause"; } };
+  document.getElementById("kvStep").onclick = next;
+  document.getElementById("kvReset").onclick = () => { step = 0; timer = 0; draw(); };
+  document.getElementById("kvMode").onclick = (e) => { useCache = !useCache; e.target.textContent = "Mode: " + (useCache ? "with cache" : "without cache"); draw(); };
+  draw();
+})();
+
+/*
+ * Figure 2: KV-cache memory calculator.
+ * Pure arithmetic from the formula in the text. The weight size is
+ * params × bytes; no overhead for activations is modeled (stated in caption).
+ */
+(function () {
+  const { setupCanvas, C, slider } = ML;
+  const canvas = document.getElementById("memCanvas");
+  const $ = (id) => document.getElementById(id);
+  const S = { layers: 32, hd: 128, ctx: 8, batch: 16, params: 8 };
+  const GB = 1e9; // decimal GB, as GPU vendors count memory
+
+  const cacheBytes = (kv) => 2 * S.layers * kv * S.hd * (S.ctx * 1024) * S.batch * parseFloat($("mBytes").value);
+
+  function draw() {
+    const { ctx, w, h } = st;
+    ctx.clearRect(0, 0, w, h);
+    const gpu = parseFloat($("mGpu").value), kv = parseFloat($("mKv").value);
+    const wGB = S.params * 1e9 * parseFloat($("mWBytes").value) / GB;
+    // One bar for the user's setting, then the three attention variants for comparison.
+    const rows = [["your setting", kv], ["MHA (32)", 32], ["GQA (8)", 8], ["MQA (1)", 1]];
+    const maxTotal = Math.max(gpu, ...rows.map(([, k]) => wGB + cacheBytes(k) / GB)) * 1.05;
+    const x0 = 100, x1 = w - 20, X = (g) => x0 + (g / maxTotal) * (x1 - x0);
+    const barH = 30, y0 = 34, pitch = (h - y0 - 30) / 4;
+    ctx.font = "12px system-ui"; ctx.textBaseline = "middle";
+    rows.forEach(([label, k], i) => {
+      const y = y0 + i * pitch, cGB = cacheBytes(k) / GB;
+      ctx.fillStyle = i === 0 ? C.text : C.dim; ctx.textAlign = "right";
+      ctx.fillText(label, x0 - 10, y + barH / 2);
+      ctx.fillStyle = C.blue; ctx.fillRect(X(0), y, X(wGB) - X(0), barH);
+      ctx.fillStyle = C.orange; ctx.fillRect(X(wGB), y, X(wGB + cGB) - X(wGB), barH);
+      // Anything past the GPU capacity is painted red: it does not fit.
+      if (wGB + cGB > gpu) {
+        ctx.fillStyle = C.red; const a = Math.max(X(gpu), X(0));
+        ctx.fillRect(a, y, X(wGB + cGB) - a, barH);
+      }
+      ctx.fillStyle = C.text; ctx.textAlign = "left";
+      ctx.fillText(`${(wGB + cGB).toFixed(1)} GB`, Math.min(X(wGB + cGB) + 6, w - 70), y + barH / 2);
+    });
+    // GPU capacity line.
+    ctx.strokeStyle = C.green; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(X(gpu), 22); ctx.lineTo(X(gpu), h - 14); ctx.stroke();
+    ctx.setLineDash([]); ctx.lineWidth = 1;
+    ctx.fillStyle = C.green; ctx.textAlign = "center"; ctx.fillText(`GPU: ${gpu} GB`, X(gpu), 12);
+    // Legend.
+    ctx.textAlign = "left"; ctx.fillStyle = C.blue; ctx.fillRect(x0, h - 18, 10, 10);
+    ctx.fillStyle = C.dim; ctx.fillText("weights", x0 + 14, h - 13);
+    ctx.fillStyle = C.orange; ctx.fillRect(x0 + 80, h - 18, 10, 10);
+    ctx.fillStyle = C.dim; ctx.fillText("KV cache", x0 + 94, h - 13);
+    ctx.fillStyle = C.red; ctx.fillRect(x0 + 170, h - 18, 10, 10);
+    ctx.fillStyle = C.dim; ctx.fillText("does not fit", x0 + 184, h - 13);
+
+    const c = cacheBytes(kv), perTok = 2 * S.layers * kv * S.hd * parseFloat($("mBytes").value);
+    const perSeq = perTok * S.ctx * 1024, free = gpu - wGB;
+    const maxB = free > 0 ? Math.floor(free * GB / perSeq) : 0;
+    $("mRead").innerHTML =
+      `cache per token: <b>${(perTok / 1024).toFixed(1)} KiB</b> · cache per user: <b>${(perSeq / GB).toFixed(2)} GB</b> · ` +
+      `cache total: <b>${(c / GB).toFixed(1)} GB</b> · weights: <b>${wGB.toFixed(1)} GB</b> · ` +
+      `max users that fit on ${gpu} GB: <b>${maxB}</b> · ${(wGB + c / GB) <= gpu ? "<span style='color:#7ee787'>fits</span>" : "<span style='color:#ff7b72'>does NOT fit</span>"}`;
+  }
+  const st = setupCanvas(canvas, draw);
+  slider("mLayers", (v) => { S.layers = v; draw && st.w && draw(); });
+  slider("mHd", (v) => { S.hd = v; st.w && draw(); });
+  slider("mCtx", (v) => { S.ctx = v; st.w && draw(); }, (v) => v + "k");
+  slider("mBatch", (v) => { S.batch = v; st.w && draw(); });
+  slider("mParams", (v) => { S.params = v; st.w && draw(); }, (v) => v + "B");
+  ["mKv", "mBytes", "mWBytes", "mGpu"].forEach((id) => $(id).addEventListener("change", draw));
+  draw();
+})();
+
+/*
+ * Figure 3: idealized roofline-style model of decode.
+ * step time = max(compute time, memory time). We ignore attention FLOPs and
+ * assume perfect overlap. All hardware numbers are rough H100-class values
+ * and are used only to show the SHAPE of the curves.
+ *   compute time = 2·P·B / FLOPS        (2 FLOPs per weight per token)
+ *   memory time  = (weight bytes + B · ctx · cacheBytesPerToken) / BW
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const canvas = document.getElementById("roofCanvas");
+  const P = 8e9, WB = 2 * P, FLOPS = 1e15, BW = 3.35e12, CPT = 131072; // 128 KiB per token
+  let lb = 0, ctxLen = 4096;
+
+  function step(B, ctxTok) {
+    const tc = 2 * P * B / FLOPS, tm = (WB + B * ctxTok * CPT) / BW;
+    return { t: Math.max(tc, tm), tc, tm };
+  }
+  const total = (B, c) => B / step(B, c).t;          // tokens/s for all users
+  const perUser = (B, c) => 1 / step(B, c).t;        // tokens/s for one user
+
+  function draw() {
+    const { ctx, w, h } = st;
+    // x: log2(batch) 0..12; y: log10(tokens/s) 0.5..5 (roughly 3 .. 100k).
+    const p = new Plot(st, 0, 12.4, 0.5, 5, 44);
+    p.clear(); p.axes("", "tokens / s", false);
+    ctx.fillStyle = C.dim; ctx.font = "11px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    ctx.fillText("batch size (users per step)", (p.left + p.right) / 2, p.bottom + 20);
+    for (let e = 0; e <= 12; e += 2) ctx.fillText(String(2 ** e), p.X(e), p.bottom + 4);
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    [[1, "10"], [2, "100"], [3, "1k"], [4, "10k"]].forEach(([e, t]) => ctx.fillText(t, p.left - 5, p.Y(e)));
+    // Ridge: the batch where compute time equals weight-read time (cache ignored).
+    const ridge = Math.log2(FLOPS / BW);
+    ctx.strokeStyle = C.border; ctx.setLineDash([4, 4]); ctx.beginPath();
+    ctx.moveTo(p.X(ridge), p.top); ctx.lineTo(p.X(ridge), p.bottom); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = C.dim; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+    ctx.fillText("compute-bound →", p.X(ridge) + 5, p.bottom - 6);
+    ctx.textAlign = "right"; ctx.fillText("← memory-bound", p.X(ridge) - 5, p.bottom - 6);
+    const xs = [], ys1 = [], ys2 = [];
+    for (let e = 0; e <= 12; e += 0.1) { const B = 2 ** e; xs.push(e); ys1.push(Math.log10(total(B, ctxLen))); ys2.push(Math.log10(perUser(B, ctxLen))); }
+    p.line(xs, ys1, C.blue, 2.5); p.line(xs, ys2, C.orange, 2.5);
+    // Current slider point on both curves.
+    const B = 2 ** lb;
+    p.dot(lb, Math.log10(total(B, ctxLen)), C.blue, 6, C.text);
+    p.dot(lb, Math.log10(perUser(B, ctxLen)), C.orange, 6, C.text);
+    // Prefill marker: 2048 prompt tokens share one weight read; cache reads negligible.
+    const pf = 2048 / (2 * P * 2048 / FLOPS);
+    p.dot(11, Math.log10(pf), C.green, 6, C.text);
+    ctx.fillStyle = C.green; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+    ctx.textBaseline = "middle"; ctx.fillText("prefill of a 2k-token prompt", p.X(11) - 10, p.Y(Math.log10(pf)));
+    // Legend.
+    ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillStyle = C.blue; ctx.fillRect(p.left + 10, p.bottom - 52, 10, 10); ctx.fillStyle = C.dim; ctx.fillText("all users together (throughput)", p.left + 26, p.bottom - 47);
+    ctx.fillStyle = C.orange; ctx.fillRect(p.left + 10, p.bottom - 34, 10, 10); ctx.fillStyle = C.dim; ctx.fillText("one user (stream speed)", p.left + 26, p.bottom - 29);
+    const s = step(B, ctxLen);
+    document.getElementById("rRead").innerHTML =
+      `batch ${Math.round(B)} · step time <b>${(s.t * 1000).toFixed(1)} ms</b> · limit: <b>${s.tm >= s.tc ? "memory" : "compute"}</b> · ` +
+      `one user: <b>${perUser(B, ctxLen).toFixed(0)}</b> tok/s · all users: <b>${total(B, ctxLen).toFixed(0)}</b> tok/s · ` +
+      `cache read per step: <b>${(B * ctxLen * CPT / 1e9).toFixed(1)} GB</b> (weights: 16 GB)`;
+  }
+  const st = setupCanvas(canvas, draw);
+  slider("rBatch", (v) => { lb = v; st.w && draw(); }, (v) => Math.round(2 ** v));
+  slider("rCtx", (v) => { ctxLen = v; st.w && draw(); }, (v) => v);
+  draw();
+})();
+
+/*
+ * Figure 4: sampling playground on a made-up distribution.
+ * Pipeline (same order as common libraries): temperature -> softmax ->
+ * top-k -> renormalize -> top-p -> renormalize -> min-p -> renormalize.
+ * The logits are TOY numbers, not from a real model.
+ */
+(function () {
+  const { setupCanvas, C, slider, rng } = ML;
+  const canvas = document.getElementById("sampCanvas");
+  const toks = ["practice", "read", "build", "teach", "watch", "write", "ask", "copy", "guess", "sleep", "xylophone", "#!$"];
+  const logits = [3.2, 2.6, 2.4, 1.5, 1.2, 0.9, 0.5, 0.0, -0.6, -1.8, -3.0, -4.0]; // sorted high to low
+  let T = 1, K = 12, Pp = 1, M = 0, final = null, seedCounter = 100;
+
+  function softmax(zs, t) {
+    const m = Math.max(...zs), e = zs.map((z) => Math.exp((z - m) / t)), s = e.reduce((a, b) => a + b, 0);
+    return e.map((v) => v / s);
+  }
+  // Returns {base, kept: 0/1 array, why: reason strings, probs: final probabilities}.
+  function pipeline() {
+    const base = softmax(logits, T);
+    const kept = logits.map(() => true), why = logits.map(() => "");
+    // Top-k: tokens are already sorted, so keep the first K.
+    for (let i = K; i < toks.length; i++) { kept[i] = false; why[i] = "top-k"; }
+    const renorm = () => { const s = base.reduce((a, p, i) => a + (kept[i] ? p : 0), 0); return base.map((p, i) => kept[i] ? p / s : 0); };
+    // Top-p on the renormalized distribution: smallest prefix with cumulative >= p.
+    let pr = renorm(), cum = 0, cut = false;
+    for (let i = 0; i < toks.length; i++) {
+      if (!kept[i]) continue;
+      if (cut) { kept[i] = false; why[i] = "top-p"; continue; }
+      cum += pr[i]; if (cum >= Pp - 1e-9) cut = true;
+    }
+    // Min-p: threshold relative to the best remaining token.
+    pr = renorm();
+    const top = Math.max(...pr);
+    for (let i = 0; i < toks.length; i++) if (kept[i] && pr[i] < M * top) { kept[i] = false; why[i] = "min-p"; }
+    return { base, kept, why, probs: renorm() };
+  }
+
+  function draw() {
+    const { ctx, w, h } = st;
+    ctx.clearRect(0, 0, w, h);
+    final = pipeline();
+    const x0 = 100, x1 = w - 80, rowH = (h - 20) / toks.length;
+    ctx.font = "12px system-ui"; ctx.textBaseline = "middle";
+    toks.forEach((t, i) => {
+      const y = 10 + i * rowH, bh = rowH - 6, k = final.kept[i];
+      ctx.fillStyle = k ? C.text : C.dim; ctx.textAlign = "right";
+      ctx.fillText(t, x0 - 10, y + bh / 2);
+      // Outline: probability after temperature only.
+      ctx.strokeStyle = C.dim; ctx.lineWidth = 1;
+      ctx.strokeRect(x0 + .5, y + .5, final.base[i] * (x1 - x0), bh);
+      // Solid bar: final renormalized probability, or gray if removed.
+      if (k) { ctx.fillStyle = C.green; ctx.fillRect(x0, y, final.probs[i] * (x1 - x0), bh); }
+      else { ctx.fillStyle = "#2a3242"; ctx.fillRect(x0, y, final.base[i] * (x1 - x0), bh); }
+      ctx.fillStyle = k ? C.text : C.dim; ctx.textAlign = "left";
+      const label = k ? `${(final.probs[i] * 100).toFixed(1)}%` : `cut: ${final.why[i]}`;
+      ctx.fillText(label, x0 + Math.max(final.base[i], final.probs[i]) * (x1 - x0) + 8, y + bh / 2);
+    });
+  }
+  const st = setupCanvas(canvas, draw);
+  const upd = () => { st.w && draw(); };
+  slider("sT", (v) => { T = v; upd(); }, (v) => v.toFixed(2));
+  slider("sK", (v) => { K = v; upd(); }, (v) => (v === 12 ? "off" : v));
+  slider("sP", (v) => { Pp = v; upd(); }, (v) => (v === 1 ? "off" : v.toFixed(2)));
+  slider("sM", (v) => { M = v; upd(); }, (v) => (v === 0 ? "off" : v.toFixed(2)));
+  document.getElementById("sDraw").onclick = () => {
+    // A fresh seed per click: each press gives new draws, but a run is reproducible.
+    const r = rng(seedCounter++); const out = [], counts = {};
+    for (let n = 0; n < 20; n++) {
+      let u = r(), acc = 0, pick = 0;
+      for (let i = 0; i < toks.length; i++) { acc += final.probs[i]; if (u <= acc) { pick = i; break; } pick = i; }
+      out.push(toks[pick]); counts[toks[pick]] = (counts[toks[pick]] || 0) + 1;
+    }
+    const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${t}×${c}`).join(", ");
+    document.getElementById("sRead").innerHTML = `20 draws: ${out.join(" ")}<br>counts: <b>${summary}</b> (${Object.keys(counts).length} distinct)`;
+  };
+  draw();
+})();
+
+/*
+ * Figure 5: speculative decoding simulation (toy).
+ * Each round: the draft proposes k words; each is "accepted" with
+ * probability alpha, independently (the simplification used by the
+ * formula in the text). Words are a fixed sentence so the reader can see
+ * that the committed text never changes with alpha: only the speed does.
+ */
+(function () {
+  const { setupCanvas, rng, C, loop, slider } = ML;
+  const canvas = document.getElementById("specCanvas");
+  const text = "Speculative decoding lets a small model guess ahead while a large model checks the guesses in one single pass , so the final text is exactly what the large model alone would write .".split(" ");
+  const decoys = ["banana", "maybe", "quickly", "zebra", "and", "of", "never", "blue"];
+  let alpha = 0.8, k = 4, c = 0.05, R = rng(5);
+  let committed, rounds, round, t, playing = true;
+  const T_DRAFT = 1.4, T_VERIFY = 1.1, T_SHOW = 1.6, T_TOTAL = T_DRAFT + T_VERIFY + T_SHOW;
+
+  function newRound() {
+    // Position of the first rejection, or k if every draft token is accepted.
+    let nAcc = 0; while (nAcc < k && R() < alpha) nAcc++;
+    const base = committed.length;
+    round = { nAcc, base, boxes: [] };
+    for (let j = 0; j < k; j++) {
+      const good = text[(base + j) % text.length];
+      round.boxes.push({ draft: j <= nAcc - 0 && j < nAcc ? good : decoys[(base + j) % decoys.length], good });
+    }
+    t = 0;
+  }
+  function reset() { committed = []; rounds = 0; R = rng(5); newRound(); draw(); }
+
+  // Tokens gained from one round: accepted ones + 1 (the fix or the bonus token).
+  const gain = () => round.nAcc + 1;
+  function commit() {
+    for (let j = 0; j < gain(); j++) committed.push(text[(round.base + j) % text.length]);
+    rounds++; newRound();
+  }
+  const expTok = () => (1 - Math.pow(alpha, k + 1)) / (1 - alpha);
+  const speedup = () => expTok() / (1 + c * k);
+
+  function draw() {
+    const { ctx, w, h } = st;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = "13px system-ui"; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    // Committed text, last words that fit, right-aligned to the end.
+    ctx.fillStyle = C.dim; ctx.fillText("Committed text (identical to what the target model alone would write):", 14, 18);
+    let shown = [], used = 0;
+    for (let i = committed.length - 1; i >= 0; i--) { const wd = ctx.measureText(committed[i] + " ").width; if (used + wd > w - 40) break; used += wd; shown.unshift(committed[i]); }
+    ctx.fillStyle = C.text; ctx.fillText((shown.length < committed.length ? "… " : "") + shown.join(" "), 14, 42);
+
+    const bw = Math.min(84, (w - 60) / (k + 1) - 8), bh = 36, gapx = 8;
+    const x0 = 20, yD = 120;
+    ctx.fillStyle = C.purple; ctx.fillText(`1. Draft model proposes ${k} tokens (one after the other, cheap)`, 14, yD - 26);
+    const tv = t - T_DRAFT;                       // time since verification started
+    const phase = t < T_DRAFT ? "draft" : t < T_DRAFT + T_VERIFY ? "verify" : "show";
+    for (let j = 0; j < k; j++) {
+      const bx = x0 + j * (bw + gapx), b = round.boxes[j];
+      const appearAt = T_DRAFT * (j + 1) / (k + 1);
+      if (t < appearAt) { ctx.strokeStyle = C.border; ctx.strokeRect(bx + .5, yD + .5, bw, bh); continue; }
+      let fill = C.purple, label = b.draft, dim = false;
+      if (phase === "show") {
+        const ts = t - T_DRAFT - T_VERIFY;
+        if (j < round.nAcc) fill = C.green;
+        else if (j === round.nAcc) { fill = ts > 0.7 ? C.green : C.red; label = ts > 0.7 ? b.good : b.draft; }
+        else { fill = "#3a4150"; dim = true; }
+      } else if (phase === "verify") {
+        // The sweep marker checks boxes from left to right.
+        const mark = tv / T_VERIFY * (k + 0.2);
+        if (j < mark && j < round.nAcc) fill = C.green;
+        else if (j < mark && j === round.nAcc) fill = C.red;
+      }
+      ctx.fillStyle = fill; ctx.globalAlpha = dim ? 0.55 : 1; ctx.fillRect(bx, yD, bw, bh); ctx.globalAlpha = 1;
+      ctx.fillStyle = dim ? C.dim : "#0b1020"; ctx.textAlign = "center";
+      ctx.fillText(label, bx + bw / 2, yD + bh / 2);
+      if (dim) { ctx.strokeStyle = C.dim; ctx.beginPath(); ctx.moveTo(bx + 6, yD + bh / 2); ctx.lineTo(bx + bw - 6, yD + bh / 2); ctx.stroke(); }
+      ctx.textAlign = "left";
+    }
+    // Bonus box when every draft token was accepted.
+    if (phase === "show" && round.nAcc === k) {
+      const bx = x0 + k * (bw + gapx);
+      ctx.fillStyle = C.green; ctx.fillRect(bx, yD, bw, bh);
+      ctx.fillStyle = "#0b1020"; ctx.textAlign = "center"; ctx.fillText(text[(round.base + k) % text.length], bx + bw / 2, yD + bh / 2);
+      ctx.fillStyle = C.green; ctx.textAlign = "left"; ctx.fillText("bonus", bx, yD + bh + 14);
+    }
+    // Target verification bar and sweep marker.
+    const yT = 220, total = k * (bw + gapx);
+    ctx.fillStyle = C.blue; ctx.fillText("2. Target model checks all of them in ONE parallel pass", 14, yT - 14);
+    ctx.fillStyle = "#26324a"; ctx.fillRect(x0, yT, total, 22);
+    if (phase !== "draft") {
+      const frac = phase === "verify" ? tv / T_VERIFY : 1;
+      ctx.fillStyle = C.blue; ctx.fillRect(x0, yT, total * frac, 22);
+    }
+    // Phase hint.
+    ctx.fillStyle = C.dim;
+    const hint = phase === "draft" ? "drafting…" : phase === "verify" ? "verifying…" :
+      round.nAcc === k ? `all ${k} accepted → ${k + 1} tokens from one target pass` :
+      `${round.nAcc} accepted, then a fix → ${round.nAcc + 1} token${round.nAcc ? "s" : ""} from one target pass`;
+    ctx.fillText(hint, 14, 275);
+
+    const emp = rounds ? committed.length / rounds : 0;
+    document.getElementById("spRead").innerHTML =
+      `expected tokens per target pass: <b>${expTok().toFixed(2)}</b> · cost per round: <b>${(1 + c * k).toFixed(2)}</b> target passes · ` +
+      `expected speedup: <b>${speedup().toFixed(2)}×</b><br>` +
+      `this animation: ${rounds} rounds, ${committed.length} tokens, measured ${emp ? emp.toFixed(2) : "–"} tokens/pass`;
+  }
+  const st = setupCanvas(canvas, draw);
+  const lp = loop(canvas, (dt) => { if (!playing) return; t += dt; if (t >= T_TOTAL) commit(); draw(); });
+  const playBtn = document.getElementById("spPlay");
+  playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? "Pause" : "Play"; };
+  document.getElementById("spReset").onclick = reset;
+  // Changing a slider restarts the animation: old rounds were drawn with other settings.
+  slider("spA", (v) => { alpha = v; if (committed) reset(); }, (v) => v.toFixed(2));
+  slider("spK", (v) => { k = v; if (committed) reset(); });
+  slider("spC", (v) => { c = v; if (committed) draw(); }, (v) => v.toFixed(2));
+  reset();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>11 · ML for physics and simulation</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="11">
+<nav id="sidebar"></nav>
+<main>
+  <h1>ML for physics and simulation</h1>
+  <p class="subtitle">Surrogates, PINNs, neural operators, graph simulators, digital twins.</p>
+
+  <h2>Why simulation needs ML</h2>
+  <p>Engineers have simulated physics on computers for decades. A <strong>finite element method</strong> (FEM) solver predicts how a part bends or heats. A <strong>computational fluid dynamics</strong> (CFD) solver predicts how air or water flows. These solvers cut space into a mesh of small cells. They then solve the physics equations (often partial differential equations, <strong>PDEs</strong>) on each cell.</p>
+  <p>These solvers are <strong>accurate</strong>, and they follow known laws. But they are <strong>slow</strong>. One run of a detailed CFD model can take hours or days on a cluster. Many real tasks need thousands of runs:</p>
+  <ul>
+    <li><strong>Design exploration:</strong> try 10,000 shapes of a wing, a heat sink or a pipe.</li>
+    <li><strong>Uncertainty quantification:</strong> run the model for many random inputs to see how the output varies.</li>
+    <li><strong>Real-time control:</strong> a controller needs an answer in milliseconds, not hours.</li>
+    <li><strong>Inverse problems:</strong> find the hidden cause (a material property, a leak position) that explains the measurements. This needs many forward runs.</li>
+  </ul>
+  <p>ML offers a trade. Spend compute <em>once</em> to train a model. Then get answers very fast. The price is that the answer is approximate, and you must check where it can be trusted.</p>
+
+  <h2>A spectrum from physics to data</h2>
+  <p>Models of physical systems sit on a line.</p>
+  <table>
+    <tr><th>Type</th><th>What it uses</th><th>Strength</th><th>Weakness</th></tr>
+    <tr><td><strong>White box</strong></td><td>Only physics equations. Parameters come from measurements.</td><td>Extrapolates. Follows conservation laws. Easy to explain.</td><td>Missing physics gives errors. Can be slow. Hard to build for complex systems.</td></tr>
+    <tr><td><strong>Grey box (hybrid)</strong></td><td>Physics for what we know. A learned part for what we do not know.</td><td>Needs little data. Often the best balance.</td><td>Needs a person who knows the physics.</td></tr>
+    <tr><td><strong>Black box</strong></td><td>Only data. A neural network or other generic model.</td><td>Fast. Works when the physics is unknown or too costly to solve.</td><td>Needs much data. Fails outside the data range. May break physical laws.</td></tr>
+  </table>
+  <div class="callout key">Physics is a very strong <strong>prior</strong>: knowledge that you put in the model before you see data. Every method in this lesson is a different way to combine data with this prior. The more physics you use, the less data you need, and the better the model extrapolates.</div>
+  <p>Lesson 7 used the word <em>inductive bias</em> for the same idea. A CNN assumes that nearby pixels matter. Here, we assume that known equations hold.</p>
+
+  <h2>1. Surrogate models</h2>
+  <p>A <strong>surrogate model</strong> (or <em>emulator</em>) is a fast stand-in for a slow simulator. The recipe is simple:</p>
+  <ol>
+    <li>Pick inputs: geometry, loads, material values, boundary conditions. Choose a set of them (for example by random sampling).</li>
+    <li>Run the slow solver for each set. Store the outputs: a stress field, a temperature, a drag number.</li>
+    <li>Train a regression model: inputs → outputs. This is plain supervised learning (lessons 1–5). The solver is the "labeler".</li>
+    <li>Use the model instead of the solver, where it is accurate.</li>
+  </ol>
+  <p>Which model? It depends on the size of the problem.</p>
+  <ul>
+    <li><strong>Gaussian processes</strong> (lesson 6) when you have only tens to hundreds of runs and few inputs. They also give an error bar. This is the classic choice, and it is the engine of Bayesian optimization (lesson 10).</li>
+    <li><strong>Neural networks (MLPs)</strong> when you have thousands of runs and more inputs.</li>
+    <li><strong>Reduced-order models.</strong> The output is often a field, with millions of numbers. But the fields from a family of runs often look alike. <strong>Proper orthogonal decomposition</strong> (POD) is the same as PCA (lesson 6): find a few "modes" so that each field is a sum of modes. Then the model only has to predict 10 to 50 mode weights, not millions of numbers. A regression model (GP or MLP) maps inputs to those weights.</li>
+  </ul>
+  <div class="callout industry">Surrogates are common in aerospace, automotive and energy engineering. For example, a team can run a crash or CFD solver offline for a few hundred designs, then search the design space with a surrogate in seconds. Commercial simulation vendors now include such tools, and NVIDIA offers a framework for this work, called Modulus and now PhysicsNeMo.</div>
+  <p>Figure 4 at the end of this lesson shows a tiny surrogate for the heat equation.</p>
+
+  <h2>2. Physics-informed neural networks (PINNs)</h2>
+  <p>A <strong>PINN</strong> is a neural network that takes position and time as input, and gives the physical field as output: <span class="m">u(x, t)</span>. Instead of training it only on data, we also train it so that it <strong>obeys the PDE</strong>.</p>
+  <p>How do we check that the network obeys the PDE? We need derivatives of the output with respect to the input, such as <span class="m">∂u/∂t</span>. <strong>Automatic differentiation</strong> (the same tool that gives backpropagation, lesson 5) computes them exactly. Suppose the law is <span class="m">du/dt = −k·u</span> (decay). We define the <strong>residual</strong>: how much the law is violated at a point.</p>
+  <div class="math">residual(t) = du/dt + k·u(t)</div>
+  <p>If the residual is zero everywhere, the law holds. The loss has three parts:</p>
+  <div class="math">L = L<sub>data</sub> + λ · L<sub>physics</sub> + L<sub>boundary</sub></div>
+  <ul>
+    <li><span class="m">L<sub>data</sub></span>: mean squared gap between the network and the measured values.</li>
+    <li><span class="m">L<sub>physics</sub></span>: mean squared residual, at many "collocation" points. These points can be anywhere in the domain. They need <em>no measurement</em>, because the equation itself is the label.</li>
+    <li><span class="m">L<sub>boundary</sub></span>: the network must match the initial and boundary conditions.</li>
+  </ul>
+  <p>The weight <span class="m">λ</span> balances data against physics. Figure 2 shows the idea with a tiny example.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="pinnU" class="short"></canvas>
+      <canvas id="pinnR" class="short"></canvas>
+    </div>
+    <div class="controls">
+      <label>physics weight λ <input type="range" id="pinnLam" min="0" max="4" step="1" value="3"><output for="pinnLam"></output></label>
+      <button class="primary" id="pinnRestart">Train again</button>
+    </div>
+    <div class="readout-line" id="pinnRead"></div>
+    <div class="caption"><b>Left:</b> the decay law <span class="m">du/dt = −1.2·u</span>, with <span class="m">u(0)=1</span>. The dashed green line is the true solution. Only 3 noisy measurements (orange dots) exist, all at early times. The blue curve is the model. <b>Right:</b> what the loss sees. Purple is the physics residual over time. Orange sticks are the data errors. <b>Try:</b> set λ = 0 (data only) and train. The curve fits the dots but does what it likes at late times, where there is no data. Now set λ = 1 or 10. The physics residual is pushed to zero, and the curve follows the true decay far beyond the data. Notice that a very low λ gives a poor curve, and that you needed no extra measurements. <i>Simplification:</i> the model here is a 5th-degree polynomial, not a neural network, so the optimization is easy to watch. A real PINN uses a neural network and automatic differentiation for the same loss.</div>
+  </div>
+
+  <h3>Strengths and honest weaknesses</h3>
+  <ul>
+    <li><strong>Strength: little data.</strong> The physics fills the gaps between and beyond the measurements.</li>
+    <li><strong>Strength: inverse problems.</strong> Make an unknown value, such as a thermal conductivity <span class="m">k</span>, a trainable parameter. The optimizer then finds the <span class="m">k</span> that fits both data and physics. This is the area where PINNs are most useful.</li>
+    <li><strong>Strength:</strong> no mesh needed, and they handle irregular data points.</li>
+    <li><strong>Weakness: hard to train.</strong> The loss terms compete. A wrong λ gives a model that fits the physics term but ignores the boundary conditions, or the opposite. Stiff or multi-scale problems, and waves and turbulence, are known to be hard.</li>
+    <li><strong>Weakness: often slower than a classical solver for forward problems.</strong> If you know all the inputs and want the solution, a good FEM or finite-difference solver is usually faster and more accurate than training a PINN from scratch. Training must start again for each new problem.</li>
+  </ul>
+  <div class="callout warn">"PINNs replace numerical solvers." Not today. For a standard forward problem, they usually lose. Use them when you have <strong>data plus partial physics</strong>, or an inverse problem, or an irregular setup where meshing is hard.</div>
+
+  <h2>3. Neural operators</h2>
+  <p>A normal neural network learns a <em>function</em>: numbers in, numbers out. A <strong>neural operator</strong> learns a map from <em>function to function</em>. Example: the input is the whole field of material properties in a rock (a function over space). The output is the whole pressure field (another function). In a PDE problem, the solver is exactly such an operator: it maps inputs (initial state, forces, geometry) to the solution.</p>
+  <p>Two well-known designs:</p>
+  <ul>
+    <li><strong>DeepONet.</strong> It has two parts. A "branch" network reads the input function, sampled at fixed sensor points. A "trunk" network reads the location where you want the answer. The output is the dot product of the two. It is based on a theorem that this form can approximate any reasonable operator.</li>
+    <li><strong>Fourier Neural Operator (FNO).</strong> Each layer moves the field into the frequency domain (FFT, lesson 10 figure 1), mixes a limited set of low frequencies with learned weights, and moves back. Then it adds a pointwise term and a nonlinearity. Mixing frequencies is a global operation, so every point can see every other point in one layer.</li>
+  </ul>
+  <p>Why this is useful:</p>
+  <ul>
+    <li><strong>Train once for a family of problems.</strong> A PINN solves one problem. An operator, trained on many solver runs, solves <em>new</em> inputs with one forward pass.</li>
+    <li><strong>Resolution independence.</strong> An FNO has weights that act on frequencies, not on a fixed grid. You can train on a coarse grid and evaluate on a finer one, with fair accuracy. This is a design goal, and it works best for smooth fields.</li>
+  </ul>
+  <p>Honest limits: they need many solver runs for training. They work best on inputs that look like the training set. Sharp features such as shocks are hard for them. A global FFT assumes a regular grid, so complex geometry is harder.</p>
+  <div class="callout llm">An FNO layer mixes information over the whole field with an FFT. A transformer mixes over the whole sequence with attention. Both give "global communication in each layer". State-space models (lesson 7) also use Fourier ideas for long sequences.</div>
+
+  <h2>4. Graph network simulators</h2>
+  <p>Many physical systems are made of <em>things that touch</em>: mesh nodes that share an edge, particles that collide. Lesson 7 showed that a graph neural network passes <strong>messages</strong> along edges. This fits physics well, because physics is <strong>local</strong>: what happens at a point depends on its neighbors.</p>
+  <ul>
+    <li><strong>MeshGraphNets</strong> (DeepMind, 2020). The simulation mesh <em>is</em> the graph. Each node holds the state (velocity, pressure, position). Edges carry relative positions. The network learns to predict the change of each node over one time step. It was shown on cloth, structures and fluids, and it can run on a different mesh from the one used in training.</li>
+    <li><strong>Graph Network-based Simulators (GNS)</strong> (DeepMind, 2020). Particles are nodes. Edges connect particles within a radius. It simulated water, sand and goop with good realism.</li>
+  </ul>
+  <p>Each message-passing step is like a local update of the physics. Several steps let the effect spread further, like a signal moving through the material.</p>
+  <h3>The key difficulty: rollout</h3>
+  <p>These models are trained to predict <strong>one step</strong> ahead. At use, you want <strong>thousands of steps</strong>. So you feed the model its own output again and again. This is an <strong>autoregressive rollout</strong>, the same loop as token-by-token generation in an LLM. Small errors enter the input of the next step. They add up. Figure 3 shows this.</p>
+
+  <div class="figure">
+    <canvas id="rollTop"></canvas>
+    <canvas id="rollErr" class="short" style="margin-top:8px"></canvas>
+    <div class="controls">
+      <label>one-step error ε <input type="range" id="rollEps" min="0.001" max="0.05" step="0.001" value="0.01"><output for="rollEps"></output></label>
+      <label>error type
+        <select id="rollMode">
+          <option value="freq">slightly wrong frequency</option>
+          <option value="noise">random noise</option>
+          <option value="gain">slightly too much energy</option>
+        </select></label>
+      <button id="rollSeed">New random errors</button>
+    </div>
+    <div class="caption"><b>Top:</b> an oscillator. The white line is the true motion. The orange lines are rollouts of a learned one-step model with a small error. (In "random noise" mode you see 5 runs.) In the default mode, the model turns the oscillator a tiny bit too fast each step. <b>Bottom:</b> error on a log scale (each gridline is 10× larger). The <span class="chip" style="background:#7ee787"></span>green line is the error when the model is given the <i>true</i> state at every step. This is what most training metrics measure. The <span class="chip" style="background:#ffb454"></span>orange line is the error after a real rollout. <b>Try:</b> keep ε small, such as 0.005. The green line is tiny. The orange line still climbs until the model is out of phase with the truth. Switch to "random noise": errors grow more slowly, like a random walk, but they do not go away. Then switch to "slightly too much energy". Each step makes the oscillation a little bigger, so the rollout becomes unstable and blows up.</div>
+  </div>
+
+  <div class="callout key">A small one-step error does <strong>not</strong> mean a small long-term error. Rollout error grows with the number of steps. In unstable systems, or if the model adds energy, it grows exponentially. Methods to reduce it: train with noise added to the inputs, train on multi-step rollouts, build in conservation laws, and re-anchor the model to measurements (see digital twins below).</div>
+
+  <h2>5. Weather: the big success story</h2>
+  <p>Weather forecasting is a large physics simulation. Numerical weather prediction (NWP) solves the equations of the atmosphere on a global grid. It needs big supercomputers.</p>
+  <p>Since 2022, ML models trained on decades of past weather (the ERA5 reanalysis, a record of past global weather) have reached forecast quality close to the best physics models for many standard measures, at a tiny part of the compute cost for one forecast. Well-known examples are <strong>FourCastNet</strong> (NVIDIA, built on Fourier neural operator ideas), <strong>Pangu-Weather</strong> (Huawei), and <strong>GraphCast</strong> (Google DeepMind, 2023).</p>
+  <p>GraphCast is a good example of the ideas in this lesson. It is a graph neural network. It maps the earth's grid onto a mesh of nodes on a sphere, passes messages on it, and maps the result back to the grid. It predicts the weather 6 hours ahead. To get a 10-day forecast, it <strong>rolls out</strong> its own output about 40 times. The authors trained it with multi-step rollouts to reduce the drift that figure 3 shows. The European weather center (ECMWF) also runs its own ML forecast system.</p>
+  <div class="callout warn">State this success carefully. These models do well on average scores and often on large-scale features. Physics models remain the reference for how the system is built, and ML models are trained on their data. Rare extreme events, and conditions unlike the past (for example a changing climate) are the open questions. The forecast also tends to be smoother than reality as the lead time grows, because the model hedges.</div>
+
+  <h2>6. Hybrid models and system identification</h2>
+  <p><strong>System identification</strong> means: find a model of a machine from measurements of its inputs and outputs. The classic method fits parameters of a known equation form. ML extends this in three ways.</p>
+  <ul>
+    <li><strong>Physics + a learned part.</strong> Write the equations you trust. Add a neural network for the part you do not know, such as friction, drag, or a nonlinear material. The network is small, so it needs less data, and it cannot invent wrong physics for the parts you already know. Figure 1 shows a simple version of this.</li>
+    <li><strong>Neural ODEs.</strong> A neural network gives the <em>rate of change</em> of the state, <span class="m">dx/dt = f<sub>θ</sub>(x)</span>. An ODE solver then integrates it over time. Training adjusts <span class="m">θ</span> so the integrated path matches the data. It gives a continuous-time model, and it handles measurements at uneven times.</li>
+    <li><strong>SINDy</strong> (Sparse Identification of Nonlinear Dynamics). Make a library of candidate terms (<span class="m">x</span>, <span class="m">x²</span>, <span class="m">sin x</span>, <span class="m">x·v</span>, ...). Then use <em>sparse regression</em> (lesson 6: linear regression with a penalty that forces most weights to zero) to find the few terms that explain <span class="m">dx/dt</span>. The result is a short, readable equation, not a black box. It needs clean data and a good library.</li>
+  </ul>
+  <p>Another way to add physics is to build the <em>structure</em> into the network. A <strong>Hamiltonian</strong> or <strong>Lagrangian neural network</strong> learns the energy of the system, and gets the motion from it. So the energy is conserved by design.</p>
+
+  <p>Figure 1 compares three models of a damped pendulum. All three learn from the same data. The data covers only small swing angles.</p>
+
+  <div class="figure">
+    <canvas id="penCanvas"></canvas>
+    <div class="controls">
+      <label>start angle <input type="range" id="penAmp" min="0.2" max="2.8" step="0.05" value="0.6"><output for="penAmp"></output></label>
+    </div>
+    <div class="readout-line" id="penRead"></div>
+    <div class="caption">The pendulum starts at rest at the chosen angle. <span class="chip" style="background:#dfe5ee"></span><b>White:</b> true physics. <span class="chip" style="background:#ff7b72"></span><b>Red:</b> black-box model. <span class="chip" style="background:#7ee787"></span><b>Green:</b> hybrid model. The grey band marks the angles that the training data covered. <b>Try:</b> with a start angle of 0.6 (inside the band), both models are good, though the black box slowly drifts out of step. Move the angle above 1 and then above 2. The black box leaves the region it knows and gives a wrong answer. The hybrid still matches the truth, because it uses the real pendulum law and learned only the friction.</div>
+  </div>
+
+  <h2>7. Digital twins</h2>
+  <p>A <strong>digital twin</strong> is a model of one specific machine (or plant, or building) that is <strong>kept in step with the real one by live data</strong>. It is more than a simulation: a simulation runs alone, a twin is corrected by sensors all the time.</p>
+  <p>The core method is <strong>state estimation</strong>. The model predicts the state of the machine (temperatures, stresses, wear). Sensors give noisy measurements. The estimator merges the two. The <strong>Kalman filter</strong> is the classic case:</p>
+  <ol>
+    <li><strong>Predict:</strong> use the model to move the state one step forward. The uncertainty grows.</li>
+    <li><strong>Update:</strong> a new measurement arrives. Move the state toward it. The more you trust the sensor (compared to the model), the bigger the move. The uncertainty shrinks.</li>
+  </ol>
+  <p>Extended and unscented Kalman filters, and particle filters, handle nonlinear models. The same loop also fixes the rollout drift in figure 3: the real world keeps pulling the model back.</p>
+  <p>What a twin is used for:</p>
+  <ul>
+    <li><strong>Monitoring:</strong> estimate things that no sensor measures (inner temperature, stress, remaining life). This is a soft sensor (lesson 10) with a physics core.</li>
+    <li><strong>What-if analysis:</strong> "what happens to this turbine if we run it 5 % harder for a month?"</li>
+    <li><strong>Control:</strong> a model predictive controller (lesson 10) uses the twin to plan.</li>
+    <li><strong>Fault diagnosis:</strong> if reality departs from the twin, something has changed (this links to anomaly detection).</li>
+  </ul>
+  <div class="callout industry">The term "digital twin" is used widely by industrial vendors such as Siemens and GE, and in energy, aerospace, manufacturing and buildings. It covers anything from a simple physics model with live data, to a full 3D simulation with an ML surrogate inside. Be careful with the label: ask what is actually modeled, and how the live data corrects it.</div>
+
+  <h2>Methods side by side</h2>
+  <table>
+    <tr><th>Method</th><th>What it learns</th><th>Data needed</th><th>Typical use</th></tr>
+    <tr><td>Surrogate (GP / MLP / POD + regression)</td><td>Map from solver inputs to outputs</td><td>Tens to thousands of solver runs</td><td>Design search, uncertainty analysis, fast what-if</td></tr>
+    <tr><td>PINN</td><td>One solution field, which satisfies the PDE</td><td>Little data, plus the equation</td><td>Inverse problems, sparse measurements, irregular domains</td></tr>
+    <tr><td>Neural operator (FNO, DeepONet)</td><td>Map from input functions to solution functions</td><td>Many solver runs (hundreds to many thousands)</td><td>Fast solvers for a PDE family, such as flow and porous media</td></tr>
+    <tr><td>Graph simulator (MeshGraphNets, GNS)</td><td>One-step local update rule on a mesh or particles</td><td>Many simulation trajectories</td><td>Cloth, structures, fluids, particles. Weather (GraphCast)</td></tr>
+    <tr><td>Hybrid / grey box, neural ODE</td><td>Only the unknown part of the dynamics</td><td>Little to moderate measurement data</td><td>Machines with partly known physics: friction, drag, wear</td></tr>
+    <tr><td>SINDy</td><td>A short equation (sparse terms)</td><td>Clean time series, a good term library</td><td>Discover simple governing equations</td></tr>
+    <tr><td>Digital twin (model + state estimation)</td><td>Not learned from scratch: model state is updated by sensors</td><td>A model, plus live sensor data</td><td>Monitoring, what-if, control for a specific asset</td></tr>
+  </table>
+
+  <h2>What can go wrong</h2>
+  <ul>
+    <li><strong>Extrapolation.</strong> A model trained on one range gives no warning outside it (figure 1). Record the training range of every input. Test outside it, and report where the model is valid.</li>
+    <li><strong>Conservation laws.</strong> A black-box model may create or destroy mass, energy or momentum. A small leak per step becomes a large error in a long rollout. Build in the conservation law (by structure or by a loss term), and check it.</li>
+    <li><strong>Stability of long rollouts.</strong> See figure 3. Test the model on rollouts as long as the real task.</li>
+    <li><strong>Validation against the solver.</strong> The solver is the reference. Always hold back solver runs that the model never saw, and compare field by field, including at difficult spots (corners, shocks, thin layers). Do not trust a single average error.</li>
+    <li><strong>The solver is also a model.</strong> A solver can be wrong, too: wrong boundary conditions, a coarse mesh, bad material data. An ML model trained on solver data copies these errors. Where possible, validate against physical experiments.</li>
+  </ul>
+
+  <h2>A tiny surrogate</h2>
+  <p>Figure 4 makes a surrogate concrete. The "solver" is a finite-difference code for the heat equation on a bar. It takes many small time steps. The unknown input is the diffusivity <span class="m">α</span> (how fast heat spreads). The "surrogate" is a polynomial in <span class="m">α</span> fitted at each point of the bar to a few solver runs. After that, it gives an answer by a few multiplications.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="heatU" class="short"></canvas>
+      <canvas id="heatErr" class="short"></canvas>
+    </div>
+    <div class="controls">
+      <label>diffusivity α <input type="range" id="heatA" min="0.005" max="0.05" step="0.0005" value="0.03"><output for="heatA"></output></label>
+      <label>training runs <input type="range" id="heatK" min="2" max="8" step="1" value="2"><output for="heatK"></output></label>
+    </div>
+    <div class="readout-line" id="heatRead"></div>
+    <div class="caption"><b>Left:</b> temperature along the bar after a fixed time. The ends are held at zero. The grey line is the starting state. <span class="chip" style="background:#7ee787"></span>Green: solver. <span class="chip" style="background:#5fb3ff"></span>Blue: surrogate. <b>Right:</b> surrogate error against α on a log scale. Orange dots are the α values that were run in the solver for training. <b>Try:</b> use 2 training runs and move α. The curves differ. Then raise the number of training runs. The error drops a lot, but each run costs one real solver run. In real problems with many inputs (not one, as here), the number of runs you need grows fast. This is the cost of the surrogate approach.</div>
+  </div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Physical solvers are accurate but slow. ML gives fast approximations for design search, control and uncertainty analysis. The price is approximation error and a limited range of validity.</li>
+      <li>Models sit on a line from physics (white box) to data (black box). Hybrid models use known physics and learn the rest. They need less data and extrapolate far better.</li>
+      <li>Surrogates, PINNs, neural operators and graph simulators learn different things: an input-output map, one solution under the PDE, a function-to-function map, and a local update rule.</li>
+      <li>PINNs shine on inverse problems and sparse data. They usually lose to classic solvers on plain forward problems.</li>
+      <li>Autoregressive rollout makes small one-step errors grow. This is the core issue for graph simulators and weather models, and the same loop an LLM uses to generate text.</li>
+      <li>A digital twin is a model corrected by live sensor data. Always check extrapolation, conservation laws, long-rollout stability and agreement with the solver.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1 (pendulum): physics vs black box vs hybrid.
+ *
+ * True system: damped pendulum   x'' = -4 sin(x) - c v   with c = 0.25.
+ * All models are trained on the same noisy one-step data, where the
+ * start angle was limited to |x0| <= 0.8 rad ("small swings").
+ *
+ *  - BLACK BOX: a model made only of local bumps (Gaussian radial basis
+ *    functions on a grid over the (angle, velocity) values seen in training),
+ *    fitted by ridge regression to predict the CHANGE of state in one step.
+ *    Far from any bump, all features are ~0, so it predicts "no change":
+ *    the pendulum freezes. This is one typical way a data-only model fails
+ *    outside its range. Other model types fail differently (for example a
+ *    ReLU network extrapolates linearly). What they share is that nothing
+ *    forces them to be right out there.
+ *  - HYBRID: it is given the correct pendulum law (the structure). Only the
+ *    damping c is unknown. We fit c by minimizing the one-step prediction error
+ *    on the SAME training data (grid search). One parameter, not 143 weights.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const canvas = document.getElementById("penCanvas");
+  const G4 = 4.0, C_TRUE = 0.25, DT = 0.05, TMAX = 12, NSTEP = Math.round(TMAX / DT);
+  const X_TRAIN = 0.8;
+
+  const f = (s, c) => [s[1], -G4 * Math.sin(s[0]) - c * s[1]];
+  // Classic 4th-order Runge-Kutta: accurate enough that it acts as "the exact physics".
+  function rk4(s, c, h) {
+    const k1 = f(s, c), s2 = [s[0] + h / 2 * k1[0], s[1] + h / 2 * k1[1]];
+    const k2 = f(s2, c), s3 = [s[0] + h / 2 * k2[0], s[1] + h / 2 * k2[1]];
+    const k3 = f(s3, c), s4 = [s[0] + h * k3[0], s[1] + h * k3[1]];
+    const k4 = f(s4, c);
+    return [s[0] + h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]), s[1] + h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])];
+  }
+
+  // ---- Training data: 12 short runs with small swings, with small measurement noise.
+  const r = rng(4);
+  const pairs = [];   // [state, next state]
+  for (let run = 0; run < 12; run++) {
+    let s = [r.range(-X_TRAIN, X_TRAIN), r.range(-1, 1)];
+    for (let k = 0; k < 80; k++) {
+      const n = rk4(s, C_TRUE, DT);
+      pairs.push([[s[0] + 0.003 * r.normal(), s[1] + 0.003 * r.normal()], [n[0] + 0.003 * r.normal(), n[1] + 0.003 * r.normal()]]);
+      s = n;
+    }
+  }
+
+  // ---- Black box: RBF features + ridge regression (solved by Gauss elimination).
+  const cx = [], cv = [];
+  for (let a = -1.2; a <= 1.2001; a += 0.2) cx.push(a);
+  for (let a = -2.0; a <= 2.0001; a += 0.4) cv.push(a);
+  const SX = 0.2, SV = 0.4, NF = cx.length * cv.length;
+  function feats(s) {
+    const out = new Float64Array(NF); let i = 0;
+    for (const a of cx) for (const b of cv) out[i++] = Math.exp(-0.5 * (((s[0] - a) / SX) ** 2 + ((s[1] - b) / SV) ** 2));
+    return out;
+  }
+  function trainRBF() {
+    // Normal equations (Phi^T Phi + lambda I) W = Phi^T D, for both outputs at once.
+    const A = Array.from({ length: NF }, () => new Float64Array(NF + 2));
+    for (const [s, n] of pairs) {
+      const ph = feats(s), d = [n[0] - s[0], n[1] - s[1]];
+      for (let i = 0; i < NF; i++) {
+        if (ph[i] < 1e-6) continue;
+        for (let j = 0; j < NF; j++) A[i][j] += ph[i] * ph[j];
+        A[i][NF] += ph[i] * d[0]; A[i][NF + 1] += ph[i] * d[1];
+      }
+    }
+    for (let i = 0; i < NF; i++) A[i][i] += 1e-3;   // ridge keeps the system well-posed
+    for (let i = 0; i < NF; i++) {                  // Gauss-Jordan elimination (matrix is symmetric positive definite: no pivoting needed)
+      const p = A[i][i];
+      for (let j = i; j < NF + 2; j++) A[i][j] /= p;
+      for (let k = 0; k < NF; k++) if (k !== i && A[k][i] !== 0) { const m = A[k][i]; for (let j = i; j < NF + 2; j++) A[k][j] -= m * A[i][j]; }
+    }
+    return A.map((row) => [row[NF], row[NF + 1]]);
+  }
+  const W = trainRBF();
+  function stepBlack(s) {
+    const ph = feats(s); let d0 = 0, d1 = 0;
+    for (let i = 0; i < NF; i++) { d0 += ph[i] * W[i][0]; d1 += ph[i] * W[i][1]; }
+    return [s[0] + d0, s[1] + d1];
+  }
+
+  // ---- Hybrid: fit one damping value by minimizing one-step error.
+  let cHat = 0, bestErr = Infinity;
+  for (let c = 0; c <= 1.0001; c += 0.005) {
+    let e = 0;
+    for (let i = 0; i < pairs.length; i += 3) { const n = rk4(pairs[i][0], c, DT); e += (n[0] - pairs[i][1][0]) ** 2 + (n[1] - pairs[i][1][1]) ** 2; }
+    if (e < bestErr) { bestErr = e; cHat = c; }
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const x0 = +document.getElementById("penAmp").value;
+    let t = [0], tr = [[x0, 0]], bb = [[x0, 0]], hy = [[x0, 0]];
+    for (let k = 0; k < NSTEP; k++) {
+      t.push((k + 1) * DT);
+      tr.push(rk4(tr[k], C_TRUE, DT)); bb.push(stepBlack(bb[k])); hy.push(rk4(hy[k], cHat, DT));
+    }
+    const p = new Plot(st, 0, TMAX, -3.2, 3.2);
+    p.clear();
+    const c = p.ctx;
+    // Training range band
+    c.fillStyle = "rgba(154,166,184,0.12)";
+    c.fillRect(p.left, p.Y(X_TRAIN), p.right - p.left, p.Y(-X_TRAIN) - p.Y(X_TRAIN));
+    p.axes("time (s)", "angle (rad)");
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillText("angles seen in training", p.left + 6, p.Y(X_TRAIN) + 3);
+    p.line(t, bb.map((s) => s[0]), C.red, 2);
+    p.line(t, hy.map((s) => s[0]), C.green, 2.2);
+    p.line(t, tr.map((s) => s[0]), C.text, 1.6);
+    const rms = (a) => Math.sqrt(a.reduce((q, s, i) => q + (s[0] - tr[i][0]) ** 2, 0) / a.length);
+    document.getElementById("penRead").textContent =
+      "start angle " + x0.toFixed(2) + " rad (" + (x0 <= X_TRAIN ? "inside" : "OUTSIDE") + " training range)  ·  RMS error: black box " +
+      rms(bb).toFixed(3) + ", hybrid " + rms(hy).toFixed(3) + "  ·  hybrid fitted damping " + cHat.toFixed(3) + " (true " + C_TRUE + ")";
+  }
+  slider("penAmp", () => draw(), (v) => v.toFixed(2) + " rad");
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 2 (PINN idea): decay law du/dt = -k u, k = 1.2, u(0) = 1.
+ *
+ * Honest simplification: the "network" is a degree-5 polynomial in
+ * Chebyshev form, u(t) = sum_j c_j T_j(s), with s = 2t/3 - 1 mapping [0,3] to [-1,1].
+ * Why: for a polynomial, u and du/dt are exact, simple formulas, so we can
+ * write the gradient of the PINN loss in a few lines and watch it work.
+ * A real PINN has a neural network and gets du/dt by automatic differentiation.
+ * The loss is the real PINN loss:
+ *     L = mean (u(t_d) - y_d)^2         data
+ *       + lambda * mean (u'(t_i) + k u(t_i))^2   physics residual at collocation points
+ *       + (u(0) - 1)^2                  initial condition
+ * and it is minimized with Adam (a gradient descent variant, lesson 2).
+ * Only 3 measurements, all early: this is the situation where physics helps most.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const cU = document.getElementById("pinnU"), cR = document.getElementById("pinnR");
+  const K = 1.2, TMAX = 3, NB = 6;
+  const trueU = (t) => Math.exp(-K * t);
+  const r = rng(8);
+  const td = [0.3, 0.7, 1.1], yd = td.map((t) => trueU(t) + 0.03 * r.normal());
+  const tc = Array.from({ length: 31 }, (_, i) => i * TMAX / 30);   // collocation points: no measurement needed
+  const LAMS = [0, 0.01, 0.1, 1, 10];
+  let lam = 1, c = new Float64Array(NB), m = new Float64Array(NB), v = new Float64Array(NB), step = 0, running = true;
+
+  // Chebyshev polynomials T_j(s) and their derivatives wrt t: T_j'(s) = j U_{j-1}(s), ds/dt = 2/TMAX.
+  function basis(t) {
+    const s = 2 * t / TMAX - 1, T = [1, s], U = [1, 2 * s];
+    for (let j = 2; j < NB; j++) { T.push(2 * s * T[j - 1] - T[j - 2]); U.push(2 * s * U[j - 1] - U[j - 2]); }
+    const d = T.map((_, j) => (j === 0 ? 0 : j * U[j - 1] * 2 / TMAX));
+    return { T, d };
+  }
+  const dot = (a, b) => a.reduce((q, x, i) => q + x * b[i], 0);
+  const U = (t) => dot(c, basis(t).T);
+  const resid = (t) => { const b = basis(t); return dot(c, b.d) + K * dot(c, b.T); };
+
+  function adamStep() {
+    const g = new Float64Array(NB);
+    // data term gradient
+    td.forEach((t, i) => { const b = basis(t).T, e = 2 * (dot(c, b) - yd[i]) / td.length; for (let j = 0; j < NB; j++) g[j] += e * b[j]; });
+    // initial condition
+    { const b = basis(0).T, e = 2 * (dot(c, b) - 1); for (let j = 0; j < NB; j++) g[j] += e * b[j]; }
+    // physics term: residual is linear in c, so d(res)/dc_j = T_j' + K T_j
+    if (lam > 0) tc.forEach((t) => { const b = basis(t), rj = b.d.map((d, j) => d + K * b.T[j]), e = 2 * lam * dot(c, rj) / tc.length; for (let j = 0; j < NB; j++) g[j] += e * rj[j]; });
+    step++;
+    const lr = 0.04, b1 = 0.9, b2 = 0.999;
+    for (let j = 0; j < NB; j++) {
+      m[j] = b1 * m[j] + (1 - b1) * g[j]; v[j] = b2 * v[j] + (1 - b2) * g[j] * g[j];
+      c[j] -= lr * (m[j] / (1 - b1 ** step)) / (Math.sqrt(v[j] / (1 - b2 ** step)) + 1e-8);
+    }
+  }
+  function restart() { c = new Float64Array(NB); m = new Float64Array(NB); v = new Float64Array(NB); step = 0; running = true; anim.start(); }
+
+  const s1 = setupCanvas(cU, draw), s2 = setupCanvas(cR, draw);
+  const anim = ML.loop(cU, () => { if (!running) { anim.stop(); return; } for (let k = 0; k < 10; k++) adamStep(); if (step >= 2500) running = false; draw(); });
+
+  function draw() {
+    let p = new Plot(s1, 0, TMAX, -0.6, 1.5);
+    p.clear(); p.axes("time t", "u(t)");
+    let g = p.ctx;
+    // collocation points as small purple ticks on the axis
+    g.fillStyle = C.purple; tc.forEach((t) => g.fillRect(p.X(t) - 1, p.bottom - 6, 2, 6));
+    g.setLineDash([5, 4]); p.func(trueU, C.green, 2); g.setLineDash([]);
+    p.func(U, C.blue, 2.6);
+    td.forEach((t, i) => p.dot(t, yd[i], C.orange, 5, C.bg));
+    p.dot(0, 1, C.text, 4);
+
+    p = new Plot(s2, 0, TMAX, -1.5, 1.5);
+    p.clear(); p.axes("time t", "residual / error");
+    g = p.ctx;
+    g.strokeStyle = C.border; g.beginPath(); g.moveTo(p.left, p.Y(0)); g.lineTo(p.right, p.Y(0)); g.stroke();
+    g.save(); p.clip();
+    p.func(resid, C.purple, 2);
+    td.forEach((t, i) => { const e = U(t) - yd[i]; g.strokeStyle = C.orange; g.lineWidth = 3; g.beginPath(); g.moveTo(p.X(t), p.Y(0)); g.lineTo(p.X(t), p.Y(e)); g.stroke(); });
+    g.restore();
+    g.fillStyle = C.purple; g.font = "11px system-ui"; g.textAlign = "left"; g.textBaseline = "top";
+    g.fillText("physics residual  u' + k·u", p.left + 8, p.top + 2);
+    g.fillStyle = C.orange; g.fillText("data errors", p.left + 8, p.top + 16);
+
+    let ld = 0; td.forEach((t, i) => { ld += (U(t) - yd[i]) ** 2 / td.length; });
+    let lp = 0; tc.forEach((t) => { lp += resid(t) ** 2 / tc.length; });
+    document.getElementById("pinnRead").textContent =
+      "step " + step + "  ·  data loss " + ld.toExponential(1) + "  ·  physics loss " + lp.toExponential(1) + "  ·  λ = " + lam;
+  }
+  slider("pinnLam", (i) => { lam = LAMS[i]; if (typeof anim !== "undefined") restart(); }, (i) => String(LAMS[i]));
+  document.getElementById("pinnRestart").onclick = restart;
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3 (rollout drift): an oscillator whose state (x, v) rotates by
+ * a fixed angle each step. Chosen because the true answer is exactly known
+ * and the signal stays at amplitude 1, so any growth of error is the
+ * rollout effect and nothing else.
+ *
+ * Three kinds of one-step error, each of size ~ eps:
+ *   noise: random kick of size ~eps added each step -> errors add like a random walk
+ *   freq : rotation angle is off by eps radians    -> the phase error grows linearly
+ *   gain : state is scaled by (1+eps) each step     -> amplitude grows exponentially
+ * "Teacher-forced" error (green) feeds the TRUE state at every step. That is
+ * what a normal test-set metric measures. The rollout error (orange) feeds the
+ * model its own output. The gap between them is the point of the figure.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const cT = document.getElementById("rollTop"), cE = document.getElementById("rollErr");
+  const N = 240, OM = 0.15, NR = 5;
+  let eps = 0.01, mode = "freq", seed = 3, kicks = [];
+  const rot = (s, a, g) => [g * (Math.cos(a) * s[0] - Math.sin(a) * s[1]), g * (Math.sin(a) * s[0] + Math.cos(a) * s[1])];
+  const truth = [[1, 0]]; for (let k = 0; k < N; k++) truth.push(rot(truth[k], OM, 1));
+
+  function newKicks() { const r = rng(seed); kicks = Array.from({ length: NR }, () => Array.from({ length: N }, () => [r.normal() / Math.SQRT2, r.normal() / Math.SQRT2])); }
+  // One step of the "learned" model, given a state and the kick for this step.
+  function model(s, k) {
+    if (mode === "freq") return rot(s, OM + eps, 1);
+    if (mode === "gain") return rot(s, OM, 1 + eps);
+    const n = rot(s, OM, 1); return [n[0] + eps * k[0], n[1] + eps * k[1]];
+  }
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  const s1 = setupCanvas(cT, draw), s2 = setupCanvas(cE, draw);
+  function draw() {
+    const runs = [];
+    for (let j = 0; j < (mode === "noise" ? NR : 1); j++) { const tr = [[1, 0]]; for (let k = 0; k < N; k++) tr.push(model(tr[k], kicks[j][k])); runs.push(tr); }
+    let p = new Plot(s1, 0, N, -2.5, 2.5);
+    p.clear(); p.axes("time step", "x");
+    const g = p.ctx, ks = [...Array(N + 1).keys()];
+    g.save(); p.clip();
+    runs.forEach((tr, j) => p.line(ks, tr.map((s) => s[0]), j === 0 ? C.orange : "rgba(255,180,84,0.35)", j === 0 ? 2 : 1.2));
+    g.restore();
+    p.line(ks, truth.map((s) => s[0]), C.text, 1.6);
+    g.fillStyle = C.dim; g.font = "11px system-ui"; g.textAlign = "right"; g.textBaseline = "top";
+    g.fillText("(lines leaving the plot have grown beyond the axis)", p.right - 8, p.top + 2);
+
+    // Error panel on a log scale: y = log10(error).
+    p = new Plot(s2, 0, N, -3.5, 1.3);
+    p.clear(); p.axes("time step", "log10 of error");
+    const lg = (e) => Math.log10(Math.max(e, 3e-4));
+    const roll = runs[0].map((s, i) => lg(dist(s, truth[i])));
+    const tf = ks.slice(0, N).map((k) => lg(dist(model(truth[k], kicks[0][k]), truth[k + 1])));
+    p.line(ks.slice(0, N), tf, C.green, 1.6);
+    p.line(ks, roll, C.orange, 2);
+  }
+  newKicks();   // before the first slider call: that call triggers draw()
+  slider("rollEps", (v) => { eps = v; draw(); }, (v) => v.toFixed(3));
+  document.getElementById("rollMode").onchange = (e) => { mode = e.target.value; draw(); };
+  document.getElementById("rollSeed").onclick = () => { seed++; newKicks(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4 (surrogate): 1D heat equation u_t = alpha u_xx on [0,1], zero at both ends.
+ * "Solver": explicit finite differences (51 points, dt = 0.002, 150 steps).
+ *   Stable because alpha*dt/dx^2 <= 0.25 < 0.5 for alpha <= 0.05.
+ * "Surrogate": for every grid point, a polynomial in alpha that passes through
+ *   the K training runs (Lagrange interpolation at Chebyshev nodes; those nodes
+ *   avoid the wild swings that equally spaced nodes give for larger K).
+ * This is a very small stand-in for a real surrogate (GP, MLP, POD + regression),
+ * but it shows the core trade: pay K solver runs once, then answer instantly
+ * and approximately for any alpha in the range.
+ * The real solver here is cheap, so the "speed-up" is only illustrative.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider } = ML;
+  const cU = document.getElementById("heatU"), cE = document.getElementById("heatErr");
+  const NX = 51, DX = 1 / (NX - 1), DT = 0.002, NSTEP = 150, A0 = 0.005, A1 = 0.05;
+  const xs = Array.from({ length: NX }, (_, i) => i * DX);
+  // Initial temperature: two bumps, so that smoothing is easy to see.
+  const u0 = xs.map((x) => Math.exp(-(((x - 0.3) / 0.07) ** 2)) + 0.6 * Math.exp(-(((x - 0.75) / 0.05) ** 2)));
+
+  function solve(alpha) {
+    let u = Float64Array.from(u0), w = new Float64Array(NX);
+    const r = alpha * DT / (DX * DX);
+    u[0] = u[NX - 1] = 0;
+    for (let n = 0; n < NSTEP; n++) {
+      for (let i = 1; i < NX - 1; i++) w[i] = u[i] + r * (u[i + 1] - 2 * u[i] + u[i - 1]);
+      const t = u; u = w; w = t; u[0] = u[NX - 1] = 0;
+    }
+    return u;
+  }
+  // Precompute the true solution on an alpha grid, only to draw the error curve.
+  const NA = 46, aGrid = Array.from({ length: NA }, (_, i) => A0 + (A1 - A0) * i / (NA - 1));
+  const solGrid = aGrid.map(solve);
+
+  let K = 2, nodes = [], nodeSol = [];
+  function setNodes() {
+    nodes = Array.from({ length: K }, (_, j) => (A0 + A1) / 2 + (A1 - A0) / 2 * Math.cos(Math.PI * (2 * j + 1) / (2 * K)));
+    nodeSol = nodes.map(solve);    // K solver runs: the training cost
+  }
+  function surrogate(alpha) {
+    const out = new Float64Array(NX);
+    for (let j = 0; j < K; j++) {
+      let l = 1; for (let m = 0; m < K; m++) if (m !== j) l *= (alpha - nodes[m]) / (nodes[j] - nodes[m]);
+      for (let i = 0; i < NX; i++) out[i] += l * nodeSol[j][i];
+    }
+    return out;
+  }
+  const maxErr = (a, b) => { let e = 0; for (let i = 0; i < NX; i++) e = Math.max(e, Math.abs(a[i] - b[i])); return e; };
+
+  let alpha = 0.03;
+  const s1 = setupCanvas(cU, draw), s2 = setupCanvas(cE, draw);
+  function draw() {
+    const exact = solve(alpha), approx = surrogate(alpha);
+    let p = new Plot(s1, 0, 1, -0.2, 1.1);
+    p.clear(); p.axes("position along bar", "temperature");
+    p.line(xs, u0, C.dim, 1.2);
+    p.line(xs, exact, C.green, 3);
+    p.line(xs, approx, C.blue, 1.8);
+
+    p = new Plot(s2, A0, A1, -6, 0);
+    p.clear(); p.axes("diffusivity α", "log10 of max error");
+    const lg = (e) => Math.max(-6, Math.log10(e + 1e-12));
+    const errs = aGrid.map((a, i) => lg(maxErr(surrogate(a), solGrid[i])));
+    p.line(aGrid, errs, C.blue, 2);
+    nodes.forEach((a) => p.dot(a, -5.9, C.orange, 5));
+    const g = p.ctx; g.strokeStyle = C.green; g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(p.X(alpha), p.top); g.lineTo(p.X(alpha), p.bottom); g.stroke(); g.setLineDash([]);
+    document.getElementById("heatRead").textContent =
+      "max error at this α: " + maxErr(exact, approx).toExponential(1) + "  ·  solver: " + NSTEP + " time steps × " + (NX - 2) +
+      " points ≈ " + (NSTEP * (NX - 2)).toLocaleString() + " updates  ·  surrogate: " + K * NX + " multiply-adds  ·  training cost: " + K + " solver runs";
+  }
+  // setNodes() first: the first slider call triggers draw(), which needs the training runs.
+  setNodes();
+  slider("heatA", (v) => { alpha = v; draw(); }, (v) => v.toFixed(4));
+  slider("heatK", (v) => { K = v; setNodes(); draw(); }, (v) => String(v));
+  draw();
+})();
+</script>
+</body>
+</html>

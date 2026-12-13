@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>06 · Classical ML</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="06">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Classical ML</h1>
+  <p class="subtitle">Linear models, trees, boosting, k-NN, clustering, PCA.</p>
+
+  <h2>Every model is an assumption</h2>
+  <p>Lessons 1 to 5 showed the shared parts of ML: data, model, loss, optimizer. Part 2 of the course looks at the <strong>model</strong> part. It shows the main families of models. Each family has a different <strong>inductive bias</strong>.</p>
+  <div class="callout key">An <strong>inductive bias</strong> is an assumption about the structure of the data. The model builds this assumption into its design. A good bias lets the model learn from less data. A wrong bias makes the model fail, even with much data.</div>
+  <p>Here are three examples of bias. A linear model assumes: "the output changes in a straight line with the input." A decision tree assumes: "the data splits into boxes, and each box has a simple answer." A k-nearest-neighbor model assumes: "similar inputs have similar outputs." None of these assumptions is always true. Each one is useful in some situations. Keep this idea in mind for the next four lessons. We will say it again for every family.</p>
+
+  <h2>Why classical ML still matters</h2>
+  <p>"Classical" ML means the methods from before deep learning. A reader who knows LLMs may think these methods are old. They are not. People use them every day in industry.</p>
+  <ul>
+    <li><strong>Tabular data.</strong> Many business and factory data sets are tables: rows of customers, machines, or sensor readings. Each column has its own meaning. On such tables, <strong>gradient-boosted trees</strong> often beat neural networks. They need less tuning, too.</li>
+    <li><strong>Small data.</strong> A neural network may need millions of examples. A linear model or a tree can work with a few hundred.</li>
+    <li><strong>Interpretability.</strong> You can read a linear model's weights. You can print a small tree as a list of rules. Regulators and engineers often need this.</li>
+    <li><strong>Speed and cost.</strong> Training takes seconds on a laptop. Prediction takes microseconds. No GPU is needed.</li>
+  </ul>
+  <div class="callout industry">In many companies, the first model for a new problem is a gradient-boosted tree or a logistic regression. It sets a <strong>baseline</strong>. A deep network must beat this baseline to justify its cost.</div>
+  <div class="callout llm">An LLM is the wrong tool for a table of numbers. A transformer assumes that the data is a <em>sequence</em> with relations between positions. A table row has no order. Its columns do not "attend" to each other in a useful way. The assumption does not match the data, so the model wastes its capacity.</div>
+
+  <h2>Linear and logistic regression</h2>
+  <p>The simplest model is a weighted sum of the inputs:</p>
+  <div class="math">ŷ = w₁·x₁ + w₂·x₂ + … + w_d·x_d + b</div>
+  <p><strong>Linear regression</strong> uses this number directly as the prediction. <strong>Logistic regression</strong> passes it through a sigmoid to get a probability for a class (lesson 4). Both are one-layer neural networks. With their standard losses (squared error, cross-entropy) the loss is convex: it has one valley and no false minima. So training is easy and reliable (lesson 2).</p>
+  <p><strong>Inductive bias:</strong> the effect of each input is additive and proportional. Doubling a feature doubles its effect.</p>
+  <p>This looks too weak. But a linear model is only linear in the <em>features</em>, not in the raw inputs. You can give it new features: <span class="m">x²</span>, <span class="m">x₁·x₂</span>, <span class="m">log x</span>, "is the day a weekend?". This is <strong>feature engineering</strong>. With good features, a linear model can fit curved data. Experts spent decades on feature engineering before deep learning. Deep learning replaced hand-made features with <strong>learned</strong> features. On tables, hand-made features still help a lot.</p>
+  <div class="callout warn">A linear model with weights that you can read does not prove cause and effect. If two features are strongly related, the weights can move in odd ways. A large weight does not always mean "important". Scale your features before you compare weights.</div>
+
+  <h2>Decision trees</h2>
+  <p>A decision tree asks a series of yes/no questions about single features. "Is the temperature above 80?" "Is the vibration above 2.1?" Each answer sends the example down one branch. At the end (a <strong>leaf</strong>), the tree gives an answer: the average value, or the majority class, of the training examples in that leaf.</p>
+  <p>The tree is built from the top. At each node, the algorithm tries every feature and every threshold. It picks the split that makes the two groups the most <strong>pure</strong>. Purity means that each group contains mostly one class (or similar numbers). Two common measures of impurity are the <strong>Gini index</strong> and <strong>entropy</strong> (lesson 4). For regression, the measure is the variance. The algorithm then repeats the same step inside each group.</p>
+  <p><strong>Inductive bias:</strong> the world is made of axis-aligned boxes. Inside a box, the answer is constant. Trees do not need feature scaling. They ignore useless features. They handle mixed number and category columns. But they draw only boundaries that are parallel to the axes. A diagonal line needs many small steps.</p>
+  <p>A tree can keep splitting until every leaf holds one example. Then it fits the training data perfectly. This is overfitting (lesson 3). The <strong>depth</strong> of the tree is the main control for its complexity.</p>
+
+  <h2>Random forests: average many trees</h2>
+  <p>A single deep tree has <strong>high variance</strong>. A small change in the data gives a very different tree. Averaging fixes this. Average the answers of many noisy, different models, and the noise partly cancels.</p>
+  <p>A <strong>random forest</strong> makes the trees different in two ways:</p>
+  <ol>
+    <li><strong>Bagging</strong> (bootstrap aggregating). Each tree trains on a random sample of the data, drawn with replacement.</li>
+    <li>At each split, the tree may only look at a random subset of the features.</li>
+  </ol>
+  <p>The forest votes. Each tree overfits in its own way. The average of the votes is smooth and stable. Forests are hard to break. They work well with almost no tuning.</p>
+  <div class="callout intuition">Ask one expert, and you may get a strong but odd opinion. Ask 100 experts who each saw different cases, and take the average. The average is usually better. This works only if the experts make <em>different</em> mistakes. That is why we add randomness.</div>
+
+  <h2>Gradient boosting: each tree fixes the last one</h2>
+  <p>Boosting uses trees in a different way. It builds them <strong>one after another</strong>, and each new tree corrects the errors of the ones before.</p>
+  <ol>
+    <li>Start with a simple prediction, for example the mean of all targets.</li>
+    <li>Compute the <strong>residuals</strong>: target minus current prediction.</li>
+    <li>Train a small tree to predict the residuals.</li>
+    <li>Add a small part of this tree to the prediction. The small part is the <strong>learning rate</strong>.</li>
+    <li>Go to step 2.</li>
+  </ol>
+  <p>This is <strong>gradient descent in function space</strong>. For squared error, the residual is the negative gradient of the loss. Each tree is one gradient step, but the "step" is a whole function instead of a small change to a number. For other losses (such as logistic loss), the tree fits the negative gradient. That is why it is called <em>gradient</em> boosting.</p>
+  <p>Boosting uses weak trees (often depth 3 to 6). Each tree has high bias but low variance. Many of them together lower the bias step by step. This is the opposite of a forest: a forest averages deep trees to lower variance; boosting adds shallow trees to lower bias.</p>
+  <div class="callout industry">The libraries <strong>XGBoost</strong>, <strong>LightGBM</strong> and <strong>CatBoost</strong> are fast, careful versions of this idea. They add regularization, smart handling of missing values and categories, and parallel training. They win many tabular-data competitions and run credit scoring, fraud detection, ranking in search, and demand forecasting.</div>
+
+  <h3>Figure 1: one tree, a forest, and boosting</h3>
+  <p>The data below has two classes in the shape of two half-moons, with noise. The background color shows what the model predicts at each point. A separate test set (not drawn) measures real quality.</p>
+  <div class="figure">
+    <canvas id="treeCanvas"></canvas>
+    <div class="controls">
+      <label>model
+        <select id="treeModel">
+          <option value="tree">single tree</option>
+          <option value="forest">random forest</option>
+          <option value="boost">gradient boosting</option>
+        </select>
+      </label>
+      <label>tree depth <input type="range" id="treeDepth" min="1" max="10" step="1" value="4"><output for="treeDepth"></output></label>
+      <label>number of trees <input type="range" id="treeCount" min="1" max="100" step="1" value="30"><output for="treeCount"></output></label>
+    </div>
+    <div class="readout-line">train accuracy: <span class="readout" id="treeTrain"></span> · test accuracy: <span class="readout" id="treeTest"></span></div>
+    <div class="caption"><b>Try:</b> choose "single tree" and raise the depth to 10. The boundary becomes a set of tiny boxes around single points, train accuracy reaches 100%, and test accuracy drops. Now choose "random forest" with depth 10: the boundary becomes smooth, and test accuracy goes up. Then choose "gradient boosting" with depth 2 and slowly add trees. <b>Notice</b> that all boundaries are made of straight, axis-aligned pieces, because that is the tree bias. The "number of trees" slider has no effect on the single tree.</div>
+  </div>
+
+  <h3>Figure 2: boosting, stage by stage</h3>
+  <p>Now look inside boosting on a simple problem: fit a curve through noisy points. The left plot shows the current prediction. The right plot shows what is left over: the residuals. The green step line is the <em>next</em> small tree, fitted to those residuals.</p>
+  <div class="figure">
+    <div class="row">
+      <canvas id="boostLeft"></canvas>
+      <canvas id="boostRight"></canvas>
+    </div>
+    <div class="controls">
+      <label>stages <input type="range" id="boostM" min="0" max="60" step="1" value="0"><output for="boostM"></output></label>
+      <label>tree depth <input type="range" id="boostDepth" min="1" max="3" step="1" value="1"><output for="boostDepth"></output></label>
+      <button id="boostPlay">Play</button>
+    </div>
+    <div class="caption"><b>Try:</b> press Play, or drag "stages" from 0 upward. <b>Notice</b> that the red residuals on the right shrink as the blue curve on the left improves. Each stage is a small step with the learning rate 0.4. After many stages the curve starts to follow the noise too. That is overfitting again. Boosting needs a limit on the number of stages. In practice you stop when the error on a validation set stops falling (early stopping).</div>
+  </div>
+
+  <h2>k-nearest neighbors</h2>
+  <p>The k-NN model has <strong>no training step</strong>. It stores all the training data. To predict a new point, it finds the <span class="m">k</span> closest stored points and takes a vote (classification) or an average (regression).</p>
+  <p><strong>Inductive bias:</strong> "close inputs have similar outputs." This is called <em>smoothness</em>. The value of <span class="m">k</span> sets the amount of smoothing. With <span class="m">k = 1</span>, the boundary follows every single point, so the model overfits. With a very large <span class="m">k</span>, the model averages over too many points and underfits.</p>
+  <p>Weak points: it needs a good distance measure. With many features, "close" loses its meaning, because in high dimensions all points are far from each other (the <em>curse of dimensionality</em>). Prediction is slow on large data, because it compares against every stored point.</p>
+  <div class="callout llm">k-NN is the idea behind <strong>vector search</strong> and retrieval-augmented generation (RAG). An embedding model turns text into vectors. The system finds the nearest stored vectors to the query. Real systems use approximate nearest-neighbor indexes to make this fast.</div>
+
+  <h3>Figure 3: the effect of k</h3>
+  <div class="figure">
+    <canvas id="knnCanvas"></canvas>
+    <div class="controls">
+      <label>k <input type="range" id="knnK" min="1" max="45" step="1" value="1"><output for="knnK"></output></label>
+    </div>
+    <div class="readout-line">train accuracy: <span class="readout" id="knnTrain"></span> · test accuracy: <span class="readout" id="knnTest"></span></div>
+    <div class="caption"><b>Try:</b> start at k = 1 and increase k. <b>Notice</b> that at k = 1 the boundary has islands around single noisy points, and train accuracy is 100% (each point is its own nearest neighbor). As k grows, the boundary becomes smooth. At very large k, the boundary becomes a simple blur and quality drops. The best test accuracy is somewhere in the middle. This is the bias–variance trade-off of lesson 3 in one slider.</div>
+  </div>
+
+  <h2>Support vector machines (briefly)</h2>
+  <p>A <strong>support vector machine</strong> (SVM) finds the straight line (or plane) that separates two classes with the <strong>widest margin</strong>. The margin is the empty street between the classes. Only the points closest to the street, the <em>support vectors</em>, decide where it lies. A wide margin is a form of regularization: it prefers the simplest separating boundary.</p>
+  <p>The <strong>kernel trick</strong> handles curved boundaries. Imagine mapping the data into a space with many more dimensions, where a flat plane can separate the classes. A <em>kernel function</em> computes similarities as if the data were in that space, without ever building it. SVMs were the top method for small and medium data in the 2000s. Today, boosted trees and neural networks have mostly replaced them. The ideas of margin and of similarity-by-kernel still appear in modern ML.</p>
+
+  <h2>Unsupervised learning: no labels</h2>
+  <p>So far, every model had labels. Now the data has only inputs. The goal is to find structure.</p>
+
+  <h3>k-means clustering</h3>
+  <p><strong>Clustering</strong> groups similar points. The k-means algorithm is very short:</p>
+  <ol>
+    <li>Pick <span class="m">k</span> starting centers.</li>
+    <li><strong>Assign</strong> each point to its nearest center.</li>
+    <li><strong>Update</strong> each center to the mean of its points.</li>
+    <li>Repeat steps 2 and 3 until nothing changes.</li>
+  </ol>
+  <p>Each round lowers the total squared distance from points to their centers. So the algorithm always stops. But it may stop in a <strong>local minimum</strong> that depends on the starting centers. Practical tools run it several times and keep the best result.</p>
+  <p><strong>Inductive bias:</strong> clusters are round blobs of similar size, and you know <span class="m">k</span>. If the real groups are long, curved, or of very different size, k-means makes poor groups.</p>
+  <div class="figure">
+    <canvas id="kmCanvas"></canvas>
+    <div class="controls">
+      <label>clusters k <input type="range" id="kmK" min="2" max="6" step="1" value="3"><output for="kmK"></output></label>
+      <button id="kmStep">Step</button>
+      <button id="kmRun" class="primary">Run</button>
+      <button id="kmReseed">Re-seed centers</button>
+    </div>
+    <div class="readout-line">next move: <span class="readout" id="kmPhase"></span> · total squared distance: <span class="readout" id="kmInertia"></span></div>
+    <div class="caption"><b>Try:</b> press Step several times. The two moves alternate: <i>assign</i> (points take the color of the nearest center) and <i>update</i> (each center moves to the middle of its points). Then press "Re-seed centers" a few times. <b>Notice</b> that different starts can end in different groupings, and some are worse (higher total distance). Also try k = 2 or k = 5 on this data: k-means always returns k groups, even when k is wrong.</div>
+  </div>
+
+  <h3>Principal component analysis (PCA)</h3>
+  <p>Real data often has many features that move together. PCA finds new axes, the <strong>principal components</strong>. The first one points in the direction where the data varies the most. The second is perpendicular to the first and has the next largest variation, and so on. If you keep only the first few components, you <strong>reduce the number of dimensions</strong> and lose little information.</p>
+  <p>Why "variance"? Think of a projection as a shadow of the data on a line. A good shadow keeps the points spread out, so you can still tell them apart. A bad shadow squeezes them together. PCA picks the line whose shadow has the <em>largest variance</em>. Equivalent view: this line also has the smallest total squared distance between the points and their shadows. The components are the eigenvectors of the covariance matrix. The eigenvalue of each one is the variance along it.</p>
+  <div class="math">variance along a unit direction u = uᵀ Σ u &nbsp;&nbsp; (Σ = covariance matrix of the data)</div>
+  <p><strong>Inductive bias:</strong> the important structure is <em>linear</em> and lies in the directions of large variance. Small variance is treated as noise. This is often wrong: a small signal can be the important one. PCA is also a linear cousin of the autoencoder in lesson 8.</p>
+  <div class="figure">
+    <div class="row">
+      <canvas id="pcaCloud"></canvas>
+      <canvas id="pcaCurve"></canvas>
+    </div>
+    <div class="controls">
+      <label>line angle <input type="range" id="pcaAngle" min="0" max="180" step="1" value="100"><output for="pcaAngle"></output></label>
+      <button id="pcaSnap">Snap to PC1</button>
+    </div>
+    <div class="readout-line">variance kept by the shadow: <span class="readout" id="pcaVar"></span> of the total</div>
+    <div class="caption"><b>Try:</b> rotate the line with the slider. The short lines connect each point to its shadow on your line. <b>Notice</b> that at the best angle (the dashed green line, PC1) the shadows are most spread out and the connecting lines are shortest. The right plot shows the variance kept for every angle. Its peak is PC1. Its lowest point is PC2, at 90° from PC1.</div>
+  </div>
+  <div class="callout industry">PCA compresses hundreds of correlated sensor channels into a few numbers. It is also used to visualize data, to remove noise, and to find which sensors move together. Anomaly detection often asks: "does this new reading fit the main directions of normal data?" (lesson 10).</div>
+
+  <h3>Gaussian mixtures and Gaussian processes (briefly)</h3>
+  <p>A <strong>Gaussian mixture model</strong> (GMM) is a "soft" k-means. It describes the data as a mix of several bell-shaped clouds. Each cloud has its own center, size and shape. Each point gets a <em>probability</em> of belonging to each cloud instead of one hard label. It is trained with a method called expectation–maximization. It follows the likelihood view of lesson 4. A GMM is also a simple generative model: you can sample new points from it. We use the same idea in lesson 8.</p>
+  <p>A <strong>Gaussian process</strong> (GP) is a regression model that gives a <strong>prediction and an uncertainty</strong> at every input. Near training points, the uncertainty is small. Far from them, it grows. The inductive bias is smoothness: the kernel says how quickly the function may change. GPs work well when data is small and each sample is costly. They are the standard tool in <strong>Bayesian optimization</strong>: to tune a costly experiment (a chip design, a chemical process, hyperparameters), the GP shows where the best result might be, and where it is still unknown. The next experiment goes to the most promising spot. GPs become slow with more than a few thousand points.</p>
+
+  <h2>Comparison</h2>
+  <table>
+    <tr><th>Model</th><th>Assumption (inductive bias)</th><th>Strengths</th><th>Weaknesses</th><th>Typical industrial use</th></tr>
+    <tr><td>Linear / logistic regression</td><td>Effects are additive and proportional</td><td>Fast, readable, works with little data</td><td>Needs good features for curved relations</td><td>Baselines, risk scores, simple forecasting</td></tr>
+    <tr><td>Decision tree</td><td>Data splits into boxes</td><td>Readable rules, no scaling</td><td>Unstable, overfits when deep</td><td>Rule extraction, quick diagnosis</td></tr>
+    <tr><td>Random forest</td><td>Same as tree, plus averaging cancels noise</td><td>Robust, little tuning</td><td>Large and slower than one tree; weak at extrapolation</td><td>General tabular prediction</td></tr>
+    <tr><td>Gradient boosting</td><td>Sum of many small box-models</td><td>Top accuracy on tables</td><td>More tuning, can overfit</td><td>Fraud, credit, ranking, demand, predictive maintenance</td></tr>
+    <tr><td>k-NN</td><td>Close inputs give similar outputs</td><td>No training, simple</td><td>Slow on big data, fails in high dimensions</td><td>Vector search, recommendations</td></tr>
+    <tr><td>SVM</td><td>A wide margin generalizes</td><td>Good for small data, kernels</td><td>Poor scaling, kernel choice</td><td>Small classification tasks, bioinformatics</td></tr>
+    <tr><td>k-means / GMM</td><td>Data forms round blobs</td><td>Simple, fast</td><td>Needs k, poor for odd shapes</td><td>Customer segments, data compression</td></tr>
+    <tr><td>PCA</td><td>Structure is linear, in high-variance directions</td><td>Fast, removes redundancy</td><td>Misses curved structure</td><td>Sensor compression, visualization</td></tr>
+    <tr><td>Gaussian process</td><td>The function is smooth</td><td>Gives uncertainty</td><td>Slow on large data</td><td>Bayesian optimization, small experiments</td></tr>
+  </table>
+  <div class="callout key">There is no best model. There is only a model whose bias fits your data. Try a simple model first. If it works, you may not need anything else.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>An <strong>inductive bias</strong> is a built-in assumption about the data. Each model family has a different one.</li>
+      <li>Classical methods still win on small and tabular data. They are fast, cheap and often readable. Gradient-boosted trees are a standard strong baseline.</li>
+      <li>A deep tree overfits. A <strong>random forest</strong> averages many different trees to cut variance. <strong>Boosting</strong> adds small trees one by one, each fitting the residual errors, to cut bias.</li>
+      <li><strong>k-NN</strong> assumes similar inputs have similar outputs. Its <span class="m">k</span> sets the smoothness.</li>
+      <li><strong>k-means</strong> finds round clusters and may reach a local minimum. <strong>PCA</strong> finds the directions of largest variance and compresses data. GMMs and Gaussian processes add probabilities and uncertainty.</li>
+      <li>Next lessons show deep architectures. They are also choices of bias, with more capacity.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Shared helpers for the figures of this lesson. Several figures use the
+ * same two-moons data and the same heat-map drawing, so we define them
+ * once and expose them on window.L06.
+ */
+(function () {
+  const { rng, C } = ML;
+
+  /**
+   * Two interleaving half-circles ("moons"), a classic 2-D test set.
+   * Why moons: the classes cannot be separated by one straight line, but a
+   * flexible model can. Noise makes overfitting visible.
+   * Returns { X: [[x,y],...], y: [0/1,...] }.
+   */
+  function moons(seed, n, noise) {
+    const r = rng(seed);
+    const X = [], y = [];
+    for (let i = 0; i < n; i++) {
+      const cls = i % 2;
+      const t = r() * Math.PI;
+      let x, yy;
+      if (cls === 0) { x = Math.cos(t); yy = Math.sin(t); }
+      else { x = 1 - Math.cos(t); yy = 0.5 - Math.sin(t); }
+      X.push([x + r.normal() * noise, yy + r.normal() * noise]);
+      y.push(cls);
+    }
+    return { X, y };
+  }
+
+  const BLUE = [95, 179, 255], ORANGE = [255, 180, 84];
+  /**
+   * Draw a probability map p(x,y) in [0,1] as a coloured background.
+   * We evaluate the model on a coarse GxG grid, write it into a small
+   * offscreen canvas, and scale it up with smoothing OFF. That keeps the
+   * cost low (G*G model calls, not one per screen pixel) and keeps the
+   * straight tree boundaries crisp.
+   * Colour: blue for class 0, orange for class 1. Confident regions are
+   * brighter, uncertain regions (p near 0.5) are dark, so the eye sees
+   * where the boundary is.
+   */
+  const off = document.createElement("canvas");
+  function heat(plot, predict, G) {
+    off.width = G; off.height = G;
+    const octx = off.getContext("2d");
+    const img = octx.createImageData(G, G);
+    for (let j = 0; j < G; j++) {
+      const yv = plot.ymax - (j + 0.5) / G * (plot.ymax - plot.ymin);
+      for (let i = 0; i < G; i++) {
+        const xv = plot.xmin + (i + 0.5) / G * (plot.xmax - plot.xmin);
+        const p = predict(xv, yv);
+        const k = 0.18 + 0.5 * Math.abs(2 * p - 1);
+        const o = (j * G + i) * 4;
+        for (let c = 0; c < 3; c++) img.data[o + c] = (BLUE[c] * (1 - p) + ORANGE[c] * p) * k;
+        img.data[o + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    const c = plot.ctx;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(off, plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+  }
+
+  function points(plot, X, y) {
+    for (let i = 0; i < X.length; i++) plot.dot(X[i][0], X[i][1], y[i] ? C.orange : C.blue, 4, "#0f1218");
+  }
+
+  window.L06 = { moons, heat, points };
+})();
+</script>
+
+<script>
+/*
+ * Figure 1: decision tree, random forest, gradient boosting on 2-D data.
+ * Purpose: show (a) depth -> overfitting, (b) averaging -> variance drop,
+ * (c) boosting -> many shallow trees give a flexible boundary.
+ * All three share ONE small regression-tree learner. That is intentional:
+ * a classification tree on 0/1 targets with squared error is the same as a
+ * Gini-style tree for our purposes, and boosting needs regression trees.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, sigmoid } = ML;
+  const { moons, heat, points } = L06;
+  const canvas = document.getElementById("treeCanvas");
+  const train = moons(11, 120, 0.3);
+  const test = moons(99, 400, 0.3);   // held-out set: only used for the accuracy readout
+
+  /**
+   * Build a regression tree on targets T over the rows in `idx`.
+   *  o.leaf(idx)  -> value stored in a leaf (mean for plain trees,
+   *                  a Newton step for boosting).
+   *  o.rnd        -> if set, each node looks at ONE random feature (forest).
+   * Split rule: maximise  S_L²/n_L + S_R²/n_R  (S = sum of targets). This is
+   * equivalent to minimising the squared error after the split, but needs
+   * only running sums, so each node costs O(n log n) for the sort.
+   */
+  function build(X, T, idx, depth, maxDepth, o) {
+    const v = o.leaf(idx);
+    if (depth >= maxDepth || idx.length < 2) return { v };
+    let allSame = true;
+    for (let i = 1; i < idx.length; i++) if (T[idx[i]] !== T[idx[0]]) { allSame = false; break; }
+    if (allSame) return { v };
+    const nf = X[0].length;
+    let feats = [];
+    for (let f = 0; f < nf; f++) feats.push(f);
+    if (o.rnd) {
+      // Random feature first; keep the others as fallback if it cannot split.
+      const f0 = Math.floor(o.rnd() * nf);
+      feats = [f0].concat(feats.filter((f) => f !== f0));
+    }
+    // Score every candidate feature. With a random forest (o.rnd) we stop at
+    // the first feature that can split: that one feature is "the random subset".
+    let bestScore = -Infinity, bf = -1, bt = 0;
+    for (const f of feats) {
+      const s = idx.slice().sort((a, b) => X[a][f] - X[b][f]);
+      let total = 0;
+      for (const i of s) total += T[i];
+      let left = 0, found = false;
+      for (let k = 0; k < s.length - 1; k++) {
+        left += T[s[k]];
+        const a = X[s[k]][f], b = X[s[k + 1]][f];
+        if (b - a < 1e-12) continue;           // cannot split between equal values
+        const nl = k + 1, nr = s.length - nl, right = total - left;
+        const score = left * left / nl + right * right / nr;
+        if (score > bestScore) { bestScore = score; bt = (a + b) / 2; bf = f; found = true; }
+      }
+      if (found && o.rnd) break;
+    }
+    if (bf >= 0) {
+      const L = [], R = [];
+      for (const i of idx) (X[i][bf] <= bt ? L : R).push(i);
+      return { f: bf, t: bt, l: build(X, T, L, depth + 1, maxDepth, o), r: build(X, T, R, depth + 1, maxDepth, o) };
+    }
+    return { v };
+  }
+  function predictTree(n, x) {
+    while (n.f !== undefined) n = x[n.f] <= n.t ? n.l : n.r;
+    return n.v;
+  }
+
+  const mean = (idx, T) => idx.reduce((a, i) => a + T[i], 0) / idx.length;
+  const all = (n) => Array.from({ length: n }, (_, i) => i);
+
+  /** Returns a function x -> P(class 1) for the chosen model. */
+  function fitModel(kind, depth, nTrees) {
+    const X = train.X, y = train.y, n = X.length;
+    if (kind === "tree") {
+      const t = build(X, y, all(n), 0, depth, { leaf: (idx) => mean(idx, y) });
+      return (x) => predictTree(t, x);
+    }
+    if (kind === "forest") {
+      // Fixed seed: the forest does not change when only a slider moves
+      // for reasons unrelated to the slider.
+      const r = rng(5), trees = [];
+      for (let m = 0; m < nTrees; m++) {
+        // Bootstrap: n draws WITH replacement. Duplicated rows get index
+        // duplicates in idx, which acts as a weight.
+        const idx = Array.from({ length: n }, () => Math.floor(r() * n));
+        trees.push(build(X, y, idx, 0, depth, { leaf: (ix) => mean(ix, y), rnd: r }));
+      }
+      return (x) => trees.reduce((a, t) => a + predictTree(t, x), 0) / trees.length;
+    }
+    // Gradient boosting with logistic loss.
+    // F = raw score, p = sigmoid(F). Negative gradient of the loss = y - p.
+    // Leaf value = Newton step  Σ(y-p) / Σ p(1-p)  (as in XGBoost/LightGBM).
+    const lr = 0.3, F = new Array(n).fill(0), trees = [];
+    for (let m = 0; m < nTrees; m++) {
+      const p = F.map(sigmoid);
+      const res = p.map((pi, i) => y[i] - pi);
+      const t = build(X, res, all(n), 0, depth, {
+        leaf: (idx) => {
+          let s = 0, h = 0;
+          for (const i of idx) { s += res[i]; h += p[i] * (1 - p[i]); }
+          return Math.max(-4, Math.min(4, s / (h + 1e-6)));   // clamp: keeps tiny leaves from exploding
+        },
+      });
+      trees.push(t);
+      for (let i = 0; i < n; i++) F[i] += lr * predictTree(t, X[i]);
+    }
+    return (x) => sigmoid(trees.reduce((a, t) => a + lr * predictTree(t, x), 0));
+  }
+
+  const acc = (f, d) => d.X.reduce((a, x, i) => a + ((f(x) > 0.5 ? 1 : 0) === d.y[i] ? 1 : 0), 0) / d.X.length;
+
+  let depth = 4, nTrees = 30;
+  const sel = document.getElementById("treeModel");
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const kind = sel.value;
+    const f = fitModel(kind, depth, nTrees);
+    const p = new Plot(st, -1.6, 2.6, -1.1, 1.6);
+    p.clear();
+    heat(p, (x, y) => f([x, y]), 100);
+    p.axes("x₁", "x₂");
+    points(p, train.X, train.y);
+    document.getElementById("treeTrain").textContent = (acc(f, train) * 100).toFixed(0) + "%";
+    document.getElementById("treeTest").textContent = (acc(f, test) * 100).toFixed(1) + "%";
+  }
+  slider("treeDepth", (v) => { depth = v; draw(); });
+  slider("treeCount", (v) => { nTrees = v; draw(); });
+  sel.addEventListener("change", draw);
+  draw();
+
+  // Expose the tree builder for Figure 2 (same learner, 1-D input).
+  window.L06.build = build; window.L06.predictTree = predictTree;
+})();
+</script>
+
+<script>
+/*
+ * Figure 2: gradient boosting for regression, stage by stage.
+ * Purpose: make "each tree fits the residuals of the previous ones"
+ * visible. Left = current prediction. Right = residuals + the next tree.
+ * We pre-compute all 60 stages once per depth, so the slider is instant.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, C, loop } = ML;
+  const { build, predictTree } = L06;
+  const left = document.getElementById("boostLeft");
+  const right = document.getElementById("boostRight");
+  const LR = 0.4, MAXM = 60;
+
+  // Noisy target curve. A smooth wiggle that a few steps cannot fit.
+  const r = rng(4);
+  const xs = [], ys = [];
+  for (let i = 0; i < 45; i++) {
+    const x = r.range(0, 6);
+    xs.push(x);
+    ys.push(Math.sin(1.6 * x) + 0.25 * x + r.normal() * 0.3);
+  }
+  const X = xs.map((x) => [x]);   // 1-D input, as 1-feature rows
+  const f0 = ys.reduce((a, v) => a + v, 0) / ys.length;
+
+  let depth = 1, M = 0, trees = [];
+  /** Fit MAXM trees; tree m is fit on residuals after m trees. */
+  function fitAll() {
+    trees = [];
+    const F = new Array(xs.length).fill(f0);
+    for (let m = 0; m < MAXM; m++) {
+      const res = ys.map((y, i) => y - F[i]);
+      const t = build(X, res, xs.map((_, i) => i), 0, depth, {
+        leaf: (idx) => idx.reduce((a, i) => a + res[i], 0) / idx.length,
+      });
+      trees.push(t);
+      for (let i = 0; i < xs.length; i++) F[i] += LR * predictTree(t, X[i]);
+    }
+  }
+  /** Ensemble prediction using the first m trees. */
+  const F = (x, m) => { let v = f0; for (let k = 0; k < m; k++) v += LR * predictTree(trees[k], [x]); return v; };
+
+  const stL = setupCanvas(left, draw), stR = setupCanvas(right, draw);
+  function draw() {
+    // Left: data + current model
+    let p = new Plot(stL, 0, 6, -2, 2.5);
+    p.clear(); p.axes("x", "y");
+    p.func((x) => F(x, M), C.blue, 2.5, 300);
+    for (let i = 0; i < xs.length; i++) p.dot(xs[i], ys[i], C.orange, 3.5);
+    stL.ctx.fillStyle = C.text; stL.ctx.font = "12px system-ui"; stL.ctx.textAlign = "left";
+    stL.ctx.fillText(`prediction after ${M} trees`, p.left + 36, p.top + 12);
+
+    // Right: residuals and the next tree
+    p = new Plot(stR, 0, 6, -1.6, 1.6);
+    p.clear(); p.axes("x", "residual");
+    p.func(() => 0, C.border, 1, 2);
+    for (let i = 0; i < xs.length; i++) p.dot(xs[i], ys[i] - F(xs[i], M), C.red, 3.5);
+    if (M < MAXM) p.func((x) => LR * predictTree(trees[M], [x]), C.green, 2.5, 400);
+    stR.ctx.fillStyle = C.text; stR.ctx.font = "12px system-ui"; stR.ctx.textAlign = "left";
+    stR.ctx.fillText("residuals · next tree (green, × learning rate)", p.left + 36, p.top + 12);
+  }
+
+  fitAll();   // trees must exist before the first draw()
+  const mEl = slider("boostM", (v) => { M = v; draw(); });
+  slider("boostDepth", (v) => { depth = v; fitAll(); draw(); });
+
+  // Play: advance one stage every ~120 ms.
+  let playing = false, acc = 0;
+  const btn = document.getElementById("boostPlay");
+  const anim = loop(left, (dt) => {
+    if (!playing) return;
+    acc += dt;
+    if (acc < 0.12) return;
+    acc = 0;
+    if (M >= MAXM) { playing = false; btn.textContent = "Play"; return; }
+    mEl.value = M + 1; mEl.dispatchEvent(new Event("input"));
+  });
+  btn.onclick = () => {
+    if (playing) { playing = false; btn.textContent = "Play"; return; }
+    if (M >= MAXM) { mEl.value = 0; mEl.dispatchEvent(new Event("input")); }
+    playing = true; btn.textContent = "Pause";
+  };
+  fitAll(); draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 3: k-NN decision map. The only knob is k.
+ * Cost: grid 60x60 = 3600 queries x 160 points. We use a partial
+ * selection (sort distances) which is fine at this size.
+ * We use higher noise (0.38) than Figure 1 so that k=1 clearly overfits.
+ */
+(function () {
+  const { setupCanvas, Plot, slider } = ML;
+  const { moons, heat, points } = L06;
+  const canvas = document.getElementById("knnCanvas");
+  const train = moons(21, 160, 0.38), test = moons(77, 400, 0.38);
+  let K = 1;
+
+  /** P(class 1) = fraction of the k nearest training points in class 1. */
+  function predict(x, y) {
+    const d = train.X.map((p, i) => [(p[0] - x) ** 2 + (p[1] - y) ** 2, i]);
+    d.sort((a, b) => a[0] - b[0]);
+    let s = 0;
+    for (let k = 0; k < K; k++) s += train.y[d[k][1]];
+    return s / K;
+  }
+  // Accuracy: for TRAIN points the point itself is its own nearest neighbour
+  // (distance 0). That is the real behaviour of k-NN and the reason k=1
+  // always shows 100% train accuracy, so we keep it on purpose.
+  const accOn = (d) => d.X.reduce((a, p, i) => a + ((predict(p[0], p[1]) > 0.5 ? 1 : 0) === d.y[i] ? 1 : 0), 0) / d.X.length;
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, -1.6, 2.6, -1.1, 1.6);
+    p.clear();
+    heat(p, predict, 70);
+    p.axes("x₁", "x₂");
+    points(p, train.X, train.y);
+    document.getElementById("knnTrain").textContent = (accOn(train) * 100).toFixed(0) + "%";
+    document.getElementById("knnTest").textContent = (accOn(test) * 100).toFixed(1) + "%";
+  }
+  slider("knnK", (v) => { K = v; draw(); });
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure 4: k-means, one move at a time.
+ * Purpose: show that the algorithm is just two alternating moves and that
+ * the result depends on the start. State machine: phase "assign" or
+ * "update". "Step" does one move. "Run" does a move every 0.6 s until
+ * the centers stop moving.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, loop, C } = ML;
+  const canvas = document.getElementById("kmCanvas");
+  const colors = [C.blue, C.orange, C.green, C.purple, C.red, "#e6e6e6"];
+
+  // Three real blobs of different spread. k-means has to find them.
+  const r = rng(8);
+  const pts = [];
+  const blobs = [[2.5, 2.5, 0.8], [7, 3, 1.0], [4.5, 7.5, 0.9]];
+  for (const [cx, cy, s] of blobs) for (let i = 0; i < 50; i++) pts.push([cx + r.normal() * s, cy + r.normal() * s]);
+
+  let K = 3, seed = 1, cent = [], assign = null, phase = "assign", running = false, acc = 0, converged = false;
+
+  function reset() {
+    // Start centers = k random data points (the simplest common start).
+    const rr = rng(seed * 7919);
+    cent = [];
+    const used = new Set();
+    while (cent.length < K) {
+      const i = Math.floor(rr() * pts.length);
+      if (used.has(i)) continue;
+      used.add(i); cent.push(pts[i].slice());
+    }
+    assign = null; phase = "assign"; converged = false; running = false;
+    document.getElementById("kmRun").textContent = "Run";
+    draw();
+  }
+
+  function step() {
+    if (converged) return;
+    if (phase === "assign") {
+      assign = pts.map((p) => {
+        let b = 0, bd = Infinity;
+        cent.forEach((c, k) => { const d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2; if (d < bd) { bd = d; b = k; } });
+        return b;
+      });
+      phase = "update";
+    } else {
+      let moved = 0;
+      cent = cent.map((c, k) => {
+        let sx = 0, sy = 0, n = 0;
+        pts.forEach((p, i) => { if (assign[i] === k) { sx += p[0]; sy += p[1]; n++; } });
+        if (!n) return c;                 // an empty cluster keeps its old center
+        const nc = [sx / n, sy / n];
+        moved += Math.hypot(nc[0] - c[0], nc[1] - c[1]);
+        return nc;
+      });
+      phase = "assign";
+      if (moved < 1e-9) { converged = true; running = false; document.getElementById("kmRun").textContent = "Run"; }
+    }
+    draw();
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, 10, 0, 10);
+    p.clear(); p.axes("x₁", "x₂");
+    const c = p.ctx;
+    // Lines from each point to its assigned center make the "distance" idea visible.
+    if (assign) {
+      c.lineWidth = 1; c.globalAlpha = 0.18;
+      pts.forEach((q, i) => {
+        c.strokeStyle = colors[assign[i]];
+        c.beginPath(); c.moveTo(p.X(q[0]), p.Y(q[1])); c.lineTo(p.X(cent[assign[i]][0]), p.Y(cent[assign[i]][1])); c.stroke();
+      });
+      c.globalAlpha = 1;
+    }
+    pts.forEach((q, i) => p.dot(q[0], q[1], assign ? colors[assign[i]] : C.dim, 3.5));
+    cent.forEach((q, k) => {
+      c.fillStyle = colors[k]; c.strokeStyle = "#fff"; c.lineWidth = 2.5;
+      const x = p.X(q[0]), y = p.Y(q[1]);
+      c.beginPath(); c.rect(x - 8, y - 8, 16, 16); c.fill(); c.stroke();
+    });
+    // Total squared distance (the quantity k-means lowers every round).
+    let inertia = 0;
+    if (assign) pts.forEach((q, i) => { inertia += (q[0] - cent[assign[i]][0]) ** 2 + (q[1] - cent[assign[i]][1]) ** 2; });
+    document.getElementById("kmInertia").textContent = assign ? inertia.toFixed(1) : "–";
+    document.getElementById("kmPhase").textContent = converged ? "done (converged)" : phase === "assign" ? "assign points to nearest center" : "move centers to the mean";
+  }
+
+  slider("kmK", (v) => { K = v; reset(); });
+  document.getElementById("kmStep").onclick = () => { running = false; document.getElementById("kmRun").textContent = "Run"; step(); };
+  document.getElementById("kmRun").onclick = (e) => {
+    if (converged) reset();
+    running = !running; e.target.textContent = running ? "Pause" : "Run";
+  };
+  document.getElementById("kmReseed").onclick = () => { seed++; reset(); };
+  loop(canvas, (dt) => { if (!running) return; acc += dt; if (acc > 0.6) { acc = 0; step(); } });
+  reset();
+})();
+</script>
+
+<script>
+/*
+ * Figure 5: PCA as "the best shadow".
+ * Purpose: show that variance of the projection depends on the line angle
+ * and that PC1 is the angle that maximises it. The right plot draws
+ * variance(θ) for all angles, so the reader sees PC1 as the peak.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, slider, C } = ML;
+  const cloud = document.getElementById("pcaCloud"), curve = document.getElementById("pcaCurve");
+
+  // Correlated cloud: stretch along one axis, then rotate by 35°.
+  const r = rng(3), pts = [];
+  const rot = 35 * Math.PI / 180;
+  for (let i = 0; i < 70; i++) {
+    const a = r.normal() * 1.9, b = r.normal() * 0.55;
+    pts.push([a * Math.cos(rot) - b * Math.sin(rot), a * Math.sin(rot) + b * Math.cos(rot)]);
+  }
+  // Centre the data (PCA always works on centred data).
+  const mx = pts.reduce((s, p) => s + p[0], 0) / pts.length, my = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  pts.forEach((p) => { p[0] -= mx; p[1] -= my; });
+  // Covariance entries.
+  let sxx = 0, sxy = 0, syy = 0;
+  pts.forEach((p) => { sxx += p[0] * p[0]; sxy += p[0] * p[1]; syy += p[1] * p[1]; });
+  sxx /= pts.length; sxy /= pts.length; syy /= pts.length;
+  const varAt = (th) => { const c = Math.cos(th), s = Math.sin(th); return c * c * sxx + 2 * c * s * sxy + s * s * syy; };
+  const total = sxx + syy;
+  // Closed-form angle of the major axis of a 2x2 covariance matrix.
+  const pc1 = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  let angle = 100 * Math.PI / 180;
+
+  /** Plot with EQUAL x and y scale, so that angles and perpendiculars look right. */
+  function eqPlot(s, half) {
+    const tmp = new Plot(s, -1, 1, -half, half);
+    const aspect = (tmp.right - tmp.left) / (tmp.bottom - tmp.top);
+    return new Plot(s, -half * aspect, half * aspect, -half, half);
+  }
+
+  const stC = setupCanvas(cloud, draw), stV = setupCanvas(curve, draw);
+  function draw() {
+    // ---- left: cloud, line, shadows
+    const p = eqPlot(stC, 5);
+    p.clear(); p.axes("x₁", "x₂");
+    const c = p.ctx, u = [Math.cos(angle), Math.sin(angle)];
+    c.save(); p.clip();
+    // PC1 reference (dashed green)
+    c.setLineDash([6, 5]); c.strokeStyle = C.green; c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(p.X(-9 * Math.cos(pc1)), p.Y(-9 * Math.sin(pc1))); c.lineTo(p.X(9 * Math.cos(pc1)), p.Y(9 * Math.sin(pc1))); c.stroke();
+    c.setLineDash([]);
+    // user's line
+    c.strokeStyle = C.blue; c.lineWidth = 2.5;
+    c.beginPath(); c.moveTo(p.X(-9 * u[0]), p.Y(-9 * u[1])); c.lineTo(p.X(9 * u[0]), p.Y(9 * u[1])); c.stroke();
+    // lines point -> shadow
+    c.strokeStyle = "rgba(255,123,114,0.55)"; c.lineWidth = 1;
+    for (const q of pts) {
+      const t = q[0] * u[0] + q[1] * u[1];
+      c.beginPath(); c.moveTo(p.X(q[0]), p.Y(q[1])); c.lineTo(p.X(t * u[0]), p.Y(t * u[1])); c.stroke();
+    }
+    c.restore();
+    for (const q of pts) p.dot(q[0], q[1], C.orange, 3.5);
+    for (const q of pts) { const t = q[0] * u[0] + q[1] * u[1]; p.dot(t * u[0], t * u[1], C.blue, 2.5); }
+
+    // ---- right: variance vs angle
+    const v = new Plot(stV, 0, 180, 0, total * 1.05);
+    v.clear(); v.axes("angle (°)", "variance");
+    v.func((d) => varAt(d * Math.PI / 180), C.dim, 2, 180);
+    const deg = ((angle * 180 / Math.PI) % 180 + 180) % 180;
+    v.dot(deg, varAt(angle), C.blue, 6, "#fff");
+    const pdeg = ((pc1 * 180 / Math.PI) % 180 + 180) % 180;
+    v.dot(pdeg, varAt(pc1), C.green, 5);
+    // Dashed line at "total variance": the shadow can never keep more.
+    v.ctx.setLineDash([4, 4]); v.func(() => total, C.border, 1, 2); v.ctx.setLineDash([]);
+    v.ctx.fillStyle = C.dim; v.ctx.font = "11px system-ui"; v.ctx.textAlign = "right";
+    v.ctx.fillText("total variance (upper limit)", v.right - 4, v.Y(total) + 13);
+
+    document.getElementById("pcaVar").textContent = (100 * varAt(angle) / total).toFixed(1) + "%";
+  }
+  const el = slider("pcaAngle", (d) => { angle = d * Math.PI / 180; draw(); }, (d) => d + "°");
+  document.getElementById("pcaSnap").onclick = () => {
+    el.value = Math.round(((pc1 * 180 / Math.PI) % 180 + 180) % 180);
+    el.dispatchEvent(new Event("input"));
+  };
+  draw();
+})();
+</script>
+</body>
+</html>

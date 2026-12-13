@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>12 · How to train a model</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="12">
+<nav id="sidebar"></nav>
+<main>
+  <h1>How to train a model</h1>
+  <p class="subtitle">The full workflow, from raw data to a model you can trust.</p>
+
+  <h2>The workflow in one picture</h2>
+  <p>Earlier lessons explained the parts: data, model, loss, optimizer (lesson 1), gradient descent (lesson 2), generalization (lesson 3). This lesson puts the parts in order. It is a <strong>playbook</strong>: what an experienced practitioner does, step by step, and why.</p>
+  <p>Most of the work is <em>not</em> the training run. Most of the work is the steps before and after it. Good teams spend more time on data and evaluation than on model code.</p>
+  <div class="pipeline">
+    <div class="step">1. Problem<br>and metric</div><span class="arrow">→</span>
+    <div class="step">2. Look at<br>the data</div><span class="arrow">→</span>
+    <div class="step">3. Split<br>the data</div><span class="arrow">→</span>
+    <div class="step">4. Dumb<br>baseline</div><span class="arrow">→</span>
+    <div class="step">5. Model<br>family</div><span class="arrow">→</span>
+    <div class="step">6. Pre-<br>processing</div><span class="arrow">→</span>
+    <div class="step">7. Train<br>and tune</div><span class="arrow">→</span>
+    <div class="step">8. Diagnose<br>and debug</div><span class="arrow">→</span>
+    <div class="step">9. Evaluate<br>deeply</div><span class="arrow">→</span>
+    <div class="step">10. Deploy<br>and monitor</div>
+  </div>
+  <div class="callout key">The workflow is a <strong>loop</strong>, not a line. The diagnosis in step 8 sends you back to step 2 (more or cleaner data), step 5 (another model) or step 7 (other settings). Plan for several turns of the loop.</div>
+
+  <h2>Step 1 — Define the problem and the metric that matters</h2>
+  <p>Before you write any code, answer two questions. What decision will the model support? How will you know that the model is good?</p>
+  <p>There are two different "scores" here. Do not mix them up.</p>
+  <ul>
+    <li>The <strong>loss</strong> is what the optimizer minimizes. It must give a useful gradient almost everywhere, so that gradient descent works (lesson 2). That is why we train on cross-entropy and not directly on accuracy: accuracy is flat almost everywhere. Examples: cross-entropy, mean squared error.</li>
+    <li>The <strong>metric</strong> is what <em>you</em> use to judge the result. It can be non-smooth and it should match the real goal. Examples: "number of defective parts that reach the customer", "cost of wrong forecasts in euros", "accuracy at a fixed false-alarm rate".</li>
+  </ul>
+  <p>The loss is a <em>proxy</em> for the metric. A good proxy moves in the same direction as the metric. A bad proxy does not. Check this early: if the loss goes down and the metric does not improve, the loss is wrong for the task.</p>
+  <div class="callout industry">A line makes 10,000 parts per day. Only 1% are defective. A model that says "all parts are good" has <strong>99% accuracy</strong> and catches zero defects. The right metric here is the recall of defects at an acceptable false-alarm rate (see the threshold figure below). The cross-entropy loss is still fine for training. You pick the metric by the cost of each kind of mistake.</div>
+
+  <h2>Step 2 — Collect and inspect the data. Look at it.</h2>
+  <p>Open the data and look at real examples. Plot the distributions. Read 50 raw samples with your own eyes. This sounds trivial. It finds more bugs than any other step.</p>
+  <p>Check these items:</p>
+  <ul>
+    <li><strong>Label quality.</strong> Labels come from people or from sensors. Both make mistakes. If two experts disagree on 10% of the examples, no model can be better than that on those examples. Noisy labels set a ceiling.</li>
+    <li><strong>Class imbalance.</strong> Rare classes are common in industry (faults, fraud, failures). Plan for it from the start: choose the right metric, and consider weighting the loss or resampling.</li>
+    <li><strong>Missing values and outliers.</strong> A sensor that reads −999 when it is offline is a classic. The model will treat −999 as a real number.</li>
+    <li><strong>Duplicates.</strong> The same example in two places of the dataset will end up in both training and test data.</li>
+    <li><strong>Leakage.</strong> A feature contains information that you will <em>not</em> have at prediction time.</li>
+  </ul>
+  <div class="callout warn">
+    <strong>Leakage</strong> is the most expensive mistake in applied ML. Example: you predict machine failure. One feature is "maintenance ticket opened". The ticket is opened <em>after</em> the failure. The model learns "ticket ⇒ failure" and scores 99% in the lab. In production the ticket does not exist yet, and the model is useless. Ask for every feature: "Will I know this value at the moment I must predict?"
+  </div>
+
+  <h2>Step 3 — Split the data the way the real world will split it</h2>
+  <p>Lesson 3 explained train, validation and test sets. The important detail is <strong>how</strong> you split. The split must copy the situation in which the model will be used. The test set must be a fair rehearsal of the future.</p>
+  <table>
+    <tr><th>Split type</th><th>How</th><th>Use when</th><th>Industrial example</th></tr>
+    <tr><td><strong>Random</strong></td><td>Shuffle all rows, then cut.</td><td>Rows are independent and the world does not change.</td><td>Photos of different parts, each taken once.</td></tr>
+    <tr><td><strong>Time-based</strong></td><td>Train on the past. Validate and test on later periods.</td><td>You predict the future, or the process drifts.</td><td>Forecasting energy demand. Predicting bearing failure.</td></tr>
+    <tr><td><strong>Group-based</strong></td><td>Keep all rows of one group on the same side.</td><td>Rows of one group are strongly related.</td><td>Many sensor windows from one machine. Many frames from one video. Many patches of one wafer.</td></tr>
+  </table>
+  <div class="callout industry">You have 50 machines, each with 20,000 sensor windows. You split <em>randomly by window</em>. Windows from the same machine are almost copies of each other, so the test set looks like the training set. The score is great. A <em>new</em> machine arrives, and the model fails. The fix is to <strong>split by machine</strong>: the test machines never appear in training. This is the same reason you split by document, not by sentence, for text.</div>
+  <p>Keep the test set locked. Use it once, at the end. Every time you look at it and then change the model, a little of its value is lost (lesson 3).</p>
+
+  <h2>Step 4 — Build a dumb baseline first</h2>
+  <p>A <strong>baseline</strong> is the simplest model that could work. Build it before any deep network. Typical ladder:</p>
+  <ol>
+    <li><strong>A constant.</strong> Predict the mean (regression) or the most common class (classification). Or "tomorrow equals today" for time series.</li>
+    <li><strong>A linear model.</strong> Linear or logistic regression (lesson 6).</li>
+    <li><strong>Gradient-boosted trees.</strong> For table data this is often very hard to beat (lesson 6).</li>
+  </ol>
+  <p>A baseline gives you four things:</p>
+  <ul>
+    <li>A <strong>reference number</strong>. "The network has 0.31 error" means nothing. "The network has 0.31, the baseline has 0.33" means a lot.</li>
+    <li>A <strong>pipeline test</strong>. If a linear model gets near-perfect accuracy, you probably have leakage.</li>
+    <li>A <strong>business answer</strong>. Often the simple model is good enough, cheaper, and easier to maintain.</li>
+    <li>A <strong>safe fallback</strong> in production.</li>
+  </ul>
+  <div class="callout warn">Do not skip the baseline because "deep learning is better". On small and table-shaped data it often is not. If you cannot beat boosted trees by a clear margin, ship the trees.</div>
+
+  <h2>Step 5 — Choose the model family from the data type</h2>
+  <p>Lessons 6 and 7 gave the full zoo. In practice, the <strong>data type</strong> picks the family. Each family has an inductive bias that fits one kind of structure.</p>
+  <table>
+    <tr><th>Data</th><th>Start with</th><th>Why</th></tr>
+    <tr><td>Table of features (rows × columns)</td><td>Gradient-boosted trees</td><td>Handle mixed types, missing values, and small data. Strong default.</td></tr>
+    <tr><td>Images</td><td>Pretrained CNN or vision transformer</td><td>Local patterns and shared filters (lesson 7). Reuse a pretrained model (lesson 13).</td></tr>
+    <tr><td>Text</td><td>Pretrained transformer</td><td>Attention models long-range links between tokens.</td></tr>
+    <tr><td>Time series, signals</td><td>Baseline of simple features + trees; then 1-D CNN, RNN, SSM or transformer</td><td>Order matters. Simple lag features are often a strong baseline.</td></tr>
+    <tr><td>Graphs, meshes</td><td>Graph neural network</td><td>The structure is the input (lessons 7 and 11).</td></tr>
+  </table>
+  <p>Do not search for the "best" model on day one. Pick a reasonable standard one. Most gains come from data and training details, not from clever architecture changes.</p>
+
+  <h2>Step 6 — Preprocess</h2>
+  <p>Preprocessing turns raw data into the numbers that the model reads.</p>
+  <ul>
+    <li><strong>Normalization or standardization.</strong> Subtract the mean and divide by the standard deviation, per feature. Why: a feature in the range 0–1,000,000 and one in 0–1 make the loss surface very stretched. Gradient descent then zig-zags (lesson 2). Neural networks train much faster on inputs with a similar scale. Compute the mean and standard deviation on the <strong>training set only</strong>. Using the test set here is a quiet form of leakage.</li>
+    <li><strong>Encoding.</strong> Categories become one-hot vectors or learned embeddings. Text becomes <strong>tokens</strong>: integer IDs of word pieces, which the model maps to embedding vectors.</li>
+    <li><strong>Augmentation.</strong> Make extra training examples by changing existing ones in ways that keep the label. Flip, crop or add noise to an image. Shift or scale a signal. This is regularization with real-world knowledge (lesson 3). Use only changes that are true for your problem. Flipping a "6" makes it look like a different thing.</li>
+    <li><strong>Missing data.</strong> Fill it with a sensible value, and add a flag column "was missing". Trees can handle it directly.</li>
+  </ul>
+  <div class="callout llm">Tokenization is the preprocessing step of an LLM. It is trained once, before the model, and then frozen. A bad tokenizer hurts the model for the whole life of the model. For example, numbers split into odd pieces make arithmetic harder.</div>
+
+  <h2>Step 7 — The training loop, in plain words</h2>
+  <p>Now the model learns. Every deep-learning run, from a small classifier to an LLM, repeats the same short cycle. You do not feed all data at once. You feed it in small groups called <strong>batches</strong> (or mini-batches).</p>
+  <ol>
+    <li><strong>Batch.</strong> Take a small random group of training examples (for example 32 or 256).</li>
+    <li><strong>Forward pass.</strong> Run the batch through the model to get predictions.</li>
+    <li><strong>Loss.</strong> Compare predictions with the true labels. Get one number.</li>
+    <li><strong>Backward pass.</strong> Backpropagation (lesson 5) computes how each parameter changes the loss: the gradient.</li>
+    <li><strong>Optimizer step.</strong> The optimizer (lesson 2) moves each parameter a small step in the direction that lowers the loss.</li>
+    <li><strong>Repeat</strong> with the next batch.</li>
+  </ol>
+  <p>One pass over <em>all</em> training data is an <strong>epoch</strong>. After each epoch (or every few hundred steps) you <strong>validate</strong>: run the model on the validation set, <em>without</em> updating parameters, and record the validation loss. This tells you if the model is learning something that generalizes.</p>
+  <p>Watch the loop run. Press <b>Play</b>, or press <b>Step</b> to go one stage at a time.</p>
+
+  <div class="figure">
+    <div class="pipeline" id="loopPipe">
+      <div class="step" data-s="0">1. Batch<br><small>pick examples</small></div><span class="arrow">→</span>
+      <div class="step" data-s="1">2. Forward<br><small>predict</small></div><span class="arrow">→</span>
+      <div class="step" data-s="2">3. Loss<br><small>how wrong?</small></div><span class="arrow">→</span>
+      <div class="step" data-s="3">4. Backward<br><small>gradients</small></div><span class="arrow">→</span>
+      <div class="step" data-s="4">5. Update<br><small>move weights</small></div><span class="arrow">↺</span>
+      <div class="step" data-s="5">Validate<br><small>end of epoch</small></div>
+    </div>
+    <canvas id="loopCanvas" style="height:150px"></canvas>
+    <div class="controls">
+      <button class="primary" id="loopPlay">Pause</button>
+      <button id="loopStep">Step</button>
+      <button id="loopReset">Reset</button>
+      <label>speed <input type="range" id="loopSpeed" min="0.3" max="4" step="0.1" value="1"><output for="loopSpeed"></output></label>
+    </div>
+    <div class="readout-line" id="loopText"></div>
+    <div class="readout-line">step <span class="readout" id="loopStepN">0</span> · epoch <span class="readout" id="loopEpochN">0</span> · batch loss <span class="readout" id="loopLoss">–</span> · validation loss <span class="readout" id="loopVal">–</span></div>
+    <div class="caption">Here the dataset has 1,000 examples and the batch size is 250. So one epoch is <b>4 steps</b>. The <span class="chip" style="background:#5fb3ff"></span>blue dots are batch losses: noisy, because each batch is a different sample. The <span class="chip" style="background:#ffb454"></span>orange dots are validation losses, measured once per epoch. Notice that the batch loss is noisy but the trend goes down.</div>
+  </div>
+
+  <div class="callout key">Batch size is a trade-off. A large batch gives a smoother and more exact gradient, but each step costs more. A small batch is noisy but cheap, and the noise even helps a little against overfitting. Typical: 32–512 for small models. LLMs use millions of tokens per step.</div>
+
+  <h2>Hyperparameters: what to tune, in what order</h2>
+  <p>Hyperparameters are the settings you choose before training (lesson 1). There are many. A few matter much more than the rest. Tune them in this order:</p>
+  <ol>
+    <li><strong>Learning rate.</strong> This is the most important one, by far. Too small: training is slow. Too large: the loss explodes (lesson 2). Test several values on a log scale: 1e-4, 3e-4, 1e-3, 3e-3. Use a warmup and a decay schedule (lesson 2).</li>
+    <li><strong>Model size.</strong> Width, depth. Larger models fit more, but overfit more with little data.</li>
+    <li><strong>Regularization.</strong> Weight decay, dropout, augmentation, early stopping (lesson 3). Tune this when you see a gap between training and validation loss.</li>
+    <li><strong>Batch size.</strong> Often set by memory. When you change it, change the learning rate too.</li>
+    <li><strong>Training length.</strong> Use early stopping: keep the checkpoint with the best validation loss.</li>
+  </ol>
+  <h3>How to search</h3>
+  <table>
+    <tr><th>Method</th><th>Idea</th><th>Comment</th></tr>
+    <tr><td><strong>Grid search</strong></td><td>Try every combination of a fixed list of values.</td><td>Simple, but wasteful. The number of runs grows fast with each new hyperparameter.</td></tr>
+    <tr><td><strong>Random search</strong></td><td>Sample values at random in sensible ranges (log scale for the learning rate).</td><td>Better than grid. Usually only 1–2 hyperparameters matter. Random search tries many different values of those, while a grid repeats the same few values.</td></tr>
+    <tr><td><strong>Bayesian optimization</strong></td><td>Fit a small model of "setting → score" from past runs. Use it to choose the next promising setting.</td><td>Efficient when each run is expensive (hours). Tools do this for you.</td></tr>
+  </table>
+  <div class="callout intuition">Why random beats grid: imagine two hyperparameters, and only the learning rate matters. A 3×3 grid tests only 3 different learning rates in 9 runs. Random search tests 9 different learning rates in 9 runs.</div>
+  <div class="callout warn">Tune on the <strong>validation</strong> set, never on the test set. Change one thing at a time when you debug. Fix the random seed while you compare, or repeat each run a few times: the difference between two seeds is often as large as the effect that you are trying to measure.</div>
+
+  <h2>Reading learning curves: the doctor's office</h2>
+  <p>A <strong>learning curve</strong> plots the training loss and the validation loss against the training time. It is the main diagnostic tool of an ML engineer. The shape of the two curves tells you what is wrong, and what to try next.</p>
+  <table>
+    <tr><th>What you see</th><th>Diagnosis</th><th>What to try</th></tr>
+    <tr><td>Both losses high and close to each other</td><td><strong>Underfitting.</strong> The model is too weak, or too constrained.</td><td>Bigger model, better features, less regularization, train longer.</td></tr>
+    <tr><td>Training loss low, validation loss much higher (or rising)</td><td><strong>Overfitting.</strong> The model memorizes.</td><td>More data, augmentation, more regularization, smaller model, early stopping.</td></tr>
+    <tr><td>Both losses go down, still falling at the end</td><td><strong>Not finished</strong>, or learning rate too low.</td><td>Train longer, raise the learning rate.</td></tr>
+    <tr><td>Loss jumps up, oscillates, or becomes <code>NaN</code></td><td><strong>Learning rate too high</strong>, or a numerical problem.</td><td>Lower the learning rate, add gradient clipping, check for bad data values.</td></tr>
+    <tr><td>Loss stays flat from the start</td><td><strong>Bug</strong>, bad initialization, or learning rate far too low.</td><td>Run the debugging recipe below.</td></tr>
+    <tr><td>Training loss is good, validation is perfect or better than training</td><td>Suspicious. Often <strong>leakage</strong> or a split problem.</td><td>Re-check the split and the features.</td></tr>
+  </table>
+  <p>The figure below trains a real, small model in your browser. The model is a polynomial that fits a noisy curve. <strong>Capacity</strong> is the degree of the polynomial: a higher degree means a more flexible model. The training uses plain gradient descent on all data at once. Change the sliders and read the diagnosis.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="curveCanvas"></canvas>
+      <canvas id="curveFit"></canvas>
+    </div>
+    <div class="controls">
+      <label>learning rate <input type="range" id="lr12" min="-3" max="0.5" step="0.01" value="-1"><output for="lr12"></output></label>
+      <label>capacity (degree) <input type="range" id="deg12" min="1" max="20" step="1" value="8"><output for="deg12"></output></label>
+      <label>weight decay <input type="range" id="wd12" min="0" max="5" step="1" value="0"><output for="wd12"></output></label>
+      <label>training examples <input type="range" id="n12" min="10" max="100" step="1" value="40"><output for="n12"></output></label>
+      <button id="newData12">New data</button>
+    </div>
+    <div class="readout-line" id="diag12"></div>
+    <div class="readout-line" id="nums12"></div>
+    <div class="caption">Left: <span class="chip" style="background:#7ee787"></span>training loss and <span class="chip" style="background:#ff7b72"></span>validation loss against the epoch. The dashed line is the noise floor: no model can go below it. Right: the model at the current epoch (blue), the true curve (grey) and the training points (orange). <b>Try:</b> (1) capacity 1: both curves stay high, which is underfitting. (2) Capacity 20 with 12 examples: training loss goes below the floor, validation rises, which is overfitting. Now raise weight decay, or add examples. (3) Push the learning rate to the right end: the loss explodes. (4) Move it to the left end: the curves have not converged after 300 epochs.</div>
+  </div>
+
+  <div class="callout key">The gap between training loss and validation loss measures <strong>overfitting</strong>. The level of the training loss measures <strong>underfitting</strong>. Look at both. Never judge a model from the training loss alone.</div>
+
+  <h2>Debugging recipe</h2>
+  <p>In ML, a bug rarely stops the program. The code runs and gives a worse model. You must test that the model learns <em>correctly</em>. Follow this order when a run does not work:</p>
+  <ol>
+    <li><strong>Overfit one small batch.</strong> Take 8–32 examples. Train on only these. The loss must go to almost zero within a few hundred steps. If not, there is a bug in the model, the loss, the labels, or the optimizer. A model that cannot memorize 16 examples cannot learn anything. This single test finds most bugs.</li>
+    <li><strong>Check the data pipeline.</strong> Print a few batches <em>after</em> preprocessing and augmentation. Are the labels still aligned with the inputs? Are the images upside down? Is the scale right? Mismatched labels after a shuffle is a classic bug.</li>
+    <li><strong>Check the starting loss.</strong> For a classifier with <span class="m">K</span> classes and random weights, the first loss should be near <span class="m">ln K</span> (lesson 4). For 10 classes, about 2.30. If it starts at 40, something is wrong.</li>
+    <li><strong>Test the baseline in the same pipeline.</strong> Use the same data code for the baseline and the deep model.</li>
+    <li><strong>Change one thing at a time.</strong> Start from a setting that works. Add complexity step by step.</li>
+    <li><strong>Look at the errors.</strong> Open the 50 worst predictions. Often the "mistakes" are label errors, or one clear pattern that you can fix with data.</li>
+  </ol>
+  <div class="callout warn">When a <code>NaN</code> appears: first lower the learning rate. Then look for division by zero, <code>log(0)</code>, or a corrupt data row. <strong>Gradient clipping</strong> (limit the size of the gradient) is a common cheap safety net, especially for transformers and RNNs.</div>
+
+  <h2>Evaluate beyond one number</h2>
+  <p>A single score hides how the model fails. Before you trust a model, break the result into parts.</p>
+  <ul>
+    <li><strong>Confusion matrix.</strong> For each true class, what did the model predict? It shows which classes the model mixes up.</li>
+    <li><strong>Precision and recall</strong> (see below).</li>
+    <li><strong>Per-segment errors.</strong> Compute the metric for each machine, each product type, each shift, each season, each customer group. A model with a good average can be bad on one important segment.</li>
+    <li><strong>Calibration.</strong> When the model says "90% sure", is it right 90% of the time? Well-calibrated probabilities are needed for decisions with costs (lesson 4). Modern deep networks are often over-confident. You can fix this after training with a simple rescaling of the outputs on the validation set.</li>
+    <li><strong>Robustness.</strong> Test on data that is slightly different: new sensor, new lighting, noise.</li>
+  </ul>
+
+  <h3>Precision, recall and the threshold</h3>
+  <p>A binary classifier gives a score. You choose a <strong>threshold</strong>: above it, the model raises an alarm. The threshold sets the balance between two kinds of mistakes.</p>
+  <ul>
+    <li><strong>Recall</strong> = of all real defects, what fraction did we catch? <span class="m">TP / (TP + FN)</span></li>
+    <li><strong>Precision</strong> = of all alarms, what fraction were real defects? <span class="m">TP / (TP + FP)</span></li>
+  </ul>
+  <p>TP means true positive (real defect, alarm). FP means false positive (good part, alarm). FN means false negative (real defect, no alarm). TN means true negative (good part, no alarm). A lower threshold catches more defects (recall goes up) but raises more false alarms (precision goes down). There is no free lunch: you choose by the cost of each mistake.</p>
+
+  <div class="figure">
+    <div class="row">
+      <canvas id="thrCanvas"></canvas>
+      <canvas id="prCanvas"></canvas>
+    </div>
+    <div class="controls">
+      <label>threshold <input type="range" id="thr" min="0.15" max="0.95" step="0.01" value="0.55"><output for="thr"></output></label>
+      <label>defect rate <input type="range" id="rate" min="0.5" max="30" step="0.5" value="8"><output for="rate"></output></label>
+      <label>separation <input type="range" id="sep" min="0.1" max="0.5" step="0.01" value="0.3"><output for="sep"></output></label>
+    </div>
+    <table style="max-width:560px;margin:12px 0 0">
+      <tr><th></th><th>Model says defect</th><th>Model says good</th></tr>
+      <tr><th>Truly defective</th><td id="cTP"></td><td id="cFN"></td></tr>
+      <tr><th>Truly good</th><td id="cFP"></td><td id="cTN"></td></tr>
+    </table>
+    <div class="readout-line">precision <span class="readout" id="prec"></span> · recall <span class="readout" id="rec"></span> · accuracy <span class="readout" id="accu"></span></div>
+    <div class="caption">10,000 parts pass the camera. Left: the score of the model for <span class="chip" style="background:#5fb3ff"></span>good parts and <span class="chip" style="background:#ffb454"></span>defective parts. Parts to the right of the white line raise an alarm. Right: precision and recall for every possible threshold; the dots mark your current choice. <b>Try:</b> (1) Move the threshold left and watch recall rise while precision falls. (2) Lower the defect rate to 1%: precision collapses, because a small share of a huge number of good parts still makes many false alarms. Accuracy stays high and hides this. (3) Raise the separation: the two curves split, and you can have both.</div>
+  </div>
+
+  <div class="callout industry">The cost of each mistake is not equal. A missed defect (FN) may cost a recall of a product. A false alarm (FP) costs a few seconds of a human inspector. Convert both to money, then pick the threshold that minimizes the total cost. The model does not choose the threshold. The business does.</div>
+
+  <h2>Scaling up: compute, GPUs, parallelism</h2>
+  <p>Small models train on a laptop. Large models need more compute than one device has. The same loop is used, with three tools.</p>
+  <ul>
+    <li><strong>GPUs.</strong> Training is mostly big matrix multiplications. A GPU does thousands of multiplications in parallel, so it is 10–100× faster than a CPU for this work.</li>
+    <li><strong>Mixed precision.</strong> Store and multiply numbers in 16-bit formats (fp16 or bf16) instead of 32-bit. This halves the memory and speeds up the math. The optimizer keeps a 32-bit master copy of the weights for accuracy. bf16 has the range of fp32 and is safer against overflow.</li>
+    <li><strong>Parallelism.</strong> Split the work across many GPUs.
+      <ul>
+        <li><strong>Data parallelism:</strong> each GPU holds a full copy of the model and processes <em>different batches</em>. The GPUs average their gradients, then all do the same update. Easy, and the most common.</li>
+        <li><strong>Model parallelism:</strong> the model is too big for one GPU, so you cut it. <em>Tensor parallelism</em> cuts each layer across GPUs. <em>Pipeline parallelism</em> puts different layers on different GPUs. Sharding methods (like ZeRO or FSDP) also split the optimizer state and the gradients.</li>
+      </ul>
+    </li>
+  </ul>
+  <div class="callout intuition">Data parallelism: ten students each solve a different page of exercises, then share their answers and update one common notebook. Model parallelism: the notebook is too big for one desk, so the students each hold a few pages.</div>
+  <p>Memory is the usual limit. Training with Adam stores per parameter: the weight, the gradient, and two optimizer values. That is about 16 bytes per parameter in typical mixed-precision training. A 7-billion-parameter model needs roughly 110 GB for these alone, before the activations. This is why training needs many GPUs, and why lesson 13 matters.</p>
+
+  <h2>How LLM pretraining fits the same recipe</h2>
+  <p>LLM pretraining is not a different method. It is the same loop at huge scale, with a few special habits.</p>
+  <div class="callout llm">
+    <ul style="margin:0">
+      <li><strong>Problem and loss:</strong> predict the next token. The loss is cross-entropy (lesson 4). The "metric" is first the validation loss, then benchmarks.</li>
+      <li><strong>Data:</strong> trillions of tokens from web pages, books, code, papers. The <strong>data mixture</strong> (the share of each source) is a key design choice. Data is filtered and de-duplicated, because duplicates make the model memorize. Quality filters matter more than raw size.</li>
+      <li><strong>Split:</strong> a held-out validation set of documents the model never trains on. Test benchmarks must be removed from the training data (decontamination). This is the leakage problem again.</li>
+      <li><strong>Scaling laws:</strong> the validation loss falls as a smooth power law in the model size, the number of tokens, and the compute. This lets teams predict the result of a large run from small ones. It also tells them how to split a fixed compute budget between model size and tokens. Models seen as "too small, trained too long" often turn out better for deployment, because inference cost depends on the size.</li>
+      <li><strong>Optimization:</strong> AdamW, warmup then cosine decay, gradient clipping, bf16 (lesson 2). Hyperparameters are tuned on small models and transferred to large ones, since you cannot afford to search at full size.</li>
+      <li><strong>Checkpoints:</strong> a run takes weeks, and hardware fails. The state is saved every few hours. You can restart, or go back to an older checkpoint.</li>
+      <li><strong>Loss spikes:</strong> the loss sometimes jumps up suddenly and may or may not recover. Typical response: restart from an earlier checkpoint, skip the bad data batches, or lower the learning rate. This is the "learning rate too high" row of the table, in a rare, expensive form.</li>
+    </ul>
+  </div>
+  <p>After pretraining, the model is only a very good next-token predictor. Lesson 13 shows how it becomes a helpful assistant.</p>
+
+  <h2>Deploy and monitor</h2>
+  <p>A trained model is not finished. The world changes, and the model does not. <strong>Drift</strong> means that the live data differs from the training data.</p>
+  <ul>
+    <li><strong>Data drift:</strong> the inputs change. A new sensor model, a new supplier, a new season.</li>
+    <li><strong>Concept drift:</strong> the link from input to output changes. A machine wears, a process is retuned, user behavior shifts.</li>
+  </ul>
+  <p>What to do:</p>
+  <ul>
+    <li>Log the inputs and the predictions. Compare their statistics with the training data.</li>
+    <li>Track the real metric as soon as true labels arrive (often with a delay: the part fails weeks later).</li>
+    <li>Set alarms on drift and on metric drops.</li>
+    <li>Retrain on a schedule or on a trigger. Test the new model against the old one on recent data before you switch (shadow mode, or a small share of traffic first).</li>
+    <li>Keep the baseline and the previous model as a fallback.</li>
+  </ul>
+  <div class="callout industry">In a factory, the most common cause of a "model that suddenly got worse" is not the model. It is a changed camera angle, a recalibrated sensor, or a new material batch. Monitor the input data first.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>Training is a <strong>workflow</strong>: metric, data inspection, correct split, baseline, model, preprocessing, training, diagnosis, evaluation, monitoring. Most effort goes into the steps around the run.</li>
+      <li>Look at the data. Prevent <strong>leakage</strong>. Split the way the future will split: by time or by group when needed.</li>
+      <li>Always build a <strong>simple baseline</strong> first. It gives the reference and finds pipeline bugs.</li>
+      <li>The loop is: batch → forward → loss → backward → update, with validation after each epoch. Tune the <strong>learning rate</strong> first; use random search.</li>
+      <li>Read <strong>learning curves</strong>: the level of the training loss shows underfitting, the gap to validation shows overfitting. To debug, overfit one small batch first.</li>
+      <li>Judge with more than one number: precision, recall, per-segment errors, calibration. Then deploy with monitoring, because drift is certain.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure 1: animated training loop (HTML boxes + a small loss canvas).
+ * Purpose: make the cycle batch -> forward -> loss -> backward -> update
+ * concrete, show that an epoch is several steps, and show that the batch
+ * loss is noisy while the validation loss is measured less often.
+ * The loss values are SIMULATED (a decaying curve plus seeded noise). The
+ * point of this figure is the control flow, not a real model.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider, loop } = ML;
+  const canvas = document.getElementById("loopCanvas");
+  const boxes = Array.from(document.querySelectorAll("#loopPipe .step"));
+  const STEPS_PER_EPOCH = 4;           // 1000 examples / batch size 250
+  const TEXT = [
+    "Take the next batch of examples from the shuffled training set. The model has not seen this exact group in this order yet.",
+    "Forward pass: push the batch through the model with the CURRENT weights, and collect the predictions.",
+    "Loss: compare the predictions with the true labels. The result is ONE number for the whole batch.",
+    "Backward pass: backpropagation computes the gradient, the direction in which each weight raises the loss.",
+    "Update: the optimizer moves every weight a small step AGAINST the gradient. The model is now slightly better.",
+    "Validate: run the held-out examples through the model. NO weight changes here. We only measure.",
+  ];
+  const r = rng(12);
+  let stage = 0, step = 0, epoch = 0, timer = 0, playing = true, speed = 1;
+  const batchLoss = [];  // {x: step number, y: loss}
+  const valLoss = [];
+
+  // Simulated "true" loss: fast drop, then a slow tail. Noise on the batch
+  // loss is larger than noise on the validation loss (bigger sample).
+  const trueLoss = (s) => 0.25 + 1.9 * Math.exp(-s / 14);
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const p = new Plot(st, 0, 60, 0, 2.4);
+    p.clear(); p.axes("step", "loss");
+    for (const d of batchLoss) p.dot(d.x, d.y, C.blue, 3);
+    for (const d of valLoss) p.dot(d.x, d.y, C.orange, 5, C.bg);
+  }
+
+  function show() {
+    boxes.forEach((b, i) => {
+      const on = i === stage;
+      b.style.borderColor = on ? C.green : C.border;
+      b.style.background = on ? "rgba(126,231,135,0.14)" : "";
+      b.style.color = on ? "#fff" : "";
+    });
+    document.getElementById("loopText").textContent = TEXT[stage];
+    document.getElementById("loopStepN").textContent = step;
+    document.getElementById("loopEpochN").textContent = epoch;
+    const bl = batchLoss[batchLoss.length - 1], vl = valLoss[valLoss.length - 1];
+    document.getElementById("loopLoss").textContent = bl ? bl.y.toFixed(2) : "–";
+    document.getElementById("loopVal").textContent = vl ? vl.y.toFixed(2) : "–";
+    draw();
+  }
+
+  // Advance by one stage. Each value is recorded when its stage is ENTERED,
+  // so the dot appears together with the highlighted box that makes it.
+  // After "update" (stage 4) a step is done; if that step ends an epoch the
+  // next stage is "validate", otherwise a new batch starts.
+  function advance() {
+    if (stage === 4) {
+      step++;
+      stage = step % STEPS_PER_EPOCH === 0 ? 5 : 0;
+      if (stage === 5) valLoss.push({ x: step, y: trueLoss(step) + 0.06 + r.normal() * 0.03 });
+    } else if (stage === 5) {
+      epoch++;
+      stage = 0;
+      if (step >= 60) { reset(); return; }   // loop forever: restart the chart
+    } else {
+      stage++;
+      if (stage === 2) batchLoss.push({ x: step + 1, y: trueLoss(step) + r.normal() * 0.12 * (0.4 + trueLoss(step) / 2) });
+    }
+    show();
+  }
+  function reset() {
+    stage = 0; step = 0; epoch = 0; batchLoss.length = 0; valLoss.length = 0; show();
+  }
+
+  const anim = loop(canvas, (dt) => {
+    if (!playing) return;
+    timer += dt * speed;
+    if (timer > 0.4) { timer = 0; advance(); }
+  });
+  document.getElementById("loopPlay").onclick = (e) => {
+    playing = !playing; e.target.textContent = playing ? "Pause" : "Play";
+  };
+  document.getElementById("loopStep").onclick = () => {
+    playing = false; document.getElementById("loopPlay").textContent = "Play"; advance();
+  };
+  document.getElementById("loopReset").onclick = reset;
+  slider("loopSpeed", (v) => { speed = v; }, (v) => v.toFixed(1) + "×");
+  show();
+})();
+
+/*
+ * Figure 2: learning-curve doctor.
+ * We REALLY train a small model: polynomial regression with gradient
+ * descent on y = sin(3x) + 0.3x + noise. Why polynomials: they train in
+ * microseconds, and "degree" is a clean, intuitive capacity knob. The same
+ * curve shapes appear in neural networks.
+ * Design choices:
+ *  - Legendre basis instead of x^k. Powers of x are almost collinear for
+ *    high degree, which makes gradient descent painfully slow. Legendre
+ *    polynomials are orthogonal on [-1, 1], so all degrees train at
+ *    comparable speed. (The "monomial" and "Legendre" models represent the
+ *    same function family, only the parametrization differs.)
+ *  - Noise sd = 0.4, so the irreducible loss (noise floor) is 0.16. A good
+ *    model should land near this value. Below it on training data = memorizing.
+ *  - A pool of 100 training points is generated once per seed; the "training
+ *    examples" slider takes the first n. Moving the slider therefore ADDS
+ *    points instead of redrawing everything, which keeps cause and effect clear.
+ *  - Full-batch gradient descent, 300 epochs. Simple, deterministic.
+ *  - Weight decay penalizes ||w||^2: gradient term 2*wd*w.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider, loop } = ML;
+  const cCurve = document.getElementById("curveCanvas");
+  const cFit = document.getElementById("curveFit");
+  const EPOCHS = 300, MAXDEG = 20, NOISE = 0.4, FLOOR = NOISE * NOISE;
+  const WDS = [0, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1];
+  const WD_LABEL = ["off", "1e-3", "1e-2", "3e-2", "1e-1", "3e-1"];
+  const f = (x) => Math.sin(3 * x) + 0.3 * x;
+
+  // Legendre polynomials P_0..P_K at x, by the standard recurrence.
+  // The first (d+1) entries are the degree-d feature vector, so one
+  // precomputed row serves every capacity setting.
+  function legendre(x, K) {
+    const p = [1, x];
+    for (let k = 2; k <= K; k++) p.push(((2 * k - 1) * x * p[k - 1] - (k - 1) * p[k - 2]) / k);
+    return p;
+  }
+
+  let seed = 7, pool = null, val = null;
+  function makeData() {
+    const r = rng(seed);
+    pool = { x: [], y: [], F: [] };
+    for (let i = 0; i < 100; i++) {
+      const x = -1 + 2 * r();
+      pool.x.push(x); pool.y.push(f(x) + NOISE * r.normal()); pool.F.push(legendre(x, MAXDEG));
+    }
+    // The validation set is fixed (own seed) and large, so the validation
+    // loss is a stable estimate of the true generalization error.
+    if (!val) {
+      const rv = rng(99);
+      val = { y: [], F: [] };
+      for (let i = 0; i < 300; i++) {
+        const x = -1 + 2 * rv();
+        val.y.push(f(x) + NOISE * rv.normal()); val.F.push(legendre(x, MAXDEG));
+      }
+    }
+  }
+
+  let lr = 0.1, deg = 8, wdIdx = 0, n = 40;
+  let run = null;      // {tr[], va[], snaps[], diverged}
+  let prog = 0;        // how many epochs are revealed (animation)
+
+  const mse = (F, Y, w, m, d) => {
+    let s = 0;
+    for (let i = 0; i < m; i++) {
+      let z = 0; const row = F[i];
+      for (let k = 0; k <= d; k++) z += row[k] * w[k];
+      s += (z - Y[i]) ** 2;
+    }
+    return s / m;
+  };
+
+  function train() {
+    const w = new Float64Array(deg + 1);
+    const wd = WDS[wdIdx];
+    const tr = [], va = [], snaps = [];
+    let diverged = false;
+    for (let e = 0; e <= EPOCHS; e++) {
+      const ltr = mse(pool.F, pool.y, w, n, deg);
+      // Stop early on an explosion: values grow without bound and would
+      // only fill the arrays with Infinity.
+      if (!isFinite(ltr) || ltr > 1e6) {
+        diverged = true;
+        for (; e <= EPOCHS; e++) { tr.push(Infinity); va.push(Infinity); snaps.push(null); }
+        break;
+      }
+      tr.push(ltr); va.push(mse(val.F, val.y, w, val.y.length, deg)); snaps.push(Float64Array.from(w));
+      // One full-batch gradient step on MSE + wd*||w||^2.
+      const g = new Float64Array(deg + 1);
+      for (let i = 0; i < n; i++) {
+        const row = pool.F[i];
+        let z = 0;
+        for (let k = 0; k <= deg; k++) z += row[k] * w[k];
+        const res = 2 * (z - pool.y[i]) / n;
+        for (let k = 0; k <= deg; k++) g[k] += res * row[k];
+      }
+      for (let k = 0; k <= deg; k++) w[k] -= lr * (g[k] + 2 * wd * w[k]);
+    }
+    run = { tr, va, snaps, diverged };
+    prog = 0;
+    diagnose();
+  }
+
+  // Rules of the "doctor". Thresholds are in units of the noise floor so
+  // they stay meaningful. The order matters: a blown-up run must be
+  // reported as "diverging" before anything else.
+  function diagnose() {
+    const { tr, va, diverged } = run;
+    const el = document.getElementById("diag12");
+    const nums = document.getElementById("nums12");
+    const T = tr[EPOCHS], V = va[EPOCHS];
+    const minT = Math.min(...tr.filter(isFinite));
+    let msg, col;
+    if (diverged || T > 3 || T > 3 * minT + 0.3) {
+      msg = "DIVERGING. The loss grows instead of falling. The learning rate is too high. Lower it."; col = C.red;
+    } else if (V > 1.8 * T && V - T > 0.06) {
+      msg = "OVERFITTING. Training loss is low, validation loss is clearly higher. Try more data, weight decay, or lower capacity."; col = C.orange;
+    } else if (tr[EPOCHS - 40] - T > 0.01 * T && T > FLOOR * 1.3) {
+      msg = "NOT CONVERGED. Both curves are still falling. Train longer or raise the learning rate."; col = C.purple;
+    } else if (T > FLOOR * 1.35) {
+      msg = "UNDERFITTING. Training loss stays high. The model is too simple (or too regularized). Raise capacity."; col = C.blue;
+    } else {
+      msg = "GOOD FIT. Training and validation loss are close, near the noise floor."; col = C.green;
+    }
+    el.innerHTML = '<span style="color:' + col + ';font-weight:700">' + msg + "</span>";
+    if (diverged) { nums.textContent = "final training loss: exploded"; return; }
+    let best = 0;
+    for (let e = 1; e <= EPOCHS; e++) if (va[e] < va[best]) best = e;
+    nums.textContent = "final train " + T.toFixed(3) + " · final validation " + V.toFixed(3) +
+      " · noise floor " + FLOOR.toFixed(2) + " · best validation at epoch " + best + " (" + va[best].toFixed(3) + ")";
+  }
+
+  const stA = setupCanvas(cCurve, draw);
+  const stB = setupCanvas(cFit, draw);
+  function draw() {
+    if (!run) return;
+    // ----- left: learning curves -----
+    const p = new Plot(stA, 0, EPOCHS, 0, 1.2);
+    p.clear(); p.axes("epoch", "loss (MSE)");
+    const c = p.ctx;
+    // Noise floor: the best any model can do on this data.
+    c.save(); c.setLineDash([5, 4]); c.strokeStyle = C.dim; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(p.left, p.Y(FLOOR)); c.lineTo(p.right, p.Y(FLOOR)); c.stroke(); c.restore();
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "left"; c.textBaseline = "bottom";
+    c.fillText("noise floor", p.left + 6, p.Y(FLOOR) - 2);
+    const e1 = Math.floor(prog);
+    const xs = [], a = [], b = [];
+    for (let e = 0; e <= e1; e++) {
+      xs.push(e);
+      // Clamp to just above the top so an exploding curve draws as a line
+      // going off the chart, instead of vanishing.
+      a.push(Math.min(run.tr[e], 1.3)); b.push(Math.min(run.va[e], 1.3));
+    }
+    c.save(); p.clip();
+    if (xs.length > 1) { p.line(xs, a, C.green, 2.5); p.line(xs, b, C.red, 2.5); }
+    c.restore();
+    c.font = "12px system-ui"; c.textAlign = "right"; c.textBaseline = "top";
+    c.fillStyle = C.green; c.fillText("training", p.right - 6, p.top + 4);
+    c.fillStyle = C.red; c.fillText("validation", p.right - 6, p.top + 20);
+
+    // ----- right: the model at the current epoch -----
+    const q = new Plot(stB, -1, 1, -2, 2);
+    q.clear(); q.axes("x", "y");
+    q.func(f, C.dim, 2);
+    for (let i = 0; i < n; i++) q.dot(pool.x[i], pool.y[i], C.orange, 3.5);
+    const w = run.snaps[Math.min(e1, EPOCHS)];
+    if (w) q.func((x) => { const row = legendre(x, deg); let z = 0; for (let k = 0; k <= deg; k++) z += row[k] * w[k]; return z; }, C.blue, 2.5, 160);
+    q.ctx.fillStyle = C.dim; q.ctx.font = "12px system-ui"; q.ctx.textAlign = "right"; q.ctx.textBaseline = "top";
+    q.ctx.fillText("epoch " + Math.min(e1, EPOCHS), q.right - 6, q.top + 4);
+  }
+
+  makeData();   // must exist before the sliders fire their first callback
+  // Slider changes retrain at once (cheap) and replay the reveal, so the
+  // reader sees HOW the curves develop, not only the end state.
+  slider("lr12", (v) => { lr = Math.pow(10, v); train(); }, (v) => Math.pow(10, v).toPrecision(2));
+  slider("deg12", (v) => { deg = v; train(); }, (v) => String(v));
+  slider("wd12", (v) => { wdIdx = v; train(); }, (v) => WD_LABEL[v]);
+  slider("n12", (v) => { n = v; train(); }, (v) => String(v));
+  document.getElementById("newData12").onclick = () => { seed++; makeData(); train(); };
+
+  loop(cCurve, (dt) => {
+    if (prog < EPOCHS) { prog = Math.min(EPOCHS, prog + 300 * dt); draw(); }
+  });
+  draw();
+})();
+
+/*
+ * Figure 3: threshold, precision and recall for a defect detector.
+ * We use two Gaussian score distributions instead of a trained model so
+ * the reader controls exactly two things: how well separated the classes
+ * are, and how rare defects are. Counts come from the exact normal CDF, so
+ * the numbers are smooth and respond instantly to the sliders.
+ * Fixed: 10,000 parts. Good-part score ~ N(0.35, 0.12). Defect score ~
+ * N(0.35 + separation, 0.14): a bit wider, as real defects are more varied.
+ */
+(function () {
+  const { setupCanvas, Plot, C, slider, clamp } = ML;
+  const cD = document.getElementById("thrCanvas");
+  const cP = document.getElementById("prCanvas");
+  const TOTAL = 10000;
+  let thr = 0.55, rate = 0.08, sep = 0.3;
+
+  // Normal CDF via the Abramowitz & Stegun erf approximation (error < 1.5e-7).
+  function erf(x) {
+    const s = Math.sign(x); x = Math.abs(x);
+    const t = 1 / (1 + 0.3275911 * x);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+    return s * y;
+  }
+  const cdf = (x, mu, sd) => 0.5 * (1 + erf((x - mu) / (sd * Math.SQRT2)));
+  const pdf = (x, mu, sd) => Math.exp(-0.5 * ((x - mu) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI));
+  const MU_G = 0.35, SD_G = 0.12, SD_D = 0.14;
+
+  // Confusion counts for threshold t.
+  function counts(t) {
+    const nD = TOTAL * rate, nG = TOTAL - nD, muD = MU_G + sep;
+    const TP = nD * (1 - cdf(t, muD, SD_D)), FN = nD - TP;
+    const FP = nG * (1 - cdf(t, MU_G, SD_G)), TN = nG - FP;
+    return { TP, FN, FP, TN, prec: TP / Math.max(1e-9, TP + FP), rec: TP / Math.max(1e-9, TP + FN) };
+  }
+
+  const stD = setupCanvas(cD, draw);
+  const stP = setupCanvas(cP, draw);
+  function draw() {
+    const nD = TOTAL * rate, nG = TOTAL - nD, muD = MU_G + sep;
+    // ----- left: score histograms (expected counts per 0.01 bin) -----
+    const binW = 0.01;
+    const ymax = Math.max(nG * binW * pdf(MU_G, MU_G, SD_G), nD * binW * pdf(muD, muD, SD_D)) * 1.1;
+    const p = new Plot(stD, 0, 1, 0, ymax);
+    p.clear(); p.axes("model score", "parts per bin");
+    const c = p.ctx;
+    function area(mu, sd, n, col) {
+      c.beginPath(); c.moveTo(p.X(0), p.Y(0));
+      for (let x = 0; x <= 1.0001; x += 0.005) c.lineTo(p.X(x), p.Y(n * binW * pdf(x, mu, sd)));
+      c.lineTo(p.X(1), p.Y(0)); c.closePath();
+      c.fillStyle = col; c.globalAlpha = 0.45; c.fill(); c.globalAlpha = 1;
+    }
+    area(MU_G, SD_G, nG, C.blue);
+    area(muD, SD_D, nD, C.orange);
+    // Threshold line.
+    c.strokeStyle = "#fff"; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(p.X(thr), p.top); c.lineTo(p.X(thr), p.bottom); c.stroke();
+    c.fillStyle = "#fff"; c.font = "12px system-ui"; c.textAlign = "left"; c.textBaseline = "top";
+    c.fillText("alarm →", p.X(thr) + 5, p.top + 3);
+    c.fillStyle = C.blue; c.textAlign = "right"; c.fillText("good parts", p.right - 4, p.top + 3);
+    c.fillStyle = C.orange; c.fillText("defective parts", p.right - 4, p.top + 19);
+
+    // ----- right: precision and recall against every threshold -----
+    const q = new Plot(stP, 0, 1, 0, 1.02);
+    q.clear(); q.axes("threshold", "");
+    const ts = [], pr = [], rc = [];
+    for (let t = 0.02; t <= 0.98; t += 0.01) { const k = counts(t); ts.push(t); pr.push(k.prec); rc.push(k.rec); }
+    q.line(ts, pr, C.blue, 2.5); q.line(ts, rc, C.green, 2.5);
+    const k = counts(thr);
+    q.ctx.strokeStyle = "rgba(255,255,255,0.5)"; q.ctx.lineWidth = 1;
+    q.ctx.beginPath(); q.ctx.moveTo(q.X(thr), q.top); q.ctx.lineTo(q.X(thr), q.bottom); q.ctx.stroke();
+    q.dot(thr, k.prec, C.blue, 5, "#fff"); q.dot(thr, k.rec, C.green, 5, "#fff");
+    q.ctx.font = "12px system-ui"; q.ctx.textAlign = "left"; q.ctx.textBaseline = "bottom";
+    q.ctx.fillStyle = C.blue; q.ctx.fillText("precision", q.left + 8, q.bottom - 24);
+    q.ctx.fillStyle = C.green; q.ctx.fillText("recall", q.left + 8, q.bottom - 8);
+
+    // ----- readouts -----
+    const fm = (v) => Math.round(v).toLocaleString("en-US");
+    document.getElementById("cTP").textContent = fm(k.TP) + "  (caught)";
+    document.getElementById("cFN").textContent = fm(k.FN) + "  (missed!)";
+    document.getElementById("cFP").textContent = fm(k.FP) + "  (false alarms)";
+    document.getElementById("cTN").textContent = fm(k.TN);
+    document.getElementById("prec").textContent = (100 * k.prec).toFixed(1) + "%";
+    document.getElementById("rec").textContent = (100 * k.rec).toFixed(1) + "%";
+    document.getElementById("accu").textContent = (100 * (k.TP + k.TN) / TOTAL).toFixed(1) + "%";
+  }
+  slider("thr", (v) => { thr = v; draw(); }, (v) => v.toFixed(2));
+  slider("rate", (v) => { rate = v / 100; draw(); }, (v) => v.toFixed(1) + "%");
+  slider("sep", (v) => { sep = v; draw(); }, (v) => v.toFixed(2));
+  draw();
+})();
+</script>
+</body>
+</html>

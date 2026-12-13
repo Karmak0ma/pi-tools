@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>17 · Vectors and semantic similarity</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/course.js"></script>
+</head>
+<body data-module="17">
+<nav id="sidebar"></nav>
+<main>
+  <h1>Vectors and semantic similarity</h1>
+  <p class="subtitle">Embedding models, cosine similarity, contrastive training, vector indexes.</p>
+
+  <h2>Meaning as geometry</h2>
+  <p>A <strong>vector</strong> is a list of numbers. A list of two numbers, such as <span class="m">(3, 1)</span>, is a point on a plane. It is also an arrow from the origin to that point. The arrow has a <em>length</em> and a <em>direction</em>. A list of 1024 numbers works the same way. We cannot draw it, but the same geometry applies.</p>
+  <p>An <strong>embedding</strong> is a vector that a model made from some input, such as a text, an image or a sensor record. The model is trained so that <strong>inputs with similar meaning get vectors that are close</strong>. Then a question about meaning ("are these two texts about the same thing?") becomes a question about geometry ("are these two points close?"). Computers answer geometry questions very fast.</p>
+  <div class="callout llm">Lesson 14 showed the embedding table inside an LLM. It maps each <em>token</em> to a vector. This lesson is about a different object: an <em>embedding model</em> that maps a whole <em>text</em> (a sentence, a paragraph) to <em>one</em> vector. The two ideas are related, but you use them for different jobs.</div>
+
+  <h2>Three ways to compare two vectors</h2>
+  <p>Take a query vector <span class="m">q</span> and a document vector <span class="m">d</span>. There are three common scores.</p>
+  <h3>Dot product</h3>
+  <div class="math">q · d = Σᵢ qᵢ dᵢ = ‖q‖ · ‖d‖ · cos θ</div>
+  <p>The dot product multiplies the two vectors position by position and adds the results. It grows when the vectors point the same way. It also grows when either vector is <em>long</em>. Here <span class="m">‖q‖</span> is the length of <span class="m">q</span>, and <span class="m">θ</span> is the angle between the two vectors. Attention in lesson 15 uses the dot product of a query and a key.</p>
+  <h3>Cosine similarity</h3>
+  <div class="math">cos(q, d) = (q · d) / (‖q‖ · ‖d‖)</div>
+  <p>Cosine similarity divides out both lengths. Only the angle remains. The value is 1 when the vectors point the same way, 0 when they are at right angles, and −1 when they point in opposite directions.</p>
+  <h3>Euclidean distance</h3>
+  <div class="math">‖q − d‖ = √( Σᵢ (qᵢ − dᵢ)² )</div>
+  <p>This is the straight-line distance between the two points. <em>Smaller</em> is more similar. For the dot product and cosine, <em>larger</em> is more similar. Take care with this sign difference when you write code.</p>
+
+  <h3>Why normalized vectors make all three agree</h3>
+  <p>A vector is <strong>normalized</strong> when its length is 1. You get this by dividing each vector by its own length. If <span class="m">‖q‖ = ‖d‖ = 1</span>, then:</p>
+  <div class="math">q · d = cos(q, d) &nbsp;&nbsp; and &nbsp;&nbsp; ‖q − d‖² = 2 − 2·cos(q, d)</div>
+  <p>The dot product <em>is</em> the cosine. The distance is a decreasing function of the cosine. So the three scores give the <strong>same ranking</strong>. Many embedding models output normalized vectors for this reason. Then you can use the cheapest operation, the dot product, and still get cosine ranking.</p>
+
+  <div class="callout key">Cosine measures <strong>direction</strong>. The dot product measures direction <strong>and length</strong>. Euclidean distance measures how far apart the points are. If the vectors have different lengths, the three can rank documents in different orders. If all vectors have length 1, they cannot.</div>
+
+  <div class="figure">
+    <canvas id="simCanvas"></canvas>
+    <div class="controls">
+      <label><input type="checkbox" id="simNorm"> normalize all vectors to length 1</label>
+      <button id="simReset">Reset</button>
+    </div>
+    <div class="readout-line" id="simTable"></div>
+    <div class="caption"><b>Toy 2-D vectors.</b> Drag the blue query <span class="chip" style="background:#5fb3ff"></span>q and the three documents A, B, C. The table shows each score and the rank it gives. With the start positions, B is long but points in a different direction. B wins by <b>dot product</b>. A wins by <b>cosine</b> and by <b>distance</b>. Now tick "normalize": the dashed shadows on the unit circle are the vectors that the scores use, and all three rankings become equal.</div>
+  </div>
+
+  <div class="callout warn">Do not mix scores and indexes. If your index uses the dot product but your vectors are not normalized, long vectors win. Check what the embedding model returns. Check what metric the index uses. If you are not sure, normalize the vectors yourself before you store them.</div>
+
+  <h2>Where the vectors come from: embedding models</h2>
+  <p>An <strong>embedding model</strong> (also called a <em>bi-encoder</em> or <em>sentence encoder</em>) turns a text into one vector. Most modern ones are small transformers. The steps are:</p>
+  <div class="pipeline">
+    <div class="step">Text</div><span class="arrow">→</span>
+    <div class="step">Tokenizer<br><small>lesson 14</small></div><span class="arrow">→</span>
+    <div class="step">Transformer encoder<br><small>one vector per token</small></div><span class="arrow">→</span>
+    <div class="step">Pooling<br><small>many vectors → one</small></div><span class="arrow">→</span>
+    <div class="step">(normalize)</div><span class="arrow">→</span>
+    <div class="step">Embedding</div>
+  </div>
+  <p><strong>Pooling</strong> reduces the per-token vectors to one vector. <em>Mean pooling</em> averages all token vectors. <em>CLS pooling</em> takes the vector of one special token placed at the start of the text. The model card of each embedding model says which method it needs. Use the wrong one and the quality drops.</p>
+  <p>The input length is limited (the model has a maximum number of tokens). A long text must be cut into parts before embedding. Lesson 20 explains how to cut. One vector must represent the whole text, so a long and mixed text gives a blurry vector.</p>
+  <div class="callout intuition">Think of the embedding as a very short summary written in a language that only vector math can read. The summary keeps what the training taught the model to keep. It drops everything else. You cannot get the original text back from it.</div>
+
+  <h2>How embedding models learn: contrastive training</h2>
+  <p>To train an embedding model, we need a signal that says "these two texts should be close". Labels for that are rare. Instead, we use <strong>pairs</strong>: a query with a passage that answers it, a title with its article, a question with its accepted answer. Such pairs exist in very large numbers. This is a kind of self-supervised learning (lesson 1).</p>
+  <p>Training uses a <strong>batch</strong> of <span class="m">N</span> pairs <span class="m">(qᵢ, dᵢ)</span>. Each <span class="m">dᵢ</span> is the <strong>positive</strong> for <span class="m">qᵢ</span>. The other <span class="m">N − 1</span> passages in the batch, <span class="m">dⱼ</span> with <span class="m">j ≠ i</span>, are the <strong>in-batch negatives</strong>. They are free: we already computed their embeddings. We assume they are not relevant to <span class="m">qᵢ</span>. The model must give <span class="m">qᵢ</span> a higher similarity with <span class="m">dᵢ</span> than with the negatives. This is a classification problem with <span class="m">N</span> classes, and the right class is <span class="m">i</span>. So we use softmax and cross-entropy (lesson 4):</p>
+  <div class="math">Lᵢ = − log [ exp(sᵢᵢ / τ) / Σⱼ exp(sᵢⱼ / τ) ] &nbsp;&nbsp; with &nbsp;&nbsp; sᵢⱼ = cos(qᵢ, dⱼ)</div>
+  <p>This loss is called <strong>InfoNCE</strong>. The symbol <span class="m">τ</span> (tau) is the <strong>temperature</strong>. It is a hyperparameter that divides all scores before the softmax.</p>
+  <ul>
+    <li><strong>Small τ</strong> (such as 0.05) makes the softmax sharp. The loss focuses on the <em>hardest</em> negatives, the ones that are closest to the query. Training can become unstable if the data has false negatives.</li>
+    <li><strong>Large τ</strong> (such as 1) makes the softmax flat. All negatives count almost the same. The model learns more slowly and keeps the points less well separated.</li>
+  </ul>
+  <p>The gradient has a simple meaning. Each query is <strong>pulled</strong> toward its positive. It is <strong>pushed</strong> away from each negative, with a strength equal to the softmax probability of that negative. Negatives that the model confuses with the positive get the biggest push.</p>
+  <p>The figure below runs this loss on toy points. Each "vector" is a point on a circle, so it has one free number: its angle. We use the <em>exact</em> InfoNCE gradient with respect to these angles. A real model does the same, but it changes the weights of the encoder, and every text moves at once.</p>
+
+  <div class="figure">
+    <canvas id="conCanvas"></canvas>
+    <div class="controls">
+      <button class="primary" id="conRun">Pause</button>
+      <button id="conReset">Reset</button>
+      <label>temperature τ <input type="range" id="conTau" min="0.05" max="1" step="0.01" value="0.2"><output for="conTau"></output></label>
+    </div>
+    <div class="readout-line">loss <span class="readout" id="conLoss"></span> · mean cos(q, own positive) <span class="readout" id="conPos"></span> · mean cos(q, other docs) <span class="readout" id="conNeg"></span></div>
+    <div class="caption"><b>Toy example, 6 pairs on a circle.</b> Circles are queries, squares are documents. Same color means a positive pair. Pairs start at random angles. Each step pulls a pair together and pushes the other documents away. Notice that the six pairs spread around the circle. Try a small τ: the push on near neighbors is sharper. Try a large τ: the pairs separate slowly and keep a higher "other docs" cosine.</div>
+  </div>
+
+  <h3>Hard negatives</h3>
+  <p>Random in-batch negatives are easy. Most are about other topics, and the model learns to reject them early. To get a better model, training adds <strong>hard negatives</strong>. A hard negative is a passage that looks relevant but is not. A common way to find them: run a first retriever, take highly ranked passages that are <em>not</em> the labeled answer, and use them as negatives. Take care: some of these passages may in fact be correct answers (<em>false negatives</em>), and they will hurt training.</p>
+
+  <h2>"Similar" depends on the training data</h2>
+  <p>There is no single meaning of "similar". The model learns the kind of similarity that its training pairs showed.</p>
+  <ul>
+    <li><strong>Topic similarity</strong>: two texts about pumps are close. This comes from training on pairs like (sentence, neighboring sentence).</li>
+    <li><strong>Answer relevance</strong>: a question is close to a passage that <em>answers</em> it, even if they share few words. This comes from (question, answer) pairs.</li>
+  </ul>
+  <p>These two are not the same. "How do I replace a seal?" and "How do I replace a belt?" are very similar as questions. But the passage that answers the first question is useless for the second.</p>
+  <p>Many retrieval models are <strong>asymmetric</strong>. The query and the document are different kinds of text (short question, long passage). The model learns this with a <em>prefix</em> or <em>instruction</em> added to the text before encoding, for example a "query:" prefix and a "passage:" prefix. The exact strings are specific to each model. Read the model card. If you leave the prefix out, quality drops, and no error message tells you.</p>
+
+  <h3>Dimension trade-offs and Matryoshka embeddings</h3>
+  <p>An embedding has a fixed number of dimensions, often a few hundred up to a few thousand. Storage and search cost grow with that number. For <span class="m">N</span> vectors of <span class="m">D</span> float32 numbers, you need <span class="m">N × D × 4</span> bytes. For 10 million vectors with 1024 dimensions, that is about 41 GB.</p>
+  <p>A <strong>Matryoshka</strong> embedding model (named after nesting dolls) is trained so that the <em>first</em> few dimensions already form a good embedding. The loss is applied to several prefixes of the vector (for example the first 64, 256 and 1024 values). Later, you can cut the vector to a shorter length and, in most cases, lose only a little quality. The model card states which lengths the model supports. Always measure the loss on your own data (see lesson 18).</p>
+
+  <h3>Multilingual and multimodal</h3>
+  <p>If the training pairs contain translations, the model learns to put a sentence and its translation at nearby points. Then one index can serve queries in many languages. In the same way, <strong>CLIP</strong>-style models train an image encoder and a text encoder together with the same InfoNCE loss. The positive pairs are (image, caption). The result is one space where an image and the text that describes it are close. A text query can then find images, with no image labels.</p>
+
+  <h2>What embeddings do badly</h2>
+  <p>A single dense vector is a lossy summary. Know its typical failures before you build on it.</p>
+  <ul>
+    <li><strong>Negation.</strong> "The pump is running" and "The pump is not running" are about the same topic. Their vectors are often very close.</li>
+    <li><strong>Numbers and units.</strong> "Torque 40 Nm" and "Torque 400 Nm" look almost the same to the model.</li>
+    <li><strong>Exact identifiers.</strong> Part numbers, error codes, serial numbers and function names are rare strings. The tokenizer splits them into pieces, and the model has seen few of them. A query for part <code>KX-4471-B</code> can return passages about <code>KX-4417-B</code>.</li>
+    <li><strong>Domain shift.</strong> A model trained on web text may not know your company's jargon, abbreviations or product names. In an industrial setting this is the usual case.</li>
+    <li><strong>Semantic but not relevant.</strong> The nearest vector is about the right topic, but it does not answer the question. Topic similarity is not the same as usefulness.</li>
+  </ul>
+  <div class="callout industry">A maintenance technician types the exact code "E-217". A dense embedding may return notes about other error codes that have a similar meaning. A keyword search finds the exact code at once. This is one main reason why real systems combine both. Lesson 18 shows how.</div>
+
+  <h2>Geometry of many dimensions</h2>
+  <p>Intuition from 2-D and 3-D fails in 1000-D. Two facts matter for retrieval.</p>
+  <ol>
+    <li><strong>Random vectors are almost orthogonal.</strong> Pick two random directions in high dimension. Their cosine is close to 0. The spread of the cosine is about <span class="m">1/√D</span>. For <span class="m">D = 1024</span> that is about 0.03.</li>
+    <li><strong>Distances concentrate.</strong> From a given point, the nearest and the farthest random points are at nearly the same distance. "Near" and "far" become less different.</li>
+  </ol>
+  <p>This does not mean that search is impossible. Real embeddings are <em>not</em> random. They lie on a structured low-dimensional shape inside the big space, and a good model puts related texts together. But it gives a useful reading: <strong>a cosine of 0.30 means very little unless you know the typical cosine for that model</strong>. Scores from different models are not on the same scale, and a fixed threshold ("keep results above 0.8") does not transfer from one model to another.</p>
+
+  <div class="figure">
+    <canvas id="dimCanvas" class="short"></canvas>
+    <div class="controls">
+      <label>dimension D <input type="range" id="dimD" min="0" max="10" step="1" value="0"><output for="dimD"></output></label>
+    </div>
+    <div class="readout-line">spread (std) of cosine <span class="readout" id="dimStd"></span> · 1/√D <span class="readout" id="dimTheory"></span> · |cos| &lt; 0.1 for <span class="readout" id="dimFrac"></span> of pairs · farthest / nearest distance <span class="readout" id="dimRatio"></span></div>
+    <div class="caption"><b>Random toy vectors, not real embeddings.</b> Each bar counts pairs of random Gaussian vectors by cosine similarity (800 pairs). The orange curve is the normal curve with spread 1/√D. At D = 2 the cosines fill the whole range. As D grows, the pile gets tall and narrow around 0. Also notice that the ratio between the farthest and the nearest distance goes toward 1.</div>
+  </div>
+
+  <h2>Vector search</h2>
+  <p>A <strong>vector search</strong> takes a query vector and returns the <span class="m">k</span> stored vectors with the highest similarity. This is the k-NN idea from lesson 6, with no training step.</p>
+  <p><strong>Exact search</strong> (also "flat" or "brute force") compares the query to every stored vector. That costs <span class="m">N × D</span> multiplications. It is simple, it has perfect recall, and it is fast enough for up to some hundreds of thousands of vectors on one machine. For millions of vectors, or for tight latency, it becomes too slow or too costly.</p>
+  <p><strong>Approximate nearest neighbor</strong> (ANN) search gives up a little accuracy to look at far fewer vectors. The measure of accuracy is <strong>recall@k</strong>: the fraction of the true top-<span class="m">k</span> that the ANN search returns. All ANN methods have a knob that trades recall for speed. Three ideas cover most systems.</p>
+
+  <h3>IVF: cluster first, search a few clusters</h3>
+  <p>The <strong>inverted file</strong> (IVF) index runs k-means (lesson 6) on the stored vectors. Each cluster is a <em>cell</em> with a <em>centroid</em>. Each vector goes into the list of its nearest centroid. At query time:</p>
+  <ol>
+    <li>Compare the query to all centroids (few).</li>
+    <li>Pick the <span class="m">nprobe</span> nearest cells.</li>
+    <li>Compare the query only to the vectors inside these cells.</li>
+  </ol>
+  <p>A neighbor is lost when it sits in a cell that you did not probe. This happens most when the query is close to a cell border. A larger <span class="m">nprobe</span> gives higher recall and more work.</p>
+
+  <h3>HNSW: a graph you can walk</h3>
+  <p><strong>HNSW</strong> (hierarchical navigable small world) links each vector to some close vectors, and to a few far ones. The result is a <em>graph</em>. The search starts at an entry point and moves along edges to neighbors that are closer to the query. This is a <em>greedy walk</em>. The real index has several <em>layers</em>. The top layers hold few vectors with long links, so the walk can cross the space in a few jumps. The bottom layer holds all vectors with short links, for the fine search. A parameter (often called <span class="m">ef</span>, the search width) sets how many candidates the walk keeps. A larger <span class="m">ef</span> gives higher recall and more work. HNSW usually gives high recall at low latency. Its cost is memory: the graph lives in RAM next to the vectors, and building it takes time.</p>
+
+  <h3>Product quantization: compress the vectors</h3>
+  <p><strong>Product quantization</strong> (PQ) reduces memory. It cuts each vector into, say, 64 short pieces. For each piece position, it learns a small <em>codebook</em> of 256 typical pieces (with k-means again). Then it stores each piece as a 1-byte code. A 1024-dimension float32 vector (4096 bytes) becomes 64 bytes: 64 times smaller. Distances are then computed from the codes, and they are approximate. PQ is often combined with IVF. A common pattern is to find candidates with compressed vectors, then re-score the best ones with the full vectors.</p>
+
+  <div class="figure">
+    <canvas id="annCanvas" class="tall"></canvas>
+    <div class="controls">
+      <label>method <select id="annMode"><option value="ivf">IVF (cells)</option><option value="graph">Graph walk (HNSW-like)</option></select></label>
+      <label id="annProbeLabel">nprobe <input type="range" id="annProbe" min="1" max="12" step="1" value="1"><output for="annProbe"></output></label>
+      <label id="annEfLabel">ef <input type="range" id="annEf" min="10" max="80" step="1" value="10"><output for="annEf"></output></label>
+      <button id="annRandom">Random query</button>
+    </div>
+    <div class="readout-line">recall@10 <span class="readout" id="annRecall"></span> · distance computations <span class="readout" id="annComps"></span> (exact search: <span id="annN"></span>)</div>
+    <div class="caption"><b>400 toy 2-D points, k = 10.</b> Click or drag on the plot to move the query (blue diamond). <span class="chip" style="background:#7ee787"></span>Green rings: true neighbors that the ANN search found. <span class="chip" style="background:#ff7b72"></span>Red rings: true neighbors that it missed. In IVF mode, bright cells are probed and dim cells are skipped. Put the query near a cell border with nprobe = 1 and watch recall drop. In graph mode, orange lines show the walk (the long lines are the random long-range links) and bright points are the ones that were compared. The top layer is simplified here: the walk starts from the nearest of 15 sample points. Raise <b>ef</b> and watch recall and cost rise together.</div>
+  </div>
+
+  <div class="callout key">Every ANN index has a <strong>recall vs speed knob</strong> (nprobe, ef). The right setting is not a universal number. Measure recall@k against exact search on <em>your</em> vectors, and pick the cheapest setting that gives the recall you need.</div>
+
+  <h2>Vector databases and libraries</h2>
+  <p>A <strong>vector library</strong> (FAISS is one well-known example) gives you the index algorithms: flat, IVF, HNSW, PQ and their combinations. You manage storage, updates, copies for reliability, and access control. A <strong>vector database</strong> wraps one or more index algorithms in a service. It adds persistence, updates and deletes, filtering, replication, access control and an API. Many general-purpose databases and search engines now also offer a vector index.</p>
+  <p>The choice depends on scale, on how often data changes, on the filters you need, and on what you already operate. For a small collection, a flat index inside your existing database is often enough. Test with your own data before you decide. Do not choose from claims in marketing pages.</p>
+
+  <h3>Metadata filtering</h3>
+  <p>Real queries often carry conditions: "only documents for machine type X", "only after 2023", "only what this user may read". The condition applies to <strong>metadata</strong> stored with each vector (lesson 20). There are two simple strategies.</p>
+  <ul>
+    <li><strong>Post-filter:</strong> search for the top-<span class="m">k</span>, then drop results that fail the condition. This is simple. But if the filter is strict, few or no results remain.</li>
+    <li><strong>Pre-filter / filtered search:</strong> the index only considers vectors that pass the condition. Results are complete, but the index needs support for it. A graph walk can get stuck when many nodes are filtered out, so recall can drop.</li>
+  </ul>
+  <div class="callout warn">Access control is not a ranking problem. If a user must not read a document, the filter must be <strong>strict</strong> and applied in the database, before any result reaches the LLM. Do not rely on the model to ignore text it should not see.</div>
+
+  <div class="summary">
+    <h2>Summary</h2>
+    <ul>
+      <li>An embedding model maps a whole text to one vector (encoder + pooling). Meaning becomes geometry: close vectors mean similar texts.</li>
+      <li>Dot product uses direction and length. Cosine uses direction only. Distance uses closeness. With normalized vectors, all three give the same ranking.</li>
+      <li>Embedding models learn with contrastive loss (InfoNCE): pull positive pairs together, push in-batch and hard negatives away. Temperature sets how much the hard negatives matter.</li>
+      <li>"Similar" is what the training pairs defined. Use the correct query and document prefixes. Expect failures on negation, numbers, exact identifiers and domain jargon.</li>
+      <li>In high dimension, random vectors are nearly orthogonal and distances concentrate. Cosine values from different models are not comparable.</li>
+      <li>Exact search costs O(N). ANN indexes (IVF, HNSW, PQ) trade a little recall for large speed gains. Always measure recall against exact search, and apply access filters strictly.</li>
+    </ul>
+  </div>
+  <div id="pager"></div>
+</main>
+
+<script>
+/*
+ * Figure A: cosine vs dot product vs Euclidean distance.
+ * Purpose: show with draggable 2-D vectors that the three scores can
+ * disagree when lengths differ, and agree after normalization.
+ * All vectors here are toy values, not real embeddings.
+ */
+(function () {
+  const { setupCanvas, Plot, C } = ML;
+  const canvas = document.getElementById("simCanvas");
+  const normBox = document.getElementById("simNorm");
+  const tableEl = document.getElementById("simTable");
+  canvas.style.touchAction = "none"; // otherwise touch drags scroll the page
+
+  // Start positions chosen so that B is long but points elsewhere:
+  // dot product prefers B, cosine and distance prefer A.
+  const START = {
+    q: [1.5, 1.2],
+    A: [1.0, 0.8],
+    B: [3.4, -0.2],
+    C: [-1.5, 2.0],
+  };
+  const vecs = {};
+  function reset() { for (const k in START) vecs[k] = START[k].slice(); }
+  reset();
+  const colors = { q: C.blue, A: C.orange, B: C.green, C: C.purple };
+
+  const st = setupCanvas(canvas, draw);
+  // Square-ish data range so that angles are not distorted on screen.
+  // Equal pixels-per-unit on both axes, otherwise angles (the whole point
+  // of cosine) would look wrong. y spans +-3.2; x span follows the canvas aspect.
+  let XH = 4.5;
+  const plot = () => {
+    XH = 3.2 * (st.w - 22) / Math.max(1, st.h - 16);
+    return new Plot(st, -XH, XH, -3.2, 3.2, 12);
+  };
+
+  // The vector the SCORES use. With "normalize" on we divide by length,
+  // which is exactly what an embedding pipeline does before indexing.
+  function eff(v) {
+    if (!normBox.checked) return v;
+    const n = Math.hypot(v[0], v[1]) || 1;
+    return [v[0] / n, v[1] / n];
+  }
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+  const len = (a) => Math.hypot(a[0], a[1]);
+
+  function scores() {
+    const q = eff(vecs.q);
+    return ["A", "B", "C"].map((k) => {
+      const d = eff(vecs[k]);
+      return { k, dot: dot(q, d), cos: dot(q, d) / ((len(q) * len(d)) || 1), dist: Math.hypot(q[0] - d[0], q[1] - d[1]) };
+    });
+  }
+
+  function arrow(p, x0, y0, x1, y1, color, w, dash) {
+    const c = p.ctx;
+    c.strokeStyle = color; c.fillStyle = color; c.lineWidth = w;
+    c.setLineDash(dash || []);
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    c.setLineDash([]);
+  }
+
+  function draw() {
+    const p = plot(); p.clear();
+    const c = p.ctx;
+    // Axes through the origin: vectors start there.
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(p.left, p.Y(0)); c.lineTo(p.right, p.Y(0)); c.moveTo(p.X(0), p.top); c.lineTo(p.X(0), p.bottom); c.stroke();
+    // Unit circle: where normalized vectors live.
+    c.beginPath(); c.arc(p.X(0), p.Y(0), Math.abs(p.X(1) - p.X(0)), 0, Math.PI * 2); c.stroke();
+
+    for (const k of ["q", "A", "B", "C"]) {
+      const v = vecs[k];
+      arrow(p, p.X(0), p.Y(0), p.X(v[0]), p.Y(v[1]), colors[k], k === "q" ? 3 : 2);
+      p.dot(v[0], v[1], colors[k], 9);
+      c.fillStyle = "#0b1020"; c.font = "bold 11px system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(k, p.X(v[0]), p.Y(v[1]) + 0.5);
+      if (normBox.checked) {
+        // Shadow of the normalized vector: this is what the scores really use.
+        const e = eff(v);
+        arrow(p, p.X(0), p.Y(0), p.X(e[0]), p.Y(e[1]), colors[k], 1.5, [4, 4]);
+        p.dot(e[0], e[1], colors[k], 4);
+      }
+    }
+    // Table
+    const s = scores();
+    const rank = (key, asc) => {
+      const sorted = s.slice().sort((a, b) => asc ? a[key] - b[key] : b[key] - a[key]);
+      const r = {}; sorted.forEach((x, i) => { r[x.k] = i + 1; });
+      return r;
+    };
+    const rd = rank("dot", false), rc = rank("cos", false), re = rank("dist", true);
+    let h = "<table><tr><th>doc</th><th>length ‖d‖</th><th>dot q·d (rank)</th><th>cosine (rank)</th><th>distance (rank)</th></tr>";
+    for (const x of s) {
+      const L = len(eff(vecs[x.k]));
+      const cell = (val, r) => `<td${r === 1 ? ' style="color:#7ee787;font-weight:700"' : ""}>${val} (${r})</td>`;
+      h += `<tr><td style="color:${colors[x.k]}">${x.k}</td><td>${L.toFixed(2)}</td>` +
+        cell(x.dot.toFixed(2), rd[x.k]) + cell(x.cos.toFixed(2), rc[x.k]) + cell(x.dist.toFixed(2), re[x.k]) + "</tr>";
+    }
+    const same = ["A", "B", "C"].every((k) => rd[k] === rc[k] && rc[k] === re[k]);
+    h += `</table>Rankings ${same ? "agree" : "<b style='color:#ff7b72'>disagree</b>"}. Rank 1 is shown in green.`;
+    tableEl.innerHTML = h;
+  }
+
+  // Dragging: pick the nearest handle within 16 px on pointer-down.
+  let drag = null;
+  function pos(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  canvas.addEventListener("pointerdown", (e) => {
+    const p = plot(), [mx, my] = pos(e);
+    let best = null, bd = 16;
+    for (const k in vecs) {
+      const d = Math.hypot(p.X(vecs[k][0]) - mx, p.Y(vecs[k][1]) - my);
+      if (d < bd) { bd = d; best = k; }
+    }
+    if (best) { drag = best; canvas.setPointerCapture(e.pointerId); }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const p = plot(), [mx, my] = pos(e);
+    vecs[drag] = [ML.clamp(p.invX(mx), -XH + 0.1, XH - 0.1), ML.clamp(p.invY(my), -3.1, 3.1)];
+    draw();
+  });
+  canvas.addEventListener("pointerup", () => { drag = null; });
+  normBox.addEventListener("change", draw);
+  document.getElementById("simReset").onclick = () => { reset(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure B: contrastive training (InfoNCE) on a circle.
+ * Why angles: a normalized 2-D vector has exactly one free number, its
+ * angle a. So q_i = (cos a_i, sin a_i), d_j = (cos b_j, sin b_j), and the
+ * similarity s_ij = cos(a_i - b_j). This keeps vectors normalized for free
+ * and gives an EXACT gradient we can write by hand:
+ *   ds_ij/da_i =  -sin(a_i - b_j)      ds_ij/db_j = +sin(a_i - b_j)
+ *   L_i = -log p_ii,  p_ij = softmax_j(s_ij / tau)
+ *   dL_i/ds_ij = (p_ij - [i==j]) / tau
+ * so  dL/da_i = sum_j dL_i/ds_ij * ds_ij/da_i   (query side)
+ *     dL/db_j = sum_i dL_i/ds_ij * ds_ij/db_j   (document side).
+ * A real model back-propagates the same dL/ds into encoder weights.
+ * The data are toy values, not real embeddings.
+ */
+(function () {
+  const { setupCanvas, rng, C, slider, loop } = ML;
+  const canvas = document.getElementById("conCanvas");
+  const N = 6;
+  const cols = [C.blue, C.orange, C.green, C.red, C.purple, "#e6db74"];
+  let a, b, hist, last, seed = 11, tau = 0.2, running = true;
+
+  function init() {
+    const r = rng(seed);
+    a = []; b = []; hist = [];
+    // Start all points in a narrow arc so that the first steps show a clear
+    // "spreading out" motion; fully random starts look chaotic.
+    for (let i = 0; i < N; i++) { a.push(r.range(0, Math.PI * 1.2)); b.push(r.range(0, Math.PI * 1.2)); }
+  }
+
+  function lossAndGrad() {
+    const ga = new Array(N).fill(0), gb = new Array(N).fill(0);
+    let loss = 0, posCos = 0, negCos = 0;
+    for (let i = 0; i < N; i++) {
+      const s = [], e = [];
+      let z = 0;
+      for (let j = 0; j < N; j++) { s[j] = Math.cos(a[i] - b[j]); e[j] = Math.exp(s[j] / tau); z += e[j]; }
+      loss += -Math.log(e[i] / z);
+      posCos += s[i];
+      for (let j = 0; j < N; j++) {
+        const p = e[j] / z;
+        const dLds = (p - (i === j ? 1 : 0)) / tau;
+        const sn = Math.sin(a[i] - b[j]);
+        ga[i] += dLds * (-sn);
+        gb[j] += dLds * (sn);
+        if (j !== i) negCos += s[j];
+      }
+    }
+    return { loss: loss / N, ga, gb, posCos: posCos / N, negCos: negCos / (N * (N - 1)) };
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function step() {
+    last = lossAndGrad();
+    // Learning rate scales with tau because the gradient scales with 1/tau;
+    // this keeps the visible step size about the same for every tau.
+    const lr = 0.06 * tau;
+    for (let i = 0; i < N; i++) { a[i] -= lr * last.ga[i]; b[i] -= lr * last.gb[i]; }
+    hist.push(last.loss);
+    if (hist.length > 400) hist.shift();
+  }
+
+  function draw() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const cx = Math.min(w * 0.33, h / 2), cy = h / 2, R = Math.min(h / 2 - 22, w * 0.3);
+    const ccx = Math.min(R + 20, w * 0.33);
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.beginPath(); c.arc(ccx, cy, R, 0, Math.PI * 2); c.stroke();
+    const P = (ang, rad) => [ccx + rad * Math.cos(ang), cy - rad * Math.sin(ang)];
+    // Lines between the two members of each positive pair.
+    for (let i = 0; i < N; i++) {
+      const [x0, y0] = P(a[i], R), [x1, y1] = P(b[i], R);
+      c.strokeStyle = cols[i]; c.globalAlpha = 0.5; c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+      c.globalAlpha = 1;
+    }
+    for (let i = 0; i < N; i++) {
+      const [qx, qy] = P(a[i], R), [dx, dy] = P(b[i], R);
+      c.fillStyle = cols[i];
+      c.beginPath(); c.arc(qx, qy, 8, 0, Math.PI * 2); c.fill();           // query = circle
+      c.fillRect(dx - 7, dy - 7, 14, 14);                                  // document = square
+      c.strokeStyle = C.bg; c.lineWidth = 1.5; c.strokeRect(dx - 7, dy - 7, 14, 14);
+    }
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "center";
+    c.fillText("unit circle: each point is a normalized 2-D vector", ccx, h - 4);
+
+    // Loss history on the right.
+    const x0 = ccx + R + 50, x1 = w - 14, y0 = 24, y1 = h - 34;
+    if (x1 - x0 > 80) {
+      c.strokeStyle = C.border; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x0, y1); c.lineTo(x1, y1); c.stroke();
+      c.fillStyle = C.dim; c.textAlign = "left"; c.fillText("loss", x0 + 4, y0 - 8);
+      c.textAlign = "right"; c.fillText("steps", x1, y1 + 14);
+      const top = Math.log(N) * 1.5; // log N = loss of a model that guesses at random
+      c.strokeStyle = C.border; c.setLineDash([4, 4]);
+      const yr = y1 - (Math.log(N) / top) * (y1 - y0);
+      c.beginPath(); c.moveTo(x0, yr); c.lineTo(x1, yr); c.stroke(); c.setLineDash([]);
+      c.textAlign = "left"; c.fillText("log N (random guess)", x0 + 6, yr - 4);
+      if (hist.length > 1) {
+        c.strokeStyle = C.blue; c.lineWidth = 2; c.beginPath();
+        hist.forEach((v, k) => {
+          const px = x0 + (k / 399) * (x1 - x0), py = y1 - ML.clamp(v / top, 0, 1) * (y1 - y0);
+          if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+        });
+        c.stroke();
+      }
+    }
+    document.getElementById("conLoss").textContent = last.loss.toFixed(3);
+    document.getElementById("conPos").textContent = last.posCos.toFixed(2);
+    document.getElementById("conNeg").textContent = last.negCos.toFixed(2);
+  }
+
+  init(); // must run before slider(), which fires its callback at once
+  slider("conTau", (v) => { tau = v; last = lossAndGrad(); draw(); }, (v) => v.toFixed(2));
+  const anim = loop(canvas, () => {
+    if (!running) return;
+    step(); step(); // two small steps per frame: smooth but not too slow
+    draw();
+  });
+  document.getElementById("conRun").onclick = (e) => {
+    running = !running; e.target.textContent = running ? "Pause" : "Run";
+  };
+  document.getElementById("conReset").onclick = () => { seed++; init(); last = lossAndGrad(); draw(); };
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure C: concentration of cosine similarity in high dimension.
+ * We draw random Gaussian vectors (NOT real embeddings). For Gaussian
+ * vectors the cosine has spread ~ 1/sqrt(D), which the orange curve shows.
+ * We cache results per D: generating 800 x 2 x 1024 numbers is the only
+ * expensive step, and sliders revisit the same values often.
+ */
+(function () {
+  const { setupCanvas, rng, C, slider } = ML;
+  const canvas = document.getElementById("dimCanvas");
+  const DIMS = [2, 3, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
+  const PAIRS = 800, BINS = 41;
+  const cache = {};
+  let D = DIMS[0];
+
+  function compute(d) {
+    if (cache[d]) return cache[d];
+    const r = rng(100 + d); // fixed seed so the page looks the same on reload
+    const cos = [];
+    let dmin = Infinity, dmax = 0;
+    for (let i = 0; i < PAIRS; i++) {
+      let dotp = 0, na = 0, nb = 0;
+      for (let k = 0; k < d; k++) {
+        const x = r.normal(), y = r.normal();
+        dotp += x * y; na += x * x; nb += y * y;
+      }
+      const cs = dotp / Math.sqrt(na * nb);
+      cos.push(cs);
+      // For normalized vectors: distance^2 = 2 - 2 cos.
+      const dist = Math.sqrt(Math.max(0, 2 - 2 * cs));
+      dmin = Math.min(dmin, dist); dmax = Math.max(dmax, dist);
+    }
+    const mean = cos.reduce((s, v) => s + v, 0) / PAIRS;
+    const std = Math.sqrt(cos.reduce((s, v) => s + (v - mean) ** 2, 0) / PAIRS);
+    const frac = cos.filter((v) => Math.abs(v) < 0.1).length / PAIRS;
+    const bins = new Array(BINS).fill(0);
+    for (const v of cos) bins[Math.min(BINS - 1, Math.floor((v + 1) / 2 * BINS))]++;
+    return (cache[d] = { std, frac, ratio: dmax / Math.max(dmin, 1e-9), bins });
+  }
+
+  const st = setupCanvas(canvas, draw);
+  function draw() {
+    const { ctx: c, w, h } = st;
+    c.clearRect(0, 0, w, h);
+    const r = compute(D);
+    const L = 40, Rr = w - 14, T = 14, B = h - 30;
+    const X = (v) => L + (v + 1) / 2 * (Rr - L);
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(L, T); c.lineTo(L, B); c.lineTo(Rr, B); c.stroke();
+    c.fillStyle = C.dim; c.font = "11px system-ui"; c.textAlign = "center"; c.textBaseline = "top";
+    for (const t of [-1, -0.5, 0, 0.5, 1]) c.fillText(String(t), X(t), B + 5);
+    c.textAlign = "right"; c.fillText("cosine similarity of a random pair", Rr, B + 16);
+    // Bars: scale so the tallest bar fills 90 % of the height.
+    const maxB = Math.max(...r.bins);
+    const bw = (Rr - L) / BINS;
+    c.fillStyle = C.blue;
+    r.bins.forEach((n, i) => {
+      const bh = n / maxB * (B - T) * 0.9;
+      c.fillRect(L + i * bw + 1, B - bh, bw - 2, bh);
+    });
+    // Theory curve: normal with variance 1/D, scaled to the same bin counts.
+    // At very low D the normal curve is a poor fit (cosine is bounded by 1),
+    // so we only draw it from D = 8 up.
+    if (D >= 8) {
+      const sd = 1 / Math.sqrt(D);
+      c.strokeStyle = C.orange; c.lineWidth = 2; c.beginPath();
+      let first = true, peak = 0;
+      const dens = (x) => Math.exp(-0.5 * (x / sd) ** 2);
+      for (let i = 0; i <= 200; i++) {
+        const x = -1 + 2 * i / 200;
+        // Scale: expected count in a bin = PAIRS * density * bin width.
+        const cnt = PAIRS * dens(x) / (sd * Math.sqrt(2 * Math.PI)) * (2 / BINS);
+        peak = Math.max(peak, cnt);
+        const px = X(x), py = B - cnt / maxB * (B - T) * 0.9;
+        if (first) { c.moveTo(px, py); first = false; } else c.lineTo(px, py);
+      }
+      c.stroke();
+    }
+    document.getElementById("dimStd").textContent = r.std.toFixed(3);
+    document.getElementById("dimTheory").textContent = (1 / Math.sqrt(D)).toFixed(3);
+    document.getElementById("dimFrac").textContent = (r.frac * 100).toFixed(0) + " %";
+    document.getElementById("dimRatio").textContent = r.ratio.toFixed(2);
+  }
+  slider("dimD", (v) => { D = DIMS[v]; draw(); }, (v) => String(DIMS[v]));
+  draw();
+})();
+</script>
+
+<script>
+/*
+ * Figure D: approximate nearest-neighbor search on toy 2-D points.
+ * Two methods, both simplified so the idea is visible:
+ *  - IVF: real k-means cells, probe the nprobe nearest cells.
+ *  - Graph: a single-layer neighbor graph with real best-first beam search
+ *    (the core of HNSW). The upper layers are replaced by "scan 15 sample
+ *    points and start from the nearest", which keeps the code short.
+ * Points are toy data. 2-D is much easier than 1000-D, so real recall
+ * numbers will differ: this figure shows the mechanism, not performance.
+ */
+(function () {
+  const { setupCanvas, Plot, rng, C, slider } = ML;
+  const canvas = document.getElementById("annCanvas");
+  canvas.style.touchAction = "none";
+  const N = 400, K = 10, CELLS = 12;
+  const W = 1.8; // data domain is [0, W] x [0, 1], close to the canvas aspect ratio
+  const r = rng(7);
+
+  // --- Data: 8 Gaussian blobs, so that the data has real cluster structure.
+  const pts = [];
+  const centers = [];
+  for (let i = 0; i < 8; i++) centers.push([r.range(0.15, W - 0.15), r.range(0.12, 0.88)]);
+  for (let i = 0; i < N; i++) {
+    const c0 = centers[i % 8];
+    pts.push([ML.clamp(c0[0] + r.normal() * 0.07, 0.01, W - 0.01), ML.clamp(c0[1] + r.normal() * 0.07, 0.01, 0.99)]);
+  }
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  // --- IVF build: plain k-means (lesson 6). 12 cells are more than the 8
+  // blobs, so some blobs are split and cell borders cut through crowds.
+  const cent = [];
+  for (let i = 0; i < CELLS; i++) cent.push(pts[Math.floor(r() * N)].slice());
+  const cellOf = new Array(N).fill(0);
+  for (let it = 0; it < 15; it++) {
+    for (let i = 0; i < N; i++) {
+      let bi = 0, bd = Infinity;
+      for (let k = 0; k < CELLS; k++) { const d = dist(pts[i], cent[k]); if (d < bd) { bd = d; bi = k; } }
+      cellOf[i] = bi;
+    }
+    for (let k = 0; k < CELLS; k++) {
+      let sx = 0, sy = 0, n = 0;
+      for (let i = 0; i < N; i++) if (cellOf[i] === k) { sx += pts[i][0]; sy += pts[i][1]; n++; }
+      if (n) cent[k] = [sx / n, sy / n];
+    }
+  }
+  const members = Array.from({ length: CELLS }, () => []);
+  cellOf.forEach((k, i) => members[k].push(i));
+  const cellColor = (k) => `hsl(${k * 30}, 65%, 60%)`;
+
+  // --- Graph build: each point links to its 5 nearest neighbors (both ways)
+  // plus ONE random long-range link. Without long links, a neighbor graph
+  // over separated blobs can be disconnected and the walk gets stuck, which
+  // is exactly why HNSW has sparse upper layers with long jumps.
+  const adj = Array.from({ length: N }, () => new Set());
+  for (let i = 0; i < N; i++) {
+    const order = [...Array(N).keys()].filter((j) => j !== i).sort((x, y) => dist(pts[i], pts[x]) - dist(pts[i], pts[y]));
+    for (let m = 0; m < 5; m++) { adj[i].add(order[m]); adj[order[m]].add(i); }
+    const far = Math.floor(r() * N);
+    if (far !== i) { adj[i].add(far); adj[far].add(i); }
+  }
+  // "Top layer": 15 random sample points that we scan fully.
+  const top = [];
+  while (top.length < 15) { const t = Math.floor(r() * N); if (!top.includes(t)) top.push(t); }
+
+  let q = [0.9, 0.5];
+  let mode = "ivf", nprobe = 1, ef = 10;
+
+  // --- Searches. Each returns {found: [indices], comps, extra info}.
+  function exact() {
+    return [...Array(N).keys()].sort((x, y) => dist(q, pts[x]) - dist(q, pts[y])).slice(0, K);
+  }
+  function searchIvf() {
+    const order = [...Array(CELLS).keys()].sort((x, y) => dist(q, cent[x]) - dist(q, cent[y]));
+    const probed = new Set(order.slice(0, nprobe));
+    const cand = [];
+    probed.forEach((k) => cand.push(...members[k]));
+    cand.sort((x, y) => dist(q, pts[x]) - dist(q, pts[y]));
+    return { found: cand.slice(0, K), comps: CELLS + cand.length, probed };
+  }
+  function searchGraph() {
+    let comps = 0;
+    const dc = new Map(); // distance cache: never pay twice for the same point
+    let entry = -1, best = Infinity;
+    for (const t of top) { const d = dist(q, pts[t]); comps++; dc.set(t, d); if (d < best) { best = d; entry = t; } }
+    const visited = new Set([entry]), parent = new Map();
+    const cand = [entry], res = [entry];
+    const worst = () => res.reduce((m, i) => Math.max(m, dc.get(i)), -1);
+    while (cand.length) {
+      // Pop the closest unexpanded candidate (best-first search).
+      let ci = 0;
+      for (let k = 1; k < cand.length; k++) if (dc.get(cand[k]) < dc.get(cand[ci])) ci = k;
+      const cur = cand.splice(ci, 1)[0];
+      // Stop when the best candidate is already worse than our worst result:
+      // no further step can improve the result list.
+      if (res.length >= ef && dc.get(cur) > worst()) break;
+      for (const nb of adj[cur]) {
+        if (visited.has(nb)) continue;
+        visited.add(nb); parent.set(nb, cur);
+        if (!dc.has(nb)) { dc.set(nb, dist(q, pts[nb])); comps++; }
+        if (res.length < ef || dc.get(nb) < worst()) {
+          cand.push(nb); res.push(nb);
+          if (res.length > ef) { // drop the worst result
+            let wi = 0; for (let k = 1; k < res.length; k++) if (dc.get(res[k]) > dc.get(res[wi])) wi = k;
+            res.splice(wi, 1);
+          }
+        }
+      }
+    }
+    res.sort((x, y) => dc.get(x) - dc.get(y));
+    return { found: res.slice(0, K), comps, visited, parent, entry };
+  }
+
+  const st = setupCanvas(canvas, draw);
+  // Equal scale on both axes (data domain is W x 1) so that "near" on screen
+  // means "near" in the data. Plot() would stretch x and y separately.
+  const plot = () => {
+    const sc = Math.min((st.w - 20) / W, st.h - 20), ox = (st.w - sc * W) / 2, oy = 10;
+    return { ctx: st.ctx, clear() { st.ctx.clearRect(0, 0, st.w, st.h); },
+      left: ox, right: ox + sc * W, top: oy, bottom: oy + sc,
+      X: (x) => ox + x * sc, Y: (y) => oy + (1 - y) * sc,
+      invX: (px) => (px - ox) / sc, invY: (py) => 1 - (py - oy) / sc };
+  };
+
+  function draw() {
+    const p = plot(); p.clear();
+    const c = p.ctx;
+    const truth = exact();
+    const truthSet = new Set(truth);
+    const res = mode === "ivf" ? searchIvf() : searchGraph();
+    const foundSet = new Set(res.found);
+    c.strokeStyle = C.border; c.lineWidth = 1;
+    c.strokeRect(p.left, p.top, p.right - p.left, p.bottom - p.top);
+
+    if (mode === "graph") {
+      // Faint full graph, so the reader sees what the walk moves on.
+      c.strokeStyle = "rgba(154,166,184,0.10)"; c.beginPath();
+      for (let i = 0; i < N; i++) for (const j of adj[i]) if (j > i) { c.moveTo(p.X(pts[i][0]), p.Y(pts[i][1])); c.lineTo(p.X(pts[j][0]), p.Y(pts[j][1])); }
+      c.stroke();
+      // Walk edges: parent -> child, in orange.
+      c.strokeStyle = C.orange; c.lineWidth = 1.5; c.beginPath();
+      res.parent.forEach((par, ch) => { c.moveTo(p.X(pts[par][0]), p.Y(pts[par][1])); c.lineTo(p.X(pts[ch][0]), p.Y(pts[ch][1])); });
+      c.stroke();
+    }
+    for (let i = 0; i < N; i++) {
+      let color, alpha = 1;
+      if (mode === "ivf") { color = cellColor(cellOf[i]); alpha = res.probed.has(cellOf[i]) ? 1 : 0.25; }
+      else { color = C.blue; alpha = res.visited.has(i) ? 1 : 0.3; }
+      c.globalAlpha = alpha; c.fillStyle = color;
+      c.beginPath(); c.arc(p.X(pts[i][0]), p.Y(pts[i][1]), 3, 0, Math.PI * 2); c.fill();
+    }
+    c.globalAlpha = 1;
+    if (mode === "ivf") {
+      for (let k = 0; k < CELLS; k++) {
+        const probed = res.probed.has(k);
+        c.strokeStyle = probed ? "#fff" : C.dim; c.lineWidth = probed ? 2 : 1;
+        const x = p.X(cent[k][0]), y = p.Y(cent[k][1]);
+        c.beginPath(); c.moveTo(x - 5, y - 5); c.lineTo(x + 5, y + 5); c.moveTo(x + 5, y - 5); c.lineTo(x - 5, y + 5); c.stroke();
+      }
+    } else {
+      // Sample points that form the simplified "top layer".
+      c.fillStyle = C.purple;
+      for (const t of top) {
+        const x = p.X(pts[t][0]), y = p.Y(pts[t][1]);
+        c.beginPath(); c.moveTo(x, y - 6); c.lineTo(x + 5, y); c.lineTo(x, y + 6); c.lineTo(x - 5, y); c.closePath(); c.fill();
+      }
+      c.strokeStyle = "#fff"; c.lineWidth = 2; c.beginPath();
+      c.arc(p.X(pts[res.entry][0]), p.Y(pts[res.entry][1]), 8, 0, Math.PI * 2); c.stroke();
+    }
+    // Rings on the TRUE neighbors: green if found, red if missed.
+    let hit = 0;
+    for (const i of truth) {
+      const ok = foundSet.has(i); if (ok) hit++;
+      c.strokeStyle = ok ? C.green : C.red; c.lineWidth = 2;
+      c.beginPath(); c.arc(p.X(pts[i][0]), p.Y(pts[i][1]), 8, 0, Math.PI * 2); c.stroke();
+    }
+    // Query: a blue diamond with a white outline.
+    const qx = p.X(q[0]), qy = p.Y(q[1]);
+    c.fillStyle = C.blue; c.strokeStyle = "#fff"; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(qx, qy - 10); c.lineTo(qx + 10, qy); c.lineTo(qx, qy + 10); c.lineTo(qx - 10, qy); c.closePath(); c.fill(); c.stroke();
+
+    document.getElementById("annRecall").textContent = (hit / K * 100).toFixed(0) + " %";
+    document.getElementById("annComps").textContent = String(res.comps);
+    document.getElementById("annN").textContent = String(N);
+  }
+
+  // Controls
+  slider("annProbe", (v) => { nprobe = v; draw(); }, (v) => String(v));
+  slider("annEf", (v) => { ef = v; draw(); }, (v) => String(v));
+  const modeEl = document.getElementById("annMode");
+  function showControls() {
+    document.getElementById("annProbeLabel").style.display = mode === "ivf" ? "" : "none";
+    document.getElementById("annEfLabel").style.display = mode === "graph" ? "" : "none";
+  }
+  modeEl.addEventListener("change", () => { mode = modeEl.value; showControls(); draw(); });
+  showControls();
+  // Pointer: click or drag sets the query position.
+  let down = false;
+  function move(e) {
+    const rect = canvas.getBoundingClientRect(), p = plot();
+    q = [ML.clamp(p.invX(e.clientX - rect.left), 0, W), ML.clamp(p.invY(e.clientY - rect.top), 0, 1)];
+    draw();
+  }
+  canvas.addEventListener("pointerdown", (e) => { down = true; canvas.setPointerCapture(e.pointerId); move(e); });
+  canvas.addEventListener("pointermove", (e) => { if (down) move(e); });
+  canvas.addEventListener("pointerup", () => { down = false; });
+  const rq = rng(99);
+  document.getElementById("annRandom").onclick = () => { q = [rq.range(0.05, W - 0.05), rq.range(0.05, 0.95)]; draw(); };
+  draw();
+})();
+</script>
+</body>
+</html>
