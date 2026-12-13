@@ -123,8 +123,10 @@ class FakeHerdr implements HerdrClient {
     return [{ paneId, width: this.layoutWidth, height: 58 }];
   }
 
+  panes: Array<{ paneId: string; tabId: string; focused: boolean; sessionFile?: string }> = [];
+
   async paneList() {
-    return [];
+    return this.panes;
   }
 
   async paneIsZoomed() {
@@ -934,6 +936,22 @@ describe("HerdrBackend pane close policy", () => {
     const { result, closedAtResolve } = await settleWith(fake, "close_on_success", "stop");
     expect(result.lifecycle).toBe("completed");
     expect(closedAtResolve).toEqual(["wJ:p1"]);
+  });
+
+  it("close_on_success zooms the parent pane after closing the subagent pane", async () => {
+    const fake = new FakeHerdr();
+    // Parent p0 and the spawned pane share a tab; the user looks at it.
+    fake.panes = [
+      { paneId: "wJ:p0", tabId: "wJ:t1", focused: true },
+      { paneId: "wJ:p2", tabId: "wJ:t1", focused: false },
+    ];
+    vi.stubEnv("HERDR_PANE_ID", "wJ:p0");
+    try {
+      await settleWith(fake, "close_on_success", "stop");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(fake.zoomedPanes).toEqual(["wJ:p0"]);
   });
 
   it("close_on_success keeps a failed pane open", async () => {

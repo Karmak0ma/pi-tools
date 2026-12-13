@@ -155,8 +155,19 @@ export class ZoomHandoff {
   private async handOff(
     closed: { paneId: string; tabId: string },
     previousOrder: string[],
-    live: Map<string, { paneId: string; tabId: string }>,
+    live: Map<string, { paneId: string; tabId: string; focused: boolean }>,
   ): Promise<void> {
+    // Someone already put this tab full-screen (for example the parent view
+    // restored by restoreParentView after a policy close). Do not override it.
+    const focused = [...live.values()].find((pane) => pane.focused && pane.tabId === closed.tabId);
+    if (focused) {
+      try {
+        if (await this.cli.paneIsZoomed(focused.paneId)) return;
+      } catch {
+        // Unknown zoom state: fall through to the normal handoff.
+      }
+    }
+
     // Start after the closed pane's old position and wrap around, so closing
     // the second of three panes shows the third, and closing the last shows
     // the first.
@@ -192,4 +203,39 @@ export function zoomHandoffFor(cli: HerdrClient): ZoomHandoff {
     watchers.set(cli, watcher);
   }
   return watcher;
+}
+
+/**
+ * Put the parent pane full-screen after the extension closed a finished
+ * subagent pane.
+ *
+ * WHY: spawns split the parent's tab without zooming, so closing a finished
+ * pane (keep_subagent_panes_open policy) leaves the user in a multi-pane
+ * split. The user wants exactly one session in view, preferably the parent
+ * that spawned the subagent. Zoom always focuses the zoomed pane, so this
+ * also gives the parent keyboard focus.
+ *
+ * It only acts when it cannot surprise the user:
+ * - the focused pane (what the user looks at) is in the parent's tab, so a
+ *   user working in another tab is left alone;
+ * - nothing is zoomed there yet, so a view the user picked on purpose (for
+ *   example another zoomed subagent) stays;
+ * - the tab still has more than one pane. Zooming a lone pane would only set
+ *   a zoom flag that a later no-focus spawn split could inherit.
+ *
+ * Cosmetic and best effort: any failure is swallowed.
+ */
+export async function restoreParentView(cli: HerdrClient, parentPaneId: string): Promise<void> {
+  if (!parentPaneId) return;
+  try {
+    const panes = await cli.paneList();
+    const parent = panes.find((pane) => pane.paneId === parentPaneId);
+    const focused = panes.find((pane) => pane.focused);
+    if (!parent || !focused || focused.tabId !== parent.tabId) return;
+    if (panes.filter((pane) => pane.tabId === parent.tabId).length < 2) return;
+    if (await cli.paneIsZoomed(focused.paneId)) return;
+    await cli.paneZoom(parent.paneId);
+  } catch {
+    // A missing parent or a Herdr hiccup must never affect the task result.
+  }
 }

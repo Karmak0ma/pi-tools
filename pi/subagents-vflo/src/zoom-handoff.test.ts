@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HerdrClient } from "./herdr.js";
-import { ZoomHandoff } from "./zoom-handoff.js";
+import { ZoomHandoff, restoreParentView } from "./zoom-handoff.js";
 
 const SUB = "/sessions/pi-subagent-a/pi-subagent-b/s.jsonl";
 
@@ -137,5 +137,54 @@ describe("ZoomHandoff", () => {
     tabs.close("p1");
     await handoff.tick();
     expect(tabs.zoomed).toBe("p2");
+  });
+});
+
+describe("restoreParentView", () => {
+  it("zooms the parent and focuses it when the tab is a split", async () => {
+    const { tabs } = setup(["p0", "p1", "p2"], "");
+    tabs.focused = "p2";
+    await restoreParentView(tabs as unknown as HerdrClient, "p0");
+    expect(tabs.zoomed).toBe("p0");
+    expect(tabs.focused).toBe("p0");
+  });
+
+  it("leaves a view the user zoomed on purpose", async () => {
+    const { tabs } = setup(["p0", "p1", "p2"], "p1");
+    await restoreParentView(tabs as unknown as HerdrClient, "p0");
+    expect(tabs.zoomCalls).toEqual([]);
+  });
+
+  it("does not hijack a user who looks at another tab", async () => {
+    const { tabs } = setup(["p0", "p1", "p2"], "");
+    tabs.panes.push({ paneId: "other", tabId: "t2" });
+    tabs.focused = "other";
+    await restoreParentView(tabs as unknown as HerdrClient, "p0");
+    expect(tabs.zoomCalls).toEqual([]);
+  });
+
+  it("does not zoom a parent that is alone in its tab", async () => {
+    const { tabs } = setup(["p0"], "");
+    tabs.focused = "p0";
+    await restoreParentView(tabs as unknown as HerdrClient, "p0");
+    expect(tabs.zoomCalls).toEqual([]);
+  });
+
+  it("swallows Herdr failures", async () => {
+    const { tabs } = setup(["p0", "p1"], "");
+    tabs.paneList = async () => { throw new Error("server_unavailable"); };
+    await expect(restoreParentView(tabs as unknown as HerdrClient, "p0")).resolves.toBeUndefined();
+  });
+
+  it("wins over the next-subagent handoff when a zoomed pane was closed", async () => {
+    // The policy close and the watcher both react to the same close. The
+    // parent view must stay, whichever runs last.
+    const { tabs, handoff } = setup(["p0", "p1", "p2"], "p1");
+    await handoff.tick();
+    tabs.close("p1");
+    await restoreParentView(tabs as unknown as HerdrClient, "p0");
+    await handoff.tick();
+    expect(tabs.zoomed).toBe("p0");
+    expect(tabs.zoomCalls).toEqual(["p0"]);
   });
 });

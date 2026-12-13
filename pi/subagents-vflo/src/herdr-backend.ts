@@ -82,7 +82,7 @@ import { canonicalEntryPath } from "./path-utils.js";
 import { DEFAULT_PANE_CLOSE_POLICY, type PaneClosePolicy } from "./child-extensions.js";
 import { discoverSessionFiles, SessionWatcher } from "./session-watcher.js";
 import { forkChildHistory } from "./continuation.js";
-import { zoomHandoffFor } from "./zoom-handoff.js";
+import { restoreParentView, zoomHandoffFor } from "./zoom-handoff.js";
 import { terminatePaneTree, writePaneMarker } from "./pane-tree.js";
 import type { SubagentBackend, SubagentHandle, SubagentSpec } from "./backends.js";
 import type { SubagentProcessControl } from "./tracker.js";
@@ -694,6 +694,9 @@ class HerdrChildMonitor {
         const detail = outcome.failed.map((f) => `${f.paneId} (${f.reason})`).join(", ");
         this.spec.onStderr?.(`Herdr pane close after settle failed: ${detail}\n`);
       }
+      // The split view now has one pane less. Show one session full-screen
+      // instead: the parent, which is the pane this process runs in.
+      await restoreParentView(this.cli, process.env[HERDR_PANE_ID_VAR] ?? "");
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.spec.onStderr?.(`Herdr pane close after settle failed: ${detail}\n`);

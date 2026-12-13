@@ -333,6 +333,10 @@ interactive Pi sessions instead of headless RPC children:
   next subagent of the same tab instead. It only acts if the closed pane was
   zoomed, so a split view you chose on purpose stays. With no other subagent
   left, Herdr's default layout applies.
+- When the extension itself closes a finished pane (`keep_subagent_panes_open`),
+  it zooms the **parent** pane, so you see one session full-screen instead of
+  the remaining split. It acts only if you are looking at the parent's tab and
+  nothing is zoomed there yet. A pane you close by hand keeps the behavior above.
 - The child is launched with `herdr agent start <name> --kind pi`. Herdr says
   "ready" and `idle` from a guess before Pi can take input, so the backend
   sends the first task prompt only when Pi's lifecycle hook reports `idle`
