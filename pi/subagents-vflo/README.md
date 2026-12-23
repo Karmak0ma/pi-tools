@@ -408,14 +408,14 @@ or pick it from the `/subagents-settings` menu (the menu writes the same key
 and keeps the rest of the file):
 
 ```json
-{ "keep_subagent_panes_open": "close_on_success" }
+{ "keep_subagent_panes_open": "never_close" }
 ```
 
 | Value | Menu label | Effect |
 | --- | --- | --- |
-| `never_close` (default) | Never close (default) | Every finished pane stays open. |
+| `never_close` | Never close | Every finished pane stays open. |
 | `close_on_success` | Close on success | A completed subagent's pane closes. A failed pane stays open so you can read the error. |
-| `close_on_success_and_failure` | Close on success and failure | Completed and failed panes close. |
+| `close_on_success_and_failure` (default) | Close on success and failure (default) | Completed and failed panes close. |
 
 - The pane and its nested subagent panes close **before** the result
   reaches the parent, so a quick `subagent_continue` never reuses a pane
@@ -426,7 +426,8 @@ and keeps the rest of the file):
   history into a new pane, but the old pi process and any manual input you
   typed in the pane after the result are lost.
 - The value is read each time a subagent finishes, so a change applies
-  without `/reload`. A missing or unknown value means `never_close`.
+  without `/reload`. A missing value means the default. An
+  unknown value means `never_close`, so a typo never closes a pane.
 
 ### Renaming the agent in the focused Herdr pane
 

@@ -79,7 +79,7 @@ import {
 } from "./runner.js";
 import { HERDR_PANE_ID_VAR, isHerdrNotFound, resolveHerdrAgentStateExtension, type HerdrClient } from "./herdr.js";
 import { canonicalEntryPath } from "./path-utils.js";
-import { DEFAULT_PANE_CLOSE_POLICY, type PaneClosePolicy } from "./child-extensions.js";
+import type { PaneClosePolicy } from "./child-extensions.js";
 import { discoverSessionFiles, SessionWatcher } from "./session-watcher.js";
 import { forkChildHistory } from "./continuation.js";
 import { restoreParentView, zoomHandoffFor } from "./zoom-handoff.js";
@@ -132,7 +132,7 @@ export interface HerdrBackendOptions {
   pauseTimeoutMs?: number;
   /**
    * Read when a request settles, so a settings change applies to the next
-   * settled subagent. Default never_close keeps tests and embedders
+   * settled subagent. Without it, never_close keeps tests and embedders
    * independent of the user's settings file; createBackend wires the file.
    */
   paneClosePolicy?: () => PaneClosePolicy;
@@ -1099,7 +1099,7 @@ export function createHerdrBackend(options: HerdrBackendOptions): SubagentBacken
     startupActivityTimeoutMs: options.startupActivityTimeoutMs ?? DEFAULT_STARTUP_ACTIVITY_TIMEOUT_MS,
     completionFallbackMs: options.completionFallbackMs ?? DEFAULT_COMPLETION_FALLBACK_MS,
     terminationTimeoutMs: options.terminationTimeoutMs ?? DEFAULT_TERMINATION_TIMEOUT_MS,
-    paneClosePolicy: options.paneClosePolicy ?? (() => DEFAULT_PANE_CLOSE_POLICY),
+    paneClosePolicy: options.paneClosePolicy ?? (() => "never_close"),
   };
   return {
     spawn: (spec) => spawnSubagentInHerdr(spec, options.cli, timings),

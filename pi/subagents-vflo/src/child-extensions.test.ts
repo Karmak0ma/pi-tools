@@ -21,10 +21,10 @@ describe("keep_subagent_panes_open setting", () => {
     dir = undefined;
   });
 
-  it("defaults to never_close for a missing file or an unknown value", () => {
+  it("closes finished panes by default, but not for an unknown value", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-panes-"));
     const configPath = path.join(dir, "settings.json");
-    expect(getPaneClosePolicy(configPath)).toBe("never_close");
+    expect(getPaneClosePolicy(configPath)).toBe("close_on_success_and_failure");
     // A typo must not close panes the user wanted to keep.
     fs.writeFileSync(configPath, JSON.stringify({ keep_subagent_panes_open: "close_on_sucess" }));
     expect(getPaneClosePolicy(configPath)).toBe("never_close");

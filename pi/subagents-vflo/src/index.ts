@@ -291,8 +291,8 @@ export default function (pi: ExtensionAPI) {
    */
   const PANE_CLOSE_LABELS: Record<PaneClosePolicy, string> = {
     close_on_success: "Close on success",
-    close_on_success_and_failure: "Close on success and failure",
-    never_close: "Never close (default)",
+    close_on_success_and_failure: "Close on success and failure (default)",
+    never_close: "Never close",
   };
 
   const openPaneCloseSettings = async (ctx: any) => {

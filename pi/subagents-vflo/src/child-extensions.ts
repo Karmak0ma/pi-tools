@@ -60,11 +60,13 @@ function readConfig(configPath = getConfigPath()): SubagentSettings | null {
 /**
  * What happens to a Herdr subagent pane after its request settles.
  *
- * - never_close: the pane stays open (the default, and the old behavior).
+ * - never_close: the pane stays open.
  *   subagent_continue can then reuse the same live pi process.
  * - close_on_success: close the pane when the subagent completes normally.
  *   A failed pane stays open so the user can read what went wrong.
- * - close_on_success_and_failure: close it on completion and on failure.
+ * - close_on_success_and_failure: close it on completion and on failure (the
+ *   default: finished panes otherwise pile up, and the saved session keeps
+ *   everything the pane showed).
  *
  * A paused or parent-cancelled request is never closed by this policy: a
  * pause means "resume later", and a kill already closes the pane.
@@ -73,19 +75,20 @@ function readConfig(configPath = getConfigPath()): SubagentSettings | null {
  */
 export const PANE_CLOSE_POLICIES = ["never_close", "close_on_success", "close_on_success_and_failure"] as const;
 export type PaneClosePolicy = (typeof PANE_CLOSE_POLICIES)[number];
-export const DEFAULT_PANE_CLOSE_POLICY: PaneClosePolicy = "never_close";
+export const DEFAULT_PANE_CLOSE_POLICY: PaneClosePolicy = "close_on_success_and_failure";
 
 /**
  * Read `keep_subagent_panes_open` from the settings file.
  *
  * Read on every call, not cached: the /subagents-settings menu writes the
  * file, and the next settled subagent must see the new value without a
- * reload. A missing file or an unknown value gives the default, so a typo
- * never closes panes the user wanted to keep.
+ * reload. A missing setting gives the default. An unknown value gives
+ * never_close instead, so a typo never closes panes the user wanted to keep.
  */
 export function getPaneClosePolicy(configPath = getConfigPath()): PaneClosePolicy {
   const value = readConfig(configPath)?.keep_subagent_panes_open;
-  return PANE_CLOSE_POLICIES.includes(value as PaneClosePolicy) ? value as PaneClosePolicy : DEFAULT_PANE_CLOSE_POLICY;
+  if (value === undefined) return DEFAULT_PANE_CLOSE_POLICY;
+  return PANE_CLOSE_POLICIES.includes(value as PaneClosePolicy) ? value as PaneClosePolicy : "never_close";
 }
 
 /**
