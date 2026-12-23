@@ -191,6 +191,9 @@ export function publishBaseline(runtime: DcpRuntime, candidate: BaselineSnapshot
 export function pinBaseline(runtime: DcpRuntime, baseline: BaselineSnapshot): void { runtime.baselines.pinned.add(baseline.hash); }
 export function unpinBaseline(runtime: DcpRuntime, baseline: BaselineSnapshot): void { runtime.baselines.pinned.delete(baseline.hash); }
 
+/** The user's `/dcp manual` choice, else the `manualMode.enabled` setting. */
+export function isManualMode(runtime: DcpRuntime): boolean { return runtime.reduced.manualMode ?? runtime.config.manualMode.enabled; }
+
 export function latestBaseline(runtime: DcpRuntime): BaselineSnapshot | undefined { return runtime.baselines.order.at(-1); }
 
 export function findBaselineForParent(runtime: DcpRuntime, parentId: string | null, current: { model: ModelKey; generation: number; configHash: string }): BaselineSnapshot | undefined {

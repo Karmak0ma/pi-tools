@@ -51,7 +51,12 @@ export interface ReducedState {
    */
   compressToolCallIds: Set<string>;
   nudges: Map<string, ReducedNudge>;
-  manualMode: boolean;
+  /**
+   * The user's last `/dcp manual` choice on this branch, or undefined when there
+   * is none and the setting decides. Read it through isManualMode in runtime.ts:
+   * state is replayed at every settle, so a setting copied in here would be lost.
+   */
+  manualMode?: boolean;
   savings: SavingsTotals;
   appliedOpIds: Set<string>;
   requestKeys: Map<string, string>;
@@ -68,7 +73,6 @@ export function emptyState(): ReducedState {
     toolPrunes: new Map(),
     compressToolCallIds: new Set(),
     nudges: new Map(),
-    manualMode: false,
     savings: emptySavingsTotals(),
     appliedOpIds: new Set(),
     requestKeys: new Map(),

@@ -14,7 +14,7 @@ import { stripEchoedLabels } from "./transform/echo.ts";
 import { evaluateSettledStrategies } from "./strategies/settle.ts";
 import { createEnvelope, isOperationEnvelope, OPERATION_CUSTOM_TYPE, type OpEnvelope } from "./state/operations.ts";
 import { reduceEnvelope, markAvailability, requestLayout, type ReducedState } from "./state/reducer.ts";
-import { clearBaselines, disableRuntime, emptyContextStats, invalidateSnapshot, publishBaseline, resetSemanticNudges, runtimeSessionIdentity, setDcpToolActive, type DcpRuntime } from "./runtime.ts";
+import { clearBaselines, disableRuntime, emptyContextStats, invalidateSnapshot, isManualMode, publishBaseline, resetSemanticNudges, runtimeSessionIdentity, setDcpToolActive, type DcpRuntime } from "./runtime.ts";
 import { modelKey } from "./identity/snapshot.ts";
 import { buildSystemGuidance, DCP_SYSTEM_SECTION } from "./prompts/defaults.ts";
 import { estimatePotentialSavings, evaluateSemanticNudge } from "./transform/semantic-nudge.ts";
@@ -120,7 +120,6 @@ async function onSessionStart(event: SessionStartEvent, ctx: ExtensionContext, r
   runtime.reduced = rebuilt.state;
   await persistBranchSavings(ctx.sessionManager.getBranch(), runtime);
   if (rebuilt.legacyIgnored) runtime.logger.diagnostic({ reason: "legacy_state_ignored", counts: { entries: rebuilt.legacyOperationEntries } });
-  if (rebuilt.operationEntries === 0) runtime.reduced.manualMode = loaded.config.manualMode.enabled;
   const initialProjection = projectSessionManager(ctx.sessionManager);
   resetSemanticNudges(runtime);
   if (initialProjection.ok) {
@@ -634,7 +633,7 @@ async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: Extensi
       // which bumps the generation itself. The request therefore stays byte-identical,
       // and Pi's cache warming may keep replaying the last one. decideCacheWarming
       // would stop it on a generation change. Baselines are still cleared.
-      const strategiesAllowed = !(runtime.reduced.manualMode && !runtime.config.manualMode.automaticStrategies);
+      const strategiesAllowed = !(isManualMode(runtime) && !runtime.config.manualMode.automaticStrategies);
       const suffixHash = hashJson(index.entries.slice(-64).map((entry) => entry.fingerprint));
       if (strategiesAllowed && suffixHash !== runtime.lastSettledSuffixHash) {
         const decisions = evaluateSettledStrategies(index, runtime.reduced, {
@@ -643,7 +642,7 @@ async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: Extensi
           protectedFilePatterns: runtime.config.protectedFilePatterns,
           turnProtection: runtime.config.turnProtection,
           deduplication: runtime.config.strategies.deduplication.enabled,
-          automaticStrategiesAllowed: !runtime.reduced.manualMode || runtime.config.manualMode.automaticStrategies,
+          automaticStrategiesAllowed: !isManualMode(runtime) || runtime.config.manualMode.automaticStrategies,
         });
         if (decisions.length) {
           const envelope = createEnvelope({ type: "tools.pruned", decisions }, runtime.sessionId, VERSION, hashJson([runtime.sessionId, "settled", suffixHash, decisions]));
@@ -675,7 +674,7 @@ async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: Extensi
       runtime.lastNudgeEvaluation = evaluation;
       const automaticNudgesAllowed = runtime.lastReadiness?.ready
         && runtime.config.compress.permission !== "deny"
-        && !runtime.reduced.manualMode;
+        && !isManualMode(runtime);
       if (evaluation.decision && automaticNudgesAllowed) {
         const branchAnchor = ctx.sessionManager.getLeafId();
         const nudgeKey = hashJson([branchAnchor, evaluation.decision.kind, evaluation.decision.type, runtime.generation]);

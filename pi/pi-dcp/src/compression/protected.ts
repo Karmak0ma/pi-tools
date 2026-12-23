@@ -39,7 +39,17 @@ export function extractPaths(value: unknown, cwd: string, seen = new WeakSet<obj
   for (const [key, child] of Object.entries(value)) { if (PATH_KEYS.has(key) && typeof child === "string") paths.push(resolve(cwd, child)); paths.push(...extractPaths(child, cwd, seen)); }
   return [...new Set(paths)];
 }
-function globMatch(value: string, pattern: string): boolean { const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "(?:.*/)?").replace(/\*/g, ".*").replace(/\?/g, "."); try { return new RegExp(`^${escaped}$`).test(value); } catch { return true; } }
+/**
+ * A `**` folder wildcard matches any number of folders, also none. `*` and `?`
+ * match any character, `/` included: a pattern that protects too much is the safe
+ * failure. All wildcards are translated in one pass, because a second pass would
+ * also rewrite the `*` and `?` of the regular expression that the first inserted.
+ */
+function globMatch(value: string, pattern: string): boolean {
+  const source = pattern.replace(/\*\*\/|[*?]|[.+^${}()|[\]\\]/g, (token) =>
+    token === "**/" ? "(?:.*/)?" : token === "*" ? ".*" : token === "?" ? "." : `\\${token}`);
+  try { return new RegExp(`^${source}$`).test(value); } catch { return true; }
+}
 
 function matchFilePatterns(args: unknown, options: ProtectionOptions): { protected: boolean; byPattern?: string } {
   const paths = extractPaths(args, options.cwd);
