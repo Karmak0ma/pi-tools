@@ -23,7 +23,7 @@ import { createBackend } from "./backends.js";
 import { getPaneClosePolicy, setPaneClosePolicy, type PaneClosePolicy } from "./child-extensions.js";
 import { ChildExtensionUIBroker } from "./extension-ui-broker.js";
 import { ExtensionUIDialogPresenter } from "./extension-ui-presenter.js";
-import { SubagentTaskManager } from "./task-manager.js";
+import { type SavedTask, SubagentTaskManager } from "./task-manager.js";
 import { Throttle } from "./throttle.js";
 import { type RuntimeSubagentInstance, SubagentTracker } from "./tracker.js";
 import {
@@ -122,6 +122,9 @@ const SubagentCancelParams = Type.Object({
 /** customType of the message that pushes background results to the parent. */
 export const BACKGROUND_RESULT_MESSAGE = "subagent-background-result";
 
+/** customType of the session entries that let a later process continue a task. */
+export const ENDED_TASK_ENTRY = "subagent-ended-task";
+
 /**
  * Async mode is offered only where a later push can reach an agent whose
  * answer somebody still reads:
@@ -188,6 +191,7 @@ export default function (pi: ExtensionAPI) {
     tracker,
     backend: createBackend(),
     maxConcurrent: MAX_CONCURRENT,
+    onSettled: (task) => pi.appendEntry(ENDED_TASK_ENTRY, task),
     createBroker: () =>
       new ChildExtensionUIBroker({
         onDiagnostic: reportBrokerDiagnostic,
@@ -252,20 +256,40 @@ export default function (pi: ExtensionAPI) {
 
   // ─── Session Lifecycle ───────────────────────────────────────────────────
 
-  const disposeSessionRuntime = async () => {
+  const disposeSessionRuntime = async (ctx: ExtensionContext) => {
     if (tuiManager.isActive) tuiManager.exit();
+    const lostIds = deliveries.undeliveredIds();
+    const lost = manager.wait(lostIds);
     // Before resetSession: killing the tasks settles their results as
-    // aborted, and those must not be pushed (the pi object is stale by then).
+    // aborted, and those must not start a turn in a session that closes.
     deliveries.reset();
     await manager.resetSession();
+    // The model was promised these results. They stay in the history, for when the
+    // session is opened again; otherwise it would wait for tasks that are gone.
+    const results = (await lost).map((summary, index) => ({ taskId: lostIds[index], summary }));
+    if (results.length > 0) pushBackgroundResults(results, getParentSessionPath(ctx, "getSessionFile"), false);
   };
 
-  pi.on("session_shutdown", async (_event, _ctx) => {
-    await disposeSessionRuntime();
+  pi.on("session_shutdown", async (_event, ctx) => {
+    await disposeSessionRuntime(ctx);
   });
 
-  pi.on("session_before_switch", async (_event, _ctx) => {
-    await disposeSessionRuntime();
+  pi.on("session_before_switch", async (_event, ctx) => {
+    await disposeSessionRuntime(ctx);
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    // All entries, not the current branch: in one process task ids are also known
+    // on every branch, and an id of another branch must not be given out again.
+    const ended = ctx.sessionManager.getEntries()
+      .filter((entry) => entry.type === "custom" && entry.customType === ENDED_TASK_ENTRY)
+      .map((entry) => (entry as { data?: unknown }).data as SavedTask);
+    if (ended.length === 0) return;
+    manager.restore(ended, {
+      parentSessionDir: getParentSessionPath(ctx, "getSessionDir"),
+      parentSessionFile: getParentSessionPath(ctx, "getSessionFile"),
+      childExtensionPaths: buildToolResolutionOptions(pi).childExtensionPaths,
+    });
   });
 
   // ─── TUI Shortcuts / Commands ────────────────────────────────────────────
@@ -360,7 +384,7 @@ export default function (pi: ExtensionAPI) {
    * pulled the same result with subagent_wait, and the queued copy then
    * arrived as a confusing duplicate when the run ended.
    */
-  const pushBackgroundResults = (results: BackgroundResult[], sessionFile: string | undefined): void => {
+  const pushBackgroundResults = (results: BackgroundResult[], sessionFile: string | undefined, triggerTurn = true): void => {
     const deliveryId = `delivery-${++deliverySequence}`;
     const taskIds = results.map((r) => r.taskId);
     const built = buildMultiTaskToolResult(results.map((r) => r.summary), {
@@ -378,7 +402,7 @@ export default function (pi: ExtensionAPI) {
           display: true,
           details: { ...built.details, taskIds, deliveryId } satisfies PersistedSubagentToolDetails,
         },
-        { triggerTurn: true, deliverAs: "steer" },
+        triggerTurn ? { triggerTurn, deliverAs: "steer" } : { triggerTurn },
       );
       // The declared type is void, but the runtime returns a promise; do not
       // let a late rejection become an unhandled rejection.

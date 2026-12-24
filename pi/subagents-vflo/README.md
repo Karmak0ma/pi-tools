@@ -148,9 +148,14 @@ Rules and limits:
   sessions receive a completion notification; nested or non-TUI calls fall back
   to blocking. Existing status, wait, cancel and inspector controls also work
   for follow-up IDs.
-- Task IDs and conversation ownership belong to the current extension runtime.
-  Session switches, shutdown and extension reload discard them. The session
-  files remain for inspection, but old IDs cannot be resumed after a restart.
+- Task IDs belong to the parent's session and are saved in its file. After a
+  restart, `/reload`, `/resume` or a fork, `subagent_status` still lists them and
+  `subagent_continue` accepts them. Leaving a session still kills the tasks that
+  run; they can be continued like any killed task, and background results that
+  were still due are added to the history without starting a turn.
+  - A follow-up then always starts a new child from the saved history. An idle
+    Herdr pane from before is not used again; close it yourself.
+  - A crash of the parent saves nothing about the tasks that ran at that moment.
 - Continuation requires readable completed child history. If saving it fails,
   the task still returns its original result with a warning, but cannot be
   continued. Frozen snapshots (`task-N.continuation`) live beside child JSONL

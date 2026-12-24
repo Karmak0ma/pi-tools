@@ -96,8 +96,25 @@ export interface TaskManagerDeps {
   maxConcurrent: number;
   /** Creates a fresh broker; called at construction and on every session reset. */
   createBroker: () => ChildExtensionUIBroker;
+  /** Called once per ended task, also for one that a session reset killed. */
+  onSettled?: (task: SavedTask) => void;
   /** Builds the presenter that shows one child dialog in the parent UI. */
   createPresenter: (uiContext: unknown, owner: ChildUIRequestOwner) => ChildUIDialogPresenter;
+}
+
+/**
+ * What a later process needs to know about an ended task: enough to report it
+ * and to continue its conversation. Plain JSON, so it can live in the parent's
+ * session file. It has no live handles: an idle Herdr pane that outlives the
+ * parent is not found again, and a follow-up starts a new child.
+ */
+export interface SavedTask {
+  id: string;
+  /** Id of the first task of the conversation. */
+  conversation: string;
+  status: TaskStatus;
+  summary: PersistedTaskSummary;
+  continuation?: { spec: SubagentSpec; sessionFile: string };
 }
 
 // ─── Implementation ──────────────────────────────────────────────────────────
@@ -113,7 +130,7 @@ interface TaskRecord {
   controller: AbortController;
   result: Promise<PersistedTaskSummary>;
   /** One owner across the whole chain; queued follow-ups also hold the lock. */
-  conversation: { latestTaskId: string; activeTaskId?: string };
+  conversation: { firstTaskId: string; latestTaskId: string; activeTaskId?: string };
   continuation?: { spec: SubagentSpec; sessionFile: string; resume?: SubagentHandle["resume"] };
   /** Kills the child that outlives this settled request (see closeIdle). */
   close?: SubagentHandle["close"];
@@ -177,7 +194,7 @@ export class SubagentTaskManager {
       this.deps.tracker.add(instance);
       const controller = new AbortController();
       const result = this.runTask(instance, task, index, context, broker, controller.signal);
-      this.addRecord(id, { controller, result, conversation: { latestTaskId: id } });
+      this.addRecord(id, { controller, result, conversation: { firstTaskId: id, latestTaskId: id } });
       ids.push(id);
     });
     return ids;
@@ -252,7 +269,55 @@ export class SubagentTaskManager {
   /** Register a record and mark it settled when its summary is final. */
   private addRecord(id: string, record: TaskRecord): void {
     this.records.set(id, record);
-    record.result.then(() => { record.settled = true; }, () => { record.settled = true; });
+    record.result.then((summary) => {
+      record.settled = true;
+      const saved = record.continuation;
+      this.deps.onSettled?.({
+        id,
+        conversation: record.conversation.firstTaskId,
+        status: this.deps.tracker.get(id)?.status ?? "error",
+        // The calls are only for display, and can be many.
+        summary: { ...summary, toolCalls: [] },
+        continuation: saved && { spec: saved.spec, sessionFile: saved.sessionFile },
+      });
+    }, () => { record.settled = true; });
+  }
+
+  /**
+   * Take over the ended tasks of an earlier process, in the order they ended.
+   * `current` replaces what belongs to the parent and may have changed since:
+   * a fork has another session file, an update other extension paths.
+   */
+  restore(tasks: SavedTask[], current: Pick<SubagentSpec, "parentSessionDir" | "parentSessionFile" | "childExtensionPaths">): void {
+    for (const { id, conversation: firstTaskId, status, summary, continuation } of tasks) {
+      const instance = createInstance({
+        ...summary,
+        id,
+        thinking: continuation?.spec.thinking,
+        tools: continuation?.spec.resolvedTools,
+      });
+      setInstanceStatus(instance, status, {
+        lifecycle: summary.lifecycle,
+        stopReason: summary.stopReason,
+        errorMessage: summary.errorMessage,
+        latestOutput: summary.finalOutput,
+        usage: summary.usage,
+      });
+      this.deps.tracker.add(instance);
+      const conversation = this.records.get(firstTaskId)?.conversation ?? { firstTaskId, latestTaskId: id };
+      // As when it ended: a follow-up without saved history does not take over.
+      if (continuation) conversation.latestTaskId = id;
+      // Not through addRecord, which would report it as ended once more.
+      this.records.set(id, {
+        controller: new AbortController(),
+        result: Promise.resolve(summary),
+        conversation,
+        continuation: continuation && { ...continuation, spec: { ...continuation.spec, ...current } },
+        settled: true,
+      });
+      // The model still knows the old ids, so none may name a new task.
+      this.taskSequence = Math.max(this.taskSequence, Number(id.replace("task-", "")) || 0);
+    }
   }
 
   /** Whether the id names a task of the current session. */

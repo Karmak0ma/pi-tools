@@ -40,6 +40,7 @@ describe("subagent continuation tool", () => {
       on: (event: string, fn: any) => hooks.set(event, fn),
       registerShortcut: () => {},
       getActiveTools: () => ["read"],
+      appendEntry: () => {},
       sendMessage,
     } as any);
     const ctx = {
@@ -83,7 +84,86 @@ describe("subagent continuation tool", () => {
       expect(await hooks.get("tool_result")({ toolName: "subagent_continue", details: failed.details })).toEqual({ isError: true });
       expect(specs).toHaveLength(4);
     } finally {
-      await hooks.get("session_shutdown")();
+      await hooks.get("session_shutdown")({}, ctx);
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("continues tasks after a restart and reports background work that the exit killed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "continuation-restart-"));
+    const source = path.join(dir, "session.jsonl");
+    fs.copyFileSync(new URL("./fixtures/real-pi-session.jsonl", import.meta.url), source);
+    const specs: backends.SubagentSpec[] = [];
+    vi.spyOn(backends, "createBackend").mockReturnValue({
+      async spawn(spec) {
+        specs.push(spec);
+        const ended = { exitCode: 0, usage: emptyUsage(), toolCalls: [], sessionFile: source };
+        const killed = new Promise<any>((resolve) => spec.signal?.addEventListener("abort", () =>
+          resolve({ ...ended, lifecycle: "closed", stopReason: "aborted", finalOutput: "" })));
+        const answered = { ...ended, lifecycle: "completed" as const, stopReason: "stop", finalOutput: `did ${spec.taskText}` };
+        return { result: spec.taskText === "endless" ? killed : Promise.resolve(answered) };
+      },
+    });
+    vi.spyOn(agents, "discoverAgents").mockReturnValue({
+      agents: [{ name: "worker", description: "", source: "builtin", systemPrompt: "", tools: ["read"] }],
+      projectAgentsDir: null, userAgentsDir: dir,
+    });
+    vi.spyOn(resolver, "buildToolResolutionOptions").mockReturnValue({ parentToolSources: new Map(), childExtensionPaths: [] });
+    // Through JSON, as the session file does it.
+    const entries: string[] = [];
+    const sendMessage = vi.fn();
+    const ctx = {
+      cwd: dir, mode: "tui",
+      sessionManager: { getSessionDir: () => dir, getEntries: () => entries.map((entry) => JSON.parse(entry)) },
+      model: { provider: "test", id: "model" }, modelRegistry: { getAvailable: async () => [] },
+    };
+    const open = () => {
+      const tools = new Map<string, any>();
+      const hooks = new Map<string, any>();
+      extension({
+        registerTool: (tool: any) => tools.set(tool.name, tool),
+        on: (event: string, fn: any) => hooks.set(event, fn),
+        registerShortcut: () => {},
+        getActiveTools: () => ["read"],
+        appendEntry: (customType: string, data: unknown) => entries.push(JSON.stringify({ type: "custom", customType, data })),
+        sendMessage,
+      } as any);
+      hooks.get("session_start")({}, ctx);
+      return {
+        close: () => hooks.get("session_shutdown")({}, ctx),
+        call: async (name: string, params: any) => (await tools.get(name).execute("call", params, undefined, undefined, ctx)),
+      };
+    };
+    try {
+      const before = open();
+      await before.call("subagent", { tasks: [{ agent: "worker", task: "one" }] });
+      await before.call("subagent_continue", { taskId: "task-1", task: "two" });
+      await before.call("subagent", { tasks: [{ agent: "worker", task: "endless" }], async: true });
+      await vi.waitFor(() => expect(specs).toHaveLength(3));
+      await before.close();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendMessage.mock.calls[0][0].content).toContain("task-3");
+      expect(sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: false });
+
+      const after = open();
+      expect((await after.call("subagent_status", {})).content[0].text).toMatch(/task-1.*completed[^]*task-2.*completed[^]*task-3.*aborted/);
+      expect((await after.call("subagent_wait", { ids: ["task-2"] })).content[0].text).toContain("did two");
+      // The conversation still has one line: only its latest task goes on.
+      expect((await after.call("subagent_continue", { taskId: "task-1", task: "no" })).content[0].text).toContain("task-2");
+      const next = await after.call("subagent_continue", { taskId: "task-2", task: "three" });
+      expect(next.details.taskIds).toEqual(["task-4"]);
+      expect(specs[3].continueFrom).toMatch(/task-2\.continuation$/);
+      await after.call("subagent_continue", { taskId: "task-3", task: "four" });
+      expect(specs[4].continueFrom).toMatch(/task-3\.continuation$/);
+
+      // What was restored is not saved again.
+      await after.close();
+      expect(entries).toHaveLength(5);
+      const third = open();
+      expect((await third.call("subagent_continue", { taskId: "task-2", task: "no" })).content[0].text).toContain("task-4");
+      await third.close();
+    } finally {
       vi.restoreAllMocks();
       fs.rmSync(dir, { recursive: true, force: true });
     }
