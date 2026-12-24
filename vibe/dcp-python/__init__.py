@@ -148,11 +148,25 @@ def extension(vibe: ExtensionAPI) -> None:
             " history, tell them to type /compact"
         )
 
+    def allowed(session: SessionContext) -> bool:
+        return session.ui.confirm(
+            "Allow this DCP compression?",
+            detail="Summaries by the model take the place of the parts it chose in what"
+            " it is sent. The history itself stays as it is.",
+        ).result()
+
     def tool(name: str) -> Callable[[ToolInvocation, SessionContext], str]:
         def run(call: ToolInvocation, session: SessionContext) -> str:
+            with turn(session):
+                asks = engine(session).asks_before(name)
+            # Not in the turn: a command must not wait for this answer.
+            if asks and not allowed(session):
+                raise ToolError("The user did not allow this compression.")
             try:
                 with turn(session):
-                    return engine(session).call_tool(name, call.call_id, call.arguments)
+                    return engine(session).call_tool(
+                        name, call.call_id, call.arguments, approved=asks
+                    )
             except dcp.ToolError as error:
                 raise ToolError(str(error)) from error
 

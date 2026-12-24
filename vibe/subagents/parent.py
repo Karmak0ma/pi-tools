@@ -353,8 +353,16 @@ class Team:
         self._begin(child, task)
         return task
 
+    def _show_count(self) -> None:
+        """Say in the bottom line how many are at work: background ones are easy to
+        forget, and closing the session kills them."""
+        count = sum(not task.ended for _, task in self._tasks.values())
+        text = f"{count} subagent{'s' if count > 1 else ''}" if count else None
+        self._session.ui.set_status(text)
+
     def _begin(self, child: Child, task: Task) -> None:
         self._work[task.id] = _Work()
+        self._show_count()
         self._spawn(self._run(child, task))
 
     async def _run(self, child: Child, task: Task) -> None:
@@ -487,6 +495,7 @@ class Team:
         task.state, task.text = state, text
         child.save()
         self._work[task.id].ended.set()
+        self._show_count()
         self._deliver(task.batch)
 
     # Results of background tasks

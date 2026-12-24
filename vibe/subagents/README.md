@@ -39,6 +39,7 @@ The model sees them as `subagents__<name>`.
 - **Pause** stops the turn and keeps the pane. A subagent that does not stop within
   10 s is killed. **Kill** closes the pane and those of all subagents below it. The
   session is saved in both cases and can be continued.
+- **The bottom line** of the parent shows how many subagents are at work or in the queue.
 - **Esc in the parent** pauses the subagents it waits for, and theirs.
 - **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
   ends well is the result. What you ask in a pane after that is yours alone.

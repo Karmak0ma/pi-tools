@@ -58,8 +58,15 @@ def _model(index: int, payload):
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("streaming_mock_server", [_model], indirect=True)
 def test_compression_and_commands_in_one_session(
-    streaming_mock_server, setup_e2e_env, e2e_workdir, spawned_vibe_process
+    streaming_mock_server,
+    setup_e2e_env,
+    e2e_workdir,
+    spawned_vibe_process,
+    monkeypatch,
 ) -> None:
+    # The question box ignores keys at first, for a user who is typing.
+    monkeypatch.setenv("VIBE_INPUT_GRACE_PERIOD_MS", "0")
+    monkeypatch.setenv("VIBE_TYPING_GRACE_PERIOD_MS", "0")
     vibe_home = Path(os.environ["VIBE_HOME"])
     (vibe_home / "extensions").mkdir()
     (vibe_home / "extensions/dcp").symlink_to(_ROOT)
@@ -97,8 +104,17 @@ def test_compression_and_commands_in_one_session(
             child, captured, needle="nudge.maxContextPercent = 60", timeout=60
         )
 
+        send("/dcp set compress.permission ask")
+        wait_for_rendered_text(
+            child, captured, needle='compress.permission = "ask"', timeout=60
+        )
+
         # This one asks the model, in pi-dcp's words and not the user's.
         send("/dcp compress ports")
+        wait_for_rendered_text(
+            child, captured, needle="Allow this DCP compression?", timeout=60
+        )
+        child.send("1")
         wait_requests(4)
         wait_for_rendered_text(child, captured, needle="Answer 3", timeout=60)
 

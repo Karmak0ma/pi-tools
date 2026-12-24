@@ -56,7 +56,9 @@ class _World:
         self.sent: list[str] = []
         self.trust = "trusted"
         self.herdr = _Herdr()
+        self.statuses: list[str | None] = []
         self.session: Any = SimpleNamespace(
+            ui=SimpleNamespace(set_status=self.statuses.append),
             session_id="parent",
             cwd=path,
             approval_policy="ask",
@@ -130,6 +132,7 @@ def test_results_reach_the_model_once(world: _World) -> None:
         assert world.team.undelivered == [] and world.herdr.panes == set()
         world.restarted()
         assert len(world.sent) == 1
+        assert "5 subagents" in world.statuses and world.statuses[-1] is None
 
     asyncio.run(story())
 

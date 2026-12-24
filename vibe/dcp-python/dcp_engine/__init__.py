@@ -78,12 +78,25 @@ class Dcp(Core):
         output = render.outgoing(history, state, spans, incoming, labels=False)
         return view.to_edits(messages, incoming, output)
 
-    def call_tool(self, name: str, call_id: str, arguments: Mapping[str, Any]) -> str:
+    def asks_before(self, name: str) -> bool:
+        """Whether the user wants to be asked before this tool runs."""
+        asks = self.runtime.config.permission == "ask"
+        return asks and view.tool_name(name) == "compress"
+
+    def call_tool(
+        self,
+        name: str,
+        call_id: str,
+        arguments: Mapping[str, Any],
+        *,
+        approved: bool = False,
+    ) -> str:
+        """``approved`` says that the user was asked and agreed."""
         if self.request is None:
             raise ToolError("pi-dcp has not seen this conversation yet.")
         match view.tool_name(name):
             case "compress":
-                return self.compress(call_id, arguments)
+                return self.compress(call_id, arguments, approved=approved)
             case "search_compressed":
                 return self.search(arguments)
             case _:

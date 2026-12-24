@@ -74,8 +74,8 @@ Meant:
   `pruneNotificationType`. Settings that pi-dcp reads and never uses are also
   gone: `debug`, `compress.showCompression`, `compress.summaryBuffer`. A stored
   file that has them loads.
-- `compress.permission: "ask"` refuses, as pi-dcp does without a UI: there is no
-  dialog yet.
+- `compress.permission: "ask"` asks in Vibe's question box, and waits without pi-dcp's
+  limit of 30 s. Where nobody can answer, as in `vibe -p`, it refuses.
 - Vibe's automatic compaction is held off while the rules are at work
   (`ContextAnswer.manages`), as pi-dcp cancels Pi's. The model may not start one with
   Vibe's tool `compact_context` either. `/compact` and a compaction after a refused

@@ -585,7 +585,9 @@ class Core:
 
     # The tools.
 
-    def compress(self, call_id: str, params: Mapping[str, Any]) -> str:
+    def compress(
+        self, call_id: str, params: Mapping[str, Any], *, approved: bool = False
+    ) -> str:
         runtime = self.runtime
         config = runtime.config
         snapshot = runtime.snapshot
@@ -600,9 +602,9 @@ class Core:
                     "compression_unavailable",
                     stage=runtime.unready or "state_invalidated",
                 )
-            # "ask" too: there is no dialog to ask with, and going ahead would
-            # take the user's answer for granted.
-            if config.permission != "allow":
+            # "ask" without an answer too: going ahead would take it for granted.
+            allowed = "allow", *(["ask"] if approved else [])
+            if config.permission not in allowed:
                 raise Refusal("permission_denied")
             if snapshot is None:
                 raise Refusal(
