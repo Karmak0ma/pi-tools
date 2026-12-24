@@ -1,0 +1,125 @@
+# subagents for Mistral Vibe
+
+Subagents that each run as a Vibe of their own in a [Herdr](https://herdr.dev) pane,
+where you can watch them, answer their questions and take over. It follows
+[subagents-vflo](../../pi/subagents-vflo/README.md) for pi.
+
+It needs a Vibe with Python extensions (branch `feat/python-extensions`) and Herdr.
+Outside Herdr it does nothing, and Vibe's own subagents work as always. Inside Herdr it
+turns those off, so that the model does not see two ways to do the same.
+
+## Install
+
+```bash
+mkdir -p ~/.vibe/extensions
+ln -s ~/repos/pi-tools/vibe/subagents ~/.vibe/extensions/subagents
+```
+
+Then start Vibe again. Turn on Vibe's own `herdr` plugin too
+(`enabled_plugins = ["herdr"]` in `~/.vibe/config.toml`): Herdr then shows which
+subagent waits for you, and so does `/subagents`.
+
+## Tools
+
+The model sees them as `subagents__<name>`.
+
+| Tool | What it does |
+| --- | --- |
+| `subagent` | Starts 1 to 8 tasks, 4 at a time. Waits for them, or with `async` returns at once |
+| `subagent_continue` | Gives a subagent its next request. It remembers its work |
+| `subagent_status` | The states, without waiting |
+| `subagent_wait` | Waits for background tasks and returns their results |
+| `subagent_cancel` | Pauses, or with `kill` closes |
+
+`/subagents` lists the tasks of the session with their panes.
+
+- **Background results** arrive as one message when all tasks of a call have ended.
+  Results that `subagent_wait` returned are not sent again. In `vibe -p` and in a
+  subagent, `async` waits all the same, and the answer says so.
+- **Pause** stops the turn and keeps the pane. A subagent that does not stop within
+  10 s is killed. **Kill** closes the pane and those of all subagents below it. The
+  session is saved in both cases and can be continued.
+- **Esc in the parent** pauses the subagents it waits for, and theirs.
+- **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
+  ends well is the result. What you ask in a pane after that is yours alone.
+- **When you close the parent's session**, its running subagents are killed, with all
+  below them. Paused ones keep their panes. After `vibe --resume` all can be continued.
+- **After a `/reload`, a crash, or when you close the parent's pane**, running subagents go on. The parent
+  picks them up at once after a `/reload`, and with its first turn after
+  `vibe --resume`.
+- **Continuing always opens a new pane** on the saved session, also when the old one is
+  still open. What ran in the background in the old pane, such as a server, ends.
+
+## Agents
+
+`explore` may only use the tools to read, search and look things up, and a shell, with
+which it is only told not to change anything. `build` can do everything, and may start
+subagents. Others are Markdown files:
+
+- yours in `~/.vibe/extension-data/subagents/agents/`; `/reload` reads them again;
+- a project's in `.vibe/agents/` of the closest folder at or above the one the task
+  runs in. They are used only when you trust that folder, for they are instructions
+  from whoever wrote the repository.
+
+A project's agent takes the place of yours with that name, and yours of a built-in one.
+
+```markdown
+---
+name: reviewer
+description: Reviews a change      # tells the model when to use it
+model: devstral                    # optional; an alias from your config.toml
+thinking: high                     # optional
+subagents: true                    # optional; may start subagents of its own
+tools: [read_file, bash, "web_*"]  # optional; may use only these
+disabled_tools: [todo]             # optional; may use all but these
+---
+
+You review code. Look for bugs first.
+```
+
+The text is added to the system prompt. Without a `model`, a subagent uses the one its
+parent is set to. A tool that is not allowed is still in the model's list, but each call
+is refused. With `tools`, name the tools of extensions too: DCP's are `dcp__*`.
+Subagents can be nested three deep.
+
+## Settings
+
+`~/.vibe/extension-data/subagents/settings.json`, read each time it is needed:
+
+| Name | Meaning |
+| --- | --- |
+| `keep_subagent_panes_open` | `close_on_success_and_failure` (default), `close_on_success` or `never_close`. A paused subagent always keeps its pane |
+| `environment` | Names of variables that subagents get from the parent. A pane has the environment of the Herdr server, so a key you exported in one shell is not there. `PATH` and `VIBE_HOME` always come along |
+
+In `~/.vibe/config.toml`, `disabled_in_subagents` under `[extensions]` names extensions
+that subagents go without.
+
+## Good to know
+
+- A subagent runs under the approval policy the parent has when it starts, and asks you
+  in its own pane.
+- It trusts its folder when you do: in general, or for the parent's session. In a folder
+  you have not decided about, Vibe would ask at its start, so the task is refused and the
+  model tells you. Start `vibe` there once, or trust a folder above it. For git worktrees
+  that is the folder that holds them.
+- `--max-price` and the like, and the parent's totals, do not count subagents.
+- Prompts and results stay in `~/.vibe/extension-data/subagents/children`, readable by
+  you only. Nothing deletes them.
+- A fork of a session does not know the subagents of the original.
+
+## How it works
+
+The same code runs in the parent and in each subagent. They talk through files in the
+subagent's folder: see [`child.py`](child.py) for those and [`parent.py`](parent.py)
+for the life of a task. Herdr only opens, checks and closes panes: its status does not
+change when a turn is interrupted, and typing into a pane would mix with what you type.
+
+## Tests
+
+```bash
+cd ~/repos/pi-tools/vibe/subagents
+~/repos/mistral-vibe-python-extensions/.venv/bin/python -m pytest -p no:cacheprovider tests
+```
+
+`tests/herdr_vibe.py` runs everything in real panes with a mock model, in about a
+minute. Its first lines say how to start it.

@@ -1,0 +1,118 @@
+"""The side of this extension that runs inside a subagent.
+
+A subagent is a Vibe of its own in a pane. Its parent gave it a folder:
+
+    child.json     who it is; written by the parent
+    prompt.txt     the task it was started with
+    events.jsonl   what the parent must know: started, working, settled; exited is
+                   written by the shell script that ran Vibe
+    interrupt      there while the parent wants the turn stopped
+
+Files rather than a socket: they outlast a restart of either side.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from fnmatch import fnmatchcase
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from vibe.extensions import (
+    Block,
+    ContextEvent,
+    EditMessages,
+    ExtensionAPI,
+    SessionContext,
+    SessionEndEvent,
+    SessionStartEvent,
+    ToolCallEvent,
+    TurnSettledEvent,
+)
+
+FOLDER_VARIABLE = "VIBE_SUBAGENT_DIR"
+TASK_VARIABLE = "VIBE_SUBAGENT_TASK"
+# Known to Vibe as well: `disabled_in_subagents` counts where it is not 0.
+DEPTH_VARIABLE = "VIBE_SUBAGENT_DEPTH"
+
+POLL_S = 0.2
+
+# These only wait, or run and find other tools, and each of those is checked too.
+_ALWAYS_ALLOWED = ("wait", "sleep", "run_typescript", "search_tool_functions")
+
+
+def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -> None:
+    """Report this subagent's turns to its parent, and obey it."""
+    task = os.environ.get(TASK_VARIABLE, "")
+
+    def is_it(session: SessionContext) -> bool:
+        # A `vibe` that the subagent runs in its shell inherits the variables.
+        return session.session_id == child["session_id"]
+
+    def tell(event: str, **facts: Any) -> None:
+        line = json.dumps({"event": event, "task": task, **facts}) + "\n"
+        with (folder / "events.jsonl").open("a", encoding="utf-8") as file:
+            file.write(line)
+
+    @vibe.on("session_start")
+    async def start(event: SessionStartEvent, session: SessionContext) -> None:
+        if is_it(session):
+            tell("started", pid=os.getpid())
+            session.state["obeying"] = asyncio.create_task(_obey(folder, session))
+
+    @vibe.on("session_end")
+    async def end(event: SessionEndEvent, session: SessionContext) -> None:
+        if obeying := session.state.get("obeying"):
+            obeying.cancel()
+
+    @vibe.on("context")
+    async def instruct(
+        event: ContextEvent, session: SessionContext
+    ) -> EditMessages | None:
+        if not is_it(session):
+            return None
+        if event.purpose == "agent" and not session.state.get("working"):
+            session.state["working"] = True
+            tell("working")
+        system = next((m for m in event.messages if m["role"] == "system"), None)
+        if system is None or not child["instructions"]:
+            return None
+        text = f"\n\n{child['instructions']}"
+        return EditMessages(
+            [{"type": "append", "index": system["index"], "text": text}]
+        )
+
+    @vibe.on("tool_call")
+    async def limit(event: ToolCallEvent, session: SessionContext) -> Block | None:
+        # In every session here: a `vibe` the subagent starts must not do more.
+        if child["tools"] is None or _allowed(event.name, child["tools"]):
+            return None
+        names = ", ".join(child["tools"])
+        return Block(f"This subagent may not use {event.name}, only: {names}")
+
+    @vibe.on("turn_settled")
+    async def settled(event: TurnSettledEvent, session: SessionContext) -> None:
+        if is_it(session):
+            session.state["working"] = False
+            tell("settled", outcome=event.outcome, text=event.text, error=event.error)
+
+
+def _allowed(name: str, tools: list[str]) -> bool:
+    # Vibe names a tool with its group, as in `file_system.bash`; the model and the
+    # user know it as `bash`.
+    names = (name, name.rpartition(".")[2])
+    patterns = (*_ALWAYS_ALLOWED, *tools)
+    return any(fnmatchcase(each, pattern) for each in names for pattern in patterns)
+
+
+async def _obey(folder: Path, session: SessionContext) -> None:
+    order = folder / "interrupt"
+    while True:
+        # An order that comes before the turn has started waits for it.
+        if session.state.get("working") and order.exists():
+            order.unlink(missing_ok=True)
+            session.interrupt()
+        await asyncio.sleep(POLL_S)

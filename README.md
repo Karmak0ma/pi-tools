@@ -16,6 +16,14 @@ Extensions, themes, and configuration for the Pi coding agent and Herdr.
 | [subagents-vflo](pi/subagents-vflo/README.md) | Run specialized subagents in isolated Pi processes, with parallel tasks, monitoring, and follow-ups. |
 | [tool-expansion](pi/tool-expansion/README.md) | Expand or collapse individual tool outputs by clicking their headers in fullscreen mode. |
 
+## Mistral Vibe extensions
+
+| Extension | Summary |
+| --- | --- |
+| [vibe-dcp](vibe/vibe-dcp/README.md) | Run pi-dcp, unchanged, in Mistral Vibe. Needs a Vibe with context tools. |
+| [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, and a Python extension for Mistral Vibe. Needs a Vibe with Python extensions. |
+| [subagents](vibe/subagents/README.md) | Subagents in Herdr panes for Mistral Vibe. Needs a Vibe with Python extensions. |
+
 ## Themes and other tools
 
 - [monokai-vflo](pi/monokai-vflo/README.md) provides a Monokai theme and custom assistant layout for Pi, plus a Windows Terminal palette.
