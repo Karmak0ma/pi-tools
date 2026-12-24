@@ -41,6 +41,10 @@ The model sees them as `subagents__<name>`.
   session is saved in both cases and can be continued.
 - **The bottom line** of the parent shows how many subagents are at work or in the queue.
   The [sidebar](../sidebar/README.md) lists them.
+- **The call in the conversation** has a row for each task: its state, how full its context
+  is, its tool calls, tokens and time, and what it does now. It goes on after an `async`
+  call returned. A click shows the tasks in full. The answers are not there, as in the pi
+  extension: they are for the model. It needs a Vibe with cards.
 - **Esc in the parent** pauses the subagents it waits for, and theirs.
 - **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
   ends well is the result. What you ask in a pane after that is yours alone.

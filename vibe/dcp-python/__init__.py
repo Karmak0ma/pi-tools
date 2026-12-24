@@ -30,6 +30,11 @@ from vibe.extensions import (
 
 from . import dcp_engine as dcp
 
+try:
+    from . import cards
+except ImportError:
+    cards = None  # A Vibe from before cards shows the calls itself.
+
 
 class _Settings:
     """The user's changes to the defaults, in a JSON file."""
@@ -164,9 +169,20 @@ def extension(vibe: ExtensionAPI) -> None:
                 raise ToolError("The user did not allow this compression.")
             try:
                 with turn(session):
-                    return engine(session).call_tool(
+                    answer = engine(session).call_tool(
                         name, call.call_id, call.arguments, approved=asks
                     )
+                    # Only of a call that worked: Vibe shows best why one did not.
+                    if cards is not None:
+                        card = (
+                            cards.compressing(
+                                call.arguments, engine(session).take_receipt()
+                            )
+                            if name == "compress"
+                            else cards.searching(call.arguments)
+                        )
+                        session.ui.show_call(call.call_id, card)
+                    return answer
             except dcp.ToolError as error:
                 raise ToolError(str(error)) from error
 

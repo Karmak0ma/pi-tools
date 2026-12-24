@@ -70,6 +70,8 @@ Meant:
   `/dcp status` does not speak of Pi's compaction.
 - `/dcp debug` has no lines for generations, baselines, the API, the provider
   adapter or the join. These are Pi's machinery.
+- The receipt of a compression is drawn in the style `full` (`cards.py`), and a click opens
+  the summaries. A Vibe without cards shows it as text.
 - Settings that only steer Pi's UI do not exist: `receiptStyle`,
   `pruneNotificationType`. Settings that pi-dcp reads and never uses are also
   gone: `debug`, `compress.showCompression`, `compress.summaryBuffer`. A stored

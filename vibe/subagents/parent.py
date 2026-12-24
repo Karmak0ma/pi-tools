@@ -32,11 +32,17 @@ from .agents import Agent
 from .child import DEPTH_VARIABLE, FOLDER_VARIABLE, POLL_S, TASK_VARIABLE
 from .herdr import Herdr, HerdrError
 
+try:
+    from . import cards
+except ImportError:
+    cards = None  # A Vibe from before cards shows the calls itself.
+
 type State = Literal["queued", "running", "completed", "paused", "failed", "killed"]
 type Stop = Literal["pause", "kill"]
 
 MAX_AT_ONCE = 4
 _PANE_CHECK_S = 2.0
+_REDRAW_S = 1.0
 # How long a paused child may take to end its turn before it is killed.
 _PAUSE_S = 10.0
 # How long the Vibe of a closed pane may take to save its session and end.
@@ -72,6 +78,9 @@ class Task:
     # Whether the model has the result.
     delivered: bool = False
     started_at: float | None = None
+    ended_at: float | None = None
+    # The tool call that started it, whose card shows it.
+    call: str | None = None
 
     @property
     def ended(self) -> bool:
@@ -120,6 +129,15 @@ class Child:
         """Whether it got as far as a session that can be resumed."""
         return any(event["event"] == "working" for event in self.events())
 
+    @property
+    def progress(self) -> dict[str, Any]:
+        """What it said last of what it does, or nothing."""
+        try:
+            text = (self.folder / "progress.json").read_text(encoding="utf-8")
+            return json.loads(text)
+        except (OSError, ValueError):
+            return {}
+
     def save(self) -> None:
         facts = asdict(self)
         del facts["folder"]
@@ -154,12 +172,17 @@ class Team:
         self._work: dict[str, _Work] = {}
         self._children = _load_children(self._folder)
         self._tasks = {t.id: (c, t) for c in self._children for t in c.tasks}
+        # Calls whose cards follow their tasks.
+        self._drawn: set[str] = set()
 
     def resume(self) -> None:
         """Go on with what an earlier process left unfinished."""
         for child, task in self._sorted():
             if not task.ended:
                 self._begin(child, task)
+                if task.call is not None:
+                    calls = [each for each in self.all if each.call == task.call]
+                    self.show_card(task.call, calls)
         for batch in {task.batch for _, task in self._sorted()}:
             self._deliver(batch)
 
@@ -185,10 +208,43 @@ class Team:
         for child, task in running:
             task.state = "killed"
             task.text = "It was killed when the session closed. Its saved work remains."
+            task.ended_at = time.time()
             child.save()
+        for call in {task.call for _, task in running if task.call}:
+            self._draw(call, [task for task in self.all if task.call == call])
         await asyncio.gather(
             *(self._close(child) for child, _ in running), return_exceptions=True
         )
+
+    def show_as_card(self, call_id: str, tasks: Sequence[Task]) -> None:
+        """:meth:`show_card` for the call that started them: after a restart too."""
+        for task in tasks:
+            task.call = call_id
+            self._tasks[task.id][0].save()
+        self.show_card(call_id, tasks)
+
+    def show_card(self, call_id: str, tasks: Sequence[Task]) -> None:
+        """Show ``tasks`` for this tool call until they have ended, also when the call
+        itself ends before."""
+        if cards is None or call_id in self._drawn:
+            return
+        self._drawn.add(call_id)
+
+        async def follow() -> None:
+            while True:
+                self._draw(call_id, tasks)
+                if all(task.ended for task in tasks):
+                    self._drawn.discard(call_id)
+                    return
+                await asyncio.sleep(_REDRAW_S)
+
+        self._spawn(follow())
+
+    def _draw(self, call_id: str, tasks: Sequence[Task]) -> None:
+        if cards is None:
+            return
+        rows = [(self._tasks[task.id][0], task) for task in tasks]
+        self._session.ui.show_call(call_id, cards.card(rows))
 
     # What the tools do
 
@@ -500,7 +556,7 @@ class Team:
             await asyncio.sleep(POLL_S)
 
     def _end(self, child: Child, task: Task, state: State, text: str) -> None:
-        task.state, task.text = state, text
+        task.state, task.text, task.ended_at = state, text, time.time()
         child.save()
         self._work[task.id].ended.set()
         self._show()

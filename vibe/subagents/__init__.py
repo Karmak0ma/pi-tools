@@ -136,6 +136,7 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         batch = batch_of(call, session)
         team: Team = session.state["team"]
         tasks = [team.start(*each, batch) for each in checked]
+        team.show_as_card(call.call_id, tasks)
         answer = await finish(tasks, batch, bool(call.arguments.get("async")), session)
         return _undecided({folder for _, _, folder in checked}, session) + answer
 
@@ -144,6 +145,7 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         batch = batch_of(call, session)
         prompt = _prompt(call.arguments.get("task"))
         task = await team.follow_up(str(call.arguments.get("taskId")), prompt, batch)
+        team.show_as_card(call.call_id, [task])
         return await finish([task], batch, bool(call.arguments.get("async")), session)
 
     async def status(call: ToolInvocation, session: SessionContext) -> str:
@@ -158,6 +160,7 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         tasks = team.undelivered if ids is None else team.find(ids)
         if not tasks:
             return "No background results are due."
+        team.show_card(call.call_id, tasks)
         limit = min(float(call.arguments.get("timeoutSeconds") or _WAIT_S), _MAX_WAIT_S)
         await team.wait(tasks, limit)
         ended = [task for task in tasks if task.ended]

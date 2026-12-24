@@ -20,13 +20,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import compression, nudges, pruning, render, search, stats, view
+from . import compression, nudges, pruning, receipt_facts, render, search, stats, view
 from . import config as configs
 from . import state as states
 from .compression import Refusal, Snapshot, ToolError
 from .entry_log import EntryLog, Message, message_names
 from .jscompat import dumps
 from .prompts import SECTION, TOOL_RULES, guidance
+from .receipt_facts import Receipt
 from .units import History, build
 
 # Labels are four digits.
@@ -133,6 +134,7 @@ class Core:
         self.request: ContextRequest | None = None
         self.shown: Sequence[Message] = ()
         self._history: History | None = None
+        self._receipt: tuple[Receipt, str] | None = None
         self._search_index = search.IndexCache()
         # The first message of the conversation: another one is another beginning.
         self._root: str | None = None
@@ -639,7 +641,23 @@ class Core:
         )
         if notice:
             runtime.notices.append(notice)
+        used, window = self.usage()
+        facts = receipt_facts.build(operation, after, snapshot.history, used, window)
+        self._receipt = (facts, notice)
         return compression.result_text(snapshot, after, operation, notice)
+
+    def take_receipt(self) -> Receipt | None:
+        """The numbers of the last compression, for a host that shows them itself.
+
+        The text for the user, which says the same, is then not among the notices.
+        None when it was taken, and when the user wants no receipts.
+        """
+        found, self._receipt = self._receipt, None
+        if found is None or not found[1]:
+            return None
+        if found[1] in self.runtime.notices:
+            self.runtime.notices.remove(found[1])
+        return found[0]
 
     def search(self, params: Mapping[str, Any]) -> str:
         runtime = self.runtime

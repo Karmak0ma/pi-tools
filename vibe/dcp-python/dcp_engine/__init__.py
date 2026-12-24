@@ -21,6 +21,7 @@ from .prompts import (
     SEARCH_DESCRIPTION,
     SEARCH_SCHEMA,
 )
+from .receipt_facts import Receipt
 from .units import build
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "Dcp",
     "Entry",
     "EntryLog",
+    "Receipt",
     "SettingsStore",
     "ToolError",
     "ToolSpec",

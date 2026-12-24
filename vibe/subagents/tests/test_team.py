@@ -57,8 +57,11 @@ class _World:
         self.trust = "trusted"
         self.herdr = _Herdr()
         self.statuses: list[str | None] = []
+        self.cards: dict[str, Any] = {}
         self.session: Any = SimpleNamespace(
-            ui=SimpleNamespace(set_status=self.statuses.append),
+            ui=SimpleNamespace(
+                set_status=self.statuses.append, show_call=self.cards.__setitem__
+            ),
             session_id="parent",
             cwd=path,
             approval_policy="ask",
@@ -302,3 +305,33 @@ def test_a_list_of_tools_allows_only_those() -> None:
 
     assert all(_allowed(name, tools) for name in allowed)
     assert not any(_allowed(name, tools) for name in refused)
+
+
+def test_a_card_follows_its_tasks_over_a_restart(world: _World) -> None:
+    def shown() -> str:
+        card = world.cards["call"]
+        texts = [card.title, *(row.text for row in card.rows)]
+        spans = [text if isinstance(text, list) else [text] for text in texts]
+        lines = ["".join(getattr(s, "text", s) for s in line) for line in spans]
+        return "\n".join(lines)
+
+    async def story() -> None:
+        task = world.start("Look at it")
+        world.team.show_as_card("call", [task])
+        await asyncio.sleep(0.05)
+        assert "1 running" in shown() and "starting" in shown()
+
+        facts = {"task": task.id, "calls": 2, "doing": "bash ls", "context_tokens": 5}
+        facts |= {"context_window": 10, "input_tokens": 1500, "output_tokens": 20}
+        (world.child(task).folder / "progress.json").write_text(json.dumps(facts))
+        # A new process has nobody that made the call, but the tasks know it.
+        await world.team.stop()
+        world.cards.clear()
+        world.restarted()
+        await asyncio.sleep(0.05)
+        assert "bash ls" in shown() and "50%" in shown()
+
+        await world.team.kill_all()
+        assert "1 killed" in shown()
+
+    asyncio.run(story())

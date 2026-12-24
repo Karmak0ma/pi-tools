@@ -6,6 +6,7 @@ A subagent is a Vibe of its own in a pane. Its parent gave it a folder:
     prompt.txt     the task it was started with
     events.jsonl   what the parent must know: started, working, settled; exited is
                    written by the shell script that ran Vibe
+    progress.json  what it does right now, for the parent to show; not needed
     interrupt      there while the parent wants the turn stopped
 
 Files rather than a socket: they outlast a restart of either side.
@@ -57,6 +58,24 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
         with (folder / "events.jsonl").open("a", encoding="utf-8") as file:
             file.write(line)
 
+    def show(session: SessionContext, **facts: Any) -> None:
+        """Say what it does now. Not in the events: those decide how a task goes on."""
+        # A Vibe from before cards counts no tokens, and its parent shows none.
+        usage = getattr(session, "usage", None)
+        if usage is None:
+            return
+        progress = session.state.setdefault("progress", {"calls": 0})
+        progress |= facts | {
+            "task": task,
+            "context_tokens": usage.context_tokens,
+            "context_window": usage.context_window,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+        }
+        draft = folder / ".progress.json"
+        draft.write_text(json.dumps(progress), encoding="utf-8")
+        draft.replace(folder / "progress.json")
+
     @vibe.on("session_start")
     async def start(event: SessionStartEvent, session: SessionContext) -> None:
         if is_it(session):
@@ -77,6 +96,8 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
         if event.purpose == "agent" and not session.state.get("working"):
             session.state["working"] = True
             tell("working")
+        if event.purpose == "agent":
+            show(session)
         system = next((m for m in event.messages if m["role"] == "system"), None)
         if system is None or not child["instructions"]:
             return None
@@ -89,6 +110,9 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
     async def limit(event: ToolCallEvent, session: SessionContext) -> Block | None:
         # In every session here: a `vibe` the subagent starts must not do more.
         if child["tools"] is None or _allowed(event.name, child["tools"]):
+            if is_it(session):
+                calls = session.state.get("progress", {}).get("calls", 0) + 1
+                show(session, calls=calls, doing=_described(event))
             return None
         names = ", ".join(child["tools"])
         return Block(f"This subagent may not use {event.name}, only: {names}")
@@ -97,7 +121,17 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
     async def settled(event: TurnSettledEvent, session: SessionContext) -> None:
         if is_it(session):
             session.state["working"] = False
+            # First: the parent shows the numbers it finds when the task ends.
+            show(session)
             tell("settled", outcome=event.outcome, text=event.text, error=event.error)
+
+
+def _described(event: ToolCallEvent) -> str:
+    """A call in a few words, such as ``bash npm test``."""
+    name = event.name.rpartition(".")[2]
+    keys = ("command", "path", "file_path", "pattern", "query", "url")
+    what = next((event.arguments[key] for key in keys if event.arguments.get(key)), "")
+    return " ".join(f"{name} {what}".split())[:200]
 
 
 def _allowed(name: str, tools: list[str]) -> bool:
