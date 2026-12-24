@@ -40,14 +40,15 @@ The model sees them as `subagents__<name>`.
   10 s is killed. **Kill** closes the pane and those of all subagents below it. The
   session is saved in both cases and can be continued.
 - **The bottom line** of the parent shows how many subagents are at work or in the queue.
+  The [sidebar](../sidebar/README.md) lists them.
 - **Esc in the parent** pauses the subagents it waits for, and theirs.
 - **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
   ends well is the result. What you ask in a pane after that is yours alone.
 - **When you close the parent's session**, its running subagents are killed, with all
   below them. Paused ones keep their panes. After `vibe --resume` all can be continued.
 - **After a `/reload`, a crash, or when you close the parent's pane**, running subagents go on. The parent
-  picks them up at once after a `/reload`, and with its first turn after
-  `vibe --resume`.
+  picks them up at once after a `/reload` and when `vibe --resume` opens the session.
+  A result that came in the meantime then starts a turn.
 - **Continuing always opens a new pane** on the saved session, also when the old one is
   still open. What ran in the background in the old pane, such as a server, ends.
 

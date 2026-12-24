@@ -339,8 +339,7 @@ class Team:
             parts.append("result not delivered yet")
         if panes and child.pane and task is child.tasks[-1]:
             parts.append(f"pane {child.pane}")
-        first_line = task.prompt.strip().splitlines()[0]
-        return f"{' · '.join(parts)}: {first_line[:60]}"
+        return f"{' · '.join(parts)}: {_title(task)}"
 
     # One task, from the queue to its end
 
@@ -353,16 +352,24 @@ class Team:
         self._begin(child, task)
         return task
 
-    def _show_count(self) -> None:
+    def _show(self) -> None:
         """Say in the bottom line how many are at work: background ones are easy to
-        forget, and closing the session kills them."""
+        forget, and closing the session kills them. A sidebar can list them."""
         count = sum(not task.ended for _, task in self._tasks.values())
         text = f"{count} subagent{'s' if count > 1 else ''}" if count else None
         self._session.ui.set_status(text)
+        # Those this process has worked on: open ones first, then the newest.
+        tasks = [self._tasks[task_id] for task_id in reversed(self._work)]
+        # A Vibe older than ``session.shared`` has no sidebar either.
+        shared = getattr(self._session, "shared", {})
+        shared["subagents"] = [
+            {"agent": child.agent, "task": _title(task), "state": task.state}
+            for child, task in sorted(tasks, key=lambda each: each[1].ended)
+        ]
 
     def _begin(self, child: Child, task: Task) -> None:
         self._work[task.id] = _Work()
-        self._show_count()
+        self._show()
         self._spawn(self._run(child, task))
 
     async def _run(self, child: Child, task: Task) -> None:
@@ -373,6 +380,7 @@ class Team:
                 if task.state == "queued":
                     task.state, task.started_at = "running", time.time()
                     child.save()
+                    self._show()
                     await self._open(child, task)
                 state, text = await self._follow(child, task)
                 # One that came too late would stop the user's next turn there.
@@ -495,7 +503,7 @@ class Team:
         task.state, task.text = state, text
         child.save()
         self._work[task.id].ended.set()
-        self._show_count()
+        self._show()
         self._deliver(task.batch)
 
     # Results of background tasks
@@ -643,6 +651,10 @@ def _as_prompt(text: str) -> str:
 def _names(settings: dict[str, Any], name: str) -> list[str]:
     value = settings.get(name)
     return [str(each) for each in value] if isinstance(value, list) else []
+
+
+def _title(task: Task) -> str:
+    return task.prompt.strip().splitlines()[0][:60]
 
 
 def _number(task_id: str) -> int:

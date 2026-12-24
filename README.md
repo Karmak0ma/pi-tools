@@ -22,6 +22,7 @@ Extensions, themes, and configuration for the Pi coding agent and Herdr.
 | --- | --- |
 | [vibe-dcp](vibe/vibe-dcp/README.md) | Run pi-dcp, unchanged, in Mistral Vibe. Needs a Vibe with context tools. |
 | [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, and a Python extension for Mistral Vibe. Needs a Vibe with Python extensions. |
+| [sidebar](vibe/sidebar/README.md) | Model, context, plan limits, usage, todos, subagents and git diff beside the conversation. Needs a Vibe with Python extensions. |
 | [subagents](vibe/subagents/README.md) | Subagents in Herdr panes for Mistral Vibe. Needs a Vibe with Python extensions. |
 
 ## Themes and other tools
