@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from vibe.extensions import (
+    Block,
     Command,
     CommandResult,
     ContextEvent,
@@ -22,6 +23,7 @@ from vibe.extensions import (
     SessionContext,
     SessionStartEvent,
     Tool,
+    ToolCallEvent,
     ToolError,
     ToolInvocation,
 )
@@ -127,7 +129,24 @@ def extension(vibe: ExtensionAPI) -> None:
         )
         for notice in answer.notices:
             session.notify(notice)
+        session.state["manages"] = answer.manages
         return EditMessages(answer.edits, hold_compaction=answer.manages)
+
+    @vibe.on("tool_call")
+    def guard(event: ToolCallEvent, session: SessionContext) -> Block | None:
+        """Vibe's own tool to compact would take away what the blocks are made of.
+
+        ``hold_compaction`` only stops the automatic one. ``/compact`` stays: that is
+        the user's decision, not the model's.
+        """
+        name = event.name.rsplit(".", 1)[-1]
+        if name != "compact_context" or not session.state.get("manages"):
+            return None
+        return Block(
+            f"DCP manages the context of this session. Use {vibe.name}__compress on"
+            " the finished parts. If the user wants Vibe's own compaction of the whole"
+            " history, tell them to type /compact"
+        )
 
     def tool(name: str) -> Callable[[ToolInvocation, SessionContext], str]:
         def run(call: ToolInvocation, session: SessionContext) -> str:

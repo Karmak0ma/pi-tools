@@ -336,3 +336,40 @@ def test_subagents_in_panes(story: _Story) -> None:
     time.sleep(8)
     assert len(story.panes()) == 1
     assert story.children()[_sleeps(65)]["tasks"][0]["state"] == "running"
+
+
+@pytest.mark.timeout(300)
+def test_trust_never_holds_up_a_subagent(story: _Story, tmp_path: Path) -> None:
+    def git(*arguments: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        command = ["git", "-C", str(repository), *identity, *arguments]
+        subprocess.run(command, check=True, capture_output=True)
+
+    repository, worktree = tmp_path / "repository", tmp_path / "worktree"
+    undecided, declined = tmp_path / "undecided", tmp_path / "declined"
+    for folder in (repository, undecided, declined):
+        folder.mkdir()
+        (folder / "AGENTS.md").write_text(f"Rules of {folder.name}.\n")
+    (story.home / "trusted_folders.toml").write_text(
+        f'trusted = ["{repository}"]\nuntrusted = ["{declined}"]\n'
+    )
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "first")
+    git("worktree", "add", str(worktree))
+
+    story.vibe(f"--session-id {story.session} 'hello'")
+    story.asked("hello")
+    story.call(
+        "subagent",
+        tasks=[
+            {"agent": "explore", "task": f"say {folder.name}", "cwd": str(folder)}
+            for folder in (worktree, undecided, declined)
+        ],
+    )
+    answer = str(story.asked("Answer to: say declined", timeout=120)["messages"][-1])
+    assert "Answer to: say worktree" in answer and "Answer to: say undecided" in answer
+    assert f"has not decided whether to trust {undecided}." in answer
+    assert "Rules of repository." in str(story.given("say worktree"))
+    assert "Rules of" not in str(story.given("say undecided"))
+    assert "Rules of" not in str(story.given("say declined"))

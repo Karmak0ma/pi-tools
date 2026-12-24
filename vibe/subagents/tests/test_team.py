@@ -214,23 +214,17 @@ def test_what_cannot_be_continued(world: _World) -> None:
 
 
 def test_a_subagent_gets_the_parents_trust_and_model(world: _World) -> None:
-    """A question in a pane that nobody looks at would hold up the parent for ever."""
-
     async def story() -> None:
-        world.trust = "undecided"
-        with pytest.raises(Refused, match="has not decided"):
-            world.start("asks")
-        assert world.herdr.panes == set() and world.team.all == []
-
-        world.trust = "trusted"
         world.start("first")
         await _until(lambda: len(world.herdr.scripts) == 1)
-        # What the user said no to, the subagent must not turn into a yes.
-        world.trust = "untrusted"
+        # Without a yes from the user, the subagent must not turn it into one. It must
+        # not ask either: in a pane nobody looks at that holds up the parent for ever.
+        world.trust = "undecided"
         world.start("second")
         await _until(lambda: len(world.herdr.scripts) == 2)
         first, second = world.herdr.scripts
         assert " --trust " in first and " --trust " not in second
+        assert "VIBE_NO_TRUST_PROMPT=1" in second
         assert "--model=switched-to" in first
 
     asyncio.run(story())

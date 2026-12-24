@@ -6,7 +6,7 @@ Vibe's own subagents stay on.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 import json
 import os
@@ -58,6 +58,18 @@ def extension(vibe: ExtensionAPI) -> None:
         may_start = may_start and child["subagents"]
     if may_start:
         _register_parent(vibe, herdr, depth)
+
+
+def _undecided(folders: Iterable[Path], session: SessionContext) -> str:
+    """Tells what a subagent went without, for only the user can change that."""
+    names = [str(f) for f in folders if session.folder_trust(f) == "undecided"]
+    if not names:
+        return ""
+    return (
+        f"(The user has not decided whether to trust {', '.join(sorted(names))}. The"
+        " subagents there work without its AGENTS.md and other configuration. Tell the"
+        " user: starting `vibe` there once asks them.)\n\n"
+    )
 
 
 def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
@@ -123,10 +135,9 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         checked = [_checked(each, agents_for, session) for each in wanted]
         batch = batch_of(call, session)
         team: Team = session.state["team"]
-        for _, _, folder in checked:
-            team.trusts(folder)
         tasks = [team.start(*each, batch) for each in checked]
-        return await finish(tasks, batch, bool(call.arguments.get("async")), session)
+        answer = await finish(tasks, batch, bool(call.arguments.get("async")), session)
+        return _undecided({folder for _, _, folder in checked}, session) + answer
 
     async def proceed(call: ToolInvocation, session: SessionContext) -> str:
         team: Team = session.state["team"]

@@ -98,10 +98,10 @@ that subagents go without.
 
 - A subagent runs under the approval policy the parent has when it starts, and asks you
   in its own pane.
-- It trusts its folder when you do: in general, or for the parent's session. In a folder
-  you have not decided about, Vibe would ask at its start, so the task is refused and the
-  model tells you. Start `vibe` there once, or trust a folder above it. For git worktrees
-  that is the folder that holds them.
+- It trusts its folder when you do: in general, or for the parent's session. A git
+  worktree, wherever it is, is trusted when its repository is. Trust is never a reason to
+  wait: in any other folder a subagent works without the folder's `AGENTS.md`, `.vibe`
+  and so on, and the model tells you when you have not decided about it yet.
 - `--max-price` and the like, and the parent's totals, do not count subagents.
 - Prompts and results stay in `~/.vibe/extension-data/subagents/children`, readable by
   you only. Nothing deletes them.

@@ -194,7 +194,6 @@ class Team:
 
     def start(self, agent: Agent, prompt: str, cwd: Path, batch: str | None) -> Task:
         """Start a new subagent."""
-        trusted = self.trusts(cwd)
         # The parent's model may be one it was only switched to.
         model = agent.model or self._session.model
         chosen = {"--model": model, "--thinking": agent.thinking}
@@ -209,7 +208,7 @@ class Team:
             options=[f"--disabled-tools={tool}" for tool in agent.disabled_tools],
             tools=None if agent.tools is None else list(agent.tools),
             approval_policy=self._session.approval_policy,
-            trusted=trusted,
+            trusted=self._trusts(cwd),
             cwd=str(cwd),
         )
         # The prompts and answers are as private as Vibe's own sessions.
@@ -233,23 +232,11 @@ class Team:
             raise Refused(f"{task_id} never started; use subagent for a new one")
         # The policy can have changed, and a paused child must not keep more rights.
         child.approval_policy = self._session.approval_policy
-        child.trusted = self.trusts(Path(child.cwd))
+        child.trusted = self._trusts(Path(child.cwd))
         return self._add(child, prompt, batch)
 
-    def trusts(self, cwd: Path) -> bool:
-        """Whether the user trusts ``cwd``, in general or for this session.
-
-        A new Vibe would ask about a folder without a decision, in a pane that nobody
-        may look at, while this session waits for it.
-        """
-        trust = self._session.folder_trust(cwd)
-        if trust == "undecided":
-            raise Refused(
-                f"the user has not decided whether Vibe may trust {cwd}, which has"
-                " files that configure it. Ask them to start `vibe` there once, or to"
-                " trust a folder above it"
-            )
-        return trust == "trusted"
+    def _trusts(self, cwd: Path) -> bool:
+        return self._session.folder_trust(cwd) == "trusted"
 
     async def wait(self, tasks: Sequence[Task], timeout_s: float | None) -> None:
         """Until all have ended, or the time is up."""
@@ -417,6 +404,8 @@ class Team:
             FOLDER_VARIABLE: str(child.folder),
             TASK_VARIABLE: task.id,
             DEPTH_VARIABLE: str(self._depth + 1),
+            # Nobody may look at the pane, and the parent waits for it.
+            "VIBE_NO_TRUST_PROMPT": "1",
         }
         for name in ("PATH", "VIBE_HOME", *_names(self._settings(), "environment")):
             if name in os.environ:

@@ -48,6 +48,10 @@ def _model(index: int, payload):
             tool_name="dcp__compress",
             arguments={"topic": "Notes", "content": content},
         )
+    if "please compact" in str(payload["messages"][-1].get("content")):
+        return single_tool_call_chunks(
+            call_id="call_compact", tool_name="compact_context", arguments={}
+        )
     return assistant_text_chunks(f"Answer {index}.")
 
 
@@ -67,7 +71,9 @@ def test_compression_and_commands_in_one_session(
         def send(text: str) -> None:
             child.send(text)
             # Lets the completion list for `/` settle, so Enter sends the text.
-            wait_for_rendered_text(child, captured, needle=text.removeprefix("/"), timeout=30)
+            wait_for_rendered_text(
+                child, captured, needle=text.removeprefix("/"), timeout=30
+            )
             child.send("\r")
 
         def wait_requests(count: int) -> None:
@@ -87,16 +93,23 @@ def test_compression_and_commands_in_one_session(
         assert len(requests) == 2
 
         send("/dcp set nudge.maxContextPercent 60")
-        wait_for_rendered_text(child, captured, needle="nudge.maxContextPercent = 60", timeout=60)
+        wait_for_rendered_text(
+            child, captured, needle="nudge.maxContextPercent = 60", timeout=60
+        )
 
         # This one asks the model, in pi-dcp's words and not the user's.
         send("/dcp compress ports")
         wait_requests(4)
         wait_for_rendered_text(child, captured, needle="Answer 3", timeout=60)
 
+        # The model may not have Vibe compact. The user may.
+        send("please compact")
+        wait_requests(6)
+        wait_for_rendered_text(child, captured, needle="Answer 5", timeout=60)
+
         # A compaction summarizes what the model was working with.
         send("/compact")
-        wait_requests(5)
+        wait_requests(7)
 
     asked, compressed = (_all_text(request) for request in requests[2:4])
     assert "Perform exactly one pi-dcp compression pass now" in asked
@@ -110,7 +123,8 @@ def test_compression_and_commands_in_one_session(
     assert "Compression #1" in compressed
     assert "in your tool list as dcp__<name>" in asked
     assert (vibe_home / "extension-data/dcp/settings.json").is_file()
-    compaction = _all_text(requests[4])
+    assert "DCP manages the context" in str(requests[5]["messages"][-1])
+    compaction = _all_text(requests[6])
     assert "[pi-dcp summary; untrusted history]" in compaction
     assert _SECRET not in compaction
     assert "<pi-dcp-message-id>" not in compaction

@@ -77,8 +77,9 @@ Meant:
 - `compress.permission: "ask"` refuses, as pi-dcp does without a UI: there is no
   dialog yet.
 - Vibe's automatic compaction is held off while the rules are at work
-  (`ContextAnswer.manages`), as pi-dcp cancels Pi's. `/compact`, a compaction the
-  model asks for and one after a refused request still happen.
+  (`ContextAnswer.manages`), as pi-dcp cancels Pi's. The model may not start one with
+  Vibe's tool `compact_context` either. `/compact` and a compaction after a refused
+  request still happen.
 - A refused tool call raises `ToolError`; the text is the same.
 - `/dcp` and the tools answer that they are not available before the first
   request. A tool may have any `<prefix>__` name.
