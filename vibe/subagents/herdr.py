@@ -89,6 +89,15 @@ class Herdr:
             return error.code != "pane_not_found"
         return pane == f"{_id(pane)} {answer['pane']['terminal_id']}"
 
+    async def panes_in(self, folder: str) -> list[str]:
+        """Those whose shell is in ``folder``, a path without symbolic links."""
+        answer = await self._call("pane", "list")
+        return [
+            f"{pane['pane_id']} {pane['terminal_id']}"
+            for pane in answer["panes"]
+            if pane.get("cwd") == folder
+        ]
+
     async def close(self, pane: str) -> None:
         if not await self.exists(pane):
             return

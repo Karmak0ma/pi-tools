@@ -196,7 +196,9 @@ def _register_parent(
         except Refused as error:
             return CommandResult(str(error))
         text = await team.status(team.all, panes=True)
-        return CommandResult("\n".join([*problems, text or "No subagents yet."]))
+        lines = [*problems, *(text or "No subagents yet.").splitlines()]
+        # Vibe shows it as Markdown, which would join plain lines.
+        return CommandResult("\n".join(f"- {line}" for line in lines))
 
     def tool(
         name: str,

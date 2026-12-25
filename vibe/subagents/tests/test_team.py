@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import time
@@ -28,6 +29,7 @@ _AGENT = Agent("explore", "Reads", "Read.")
 class _Herdr:
     def __init__(self) -> None:
         self.panes: set[str] = set()
+        self.folders: dict[str, str] = {}
         self.scripts: list[str] = []
         self._count = 0
         self.answers, self.runs = asyncio.Event(), asyncio.Event()
@@ -37,6 +39,7 @@ class _Herdr:
     async def open(self, beside: list[str], cwd: str) -> str:
         self._count += 1
         self.panes.add(pane := f"p{self._count}")
+        self.folders[pane] = cwd
         # The pane is there before Herdr's answer is.
         await self.answers.wait()
         return pane
@@ -46,12 +49,17 @@ class _Herdr:
 
     async def run(self, pane: str, command: str) -> None:
         await self.runs.wait()
-        script = Path(command.removeprefix("sh "))
+        moves, _, runs = command.partition("; ")
+        self.folders[pane] = moves.removeprefix("cd ")
+        script = Path(runs.removeprefix("sh "))
         self.scripts.append(script.read_text())
         script.unlink()
 
     async def exists(self, pane: str) -> bool:
         return pane in self.panes
+
+    async def panes_in(self, folder: str) -> list[str]:
+        return [pane for pane in self.panes if self.folders[pane] == folder]
 
     async def close(self, pane: str) -> None:
         self.panes.discard(pane)
@@ -78,6 +86,7 @@ class _World:
                 set_status=self.statuses.append, show_call=self.cards.__setitem__
             ),
             session_id="parent",
+            shared={},
             interactive=True,
             cwd=path,
             approval_policy="ask",
@@ -87,11 +96,17 @@ class _World:
         )
         self.depth = 0
         self.woken: list[bool] = []
+        # Of a Vibe that tells whether a message arrived; None for an older one.
+        self.taken: list[Future[None]] | None = None
         self.team = self.restarted()
 
-    def send(self, text: str, wake: bool) -> None:
+    def send(self, text: str, wake: bool) -> Future[None] | None:
         self.sent.append(text)
         self.woken.append(wake)
+        if self.taken is None:
+            return None
+        self.taken.append(taken := Future())
+        return taken
 
     def restarted(self) -> Team:
         data = self.path / "data"
@@ -534,6 +549,90 @@ def test_a_stop_while_a_pane_opens(world: _World, held: str) -> None:
         world.settle(task)
         await _until(lambda: world.sent)
         assert "one is done" in world.sent[0]
+
+    asyncio.run(story())
+
+
+def test_a_result_counts_once_vibe_took_it(world: _World) -> None:
+    async def story() -> None:
+        world.taken = []
+        task = world.start("one")
+        await _until(lambda: world.herdr.scripts)
+        world.settle(task)
+        await _until(lambda: world.taken)
+        # On its way, for example until a compaction ends. Neither a call of
+        # subagent_wait nor the version after a reload may give it a second time.
+        assert not task.delivered and world.team.undelivered == []
+        await world.team.stop()
+        world.restarted()
+        [task] = world.team.find([task.id])
+        assert len(world.sent) == 1 and world.team.undelivered == []
+
+        # The session closes first. Its next process sends it again.
+        await world.team.kill_all()
+        world.taken[0].set_exception(RuntimeError("closed"))
+        assert not task.delivered
+        world.session.shared = {}
+        world.restarted()
+        assert len(world.sent) == 2 and "one is done" in world.sent[1]
+        world.taken[1].set_result(None)
+        world.session.shared = {}
+        world.restarted()
+        assert len(world.sent) == 2
+        assert all(each.delivered for each in world.team.all)
+
+    asyncio.run(story())
+
+
+def test_the_model_learns_what_an_interrupted_call_started(world: _World) -> None:
+    async def story() -> None:
+        world.taken = []
+        task = world.start("one", None)
+        await _until(lambda: task.state == "running")
+        world.team.pause_abandoned([task])
+        world.settle(task, "interrupted")
+        await _until(lambda: world.sent)
+        assert "The user interrupted the call" in world.sent[0]
+        assert "task-1 [explore] paused" in world.sent[0] and world.woken == [False]
+        assert not task.delivered
+        world.taken[0].set_result(None)
+        assert task.delivered
+
+    asyncio.run(story())
+
+
+def test_a_message_taken_during_a_reload_is_not_sent_again(world: _World) -> None:
+    async def story() -> None:
+        world.taken = []
+        task = world.start("one")
+        await _until(lambda: world.herdr.scripts)
+        world.settle(task)
+        await _until(lambda: world.taken)
+        await world.team.stop()
+        world.taken[0].set_result(None)
+        world.restarted()
+        assert len(world.sent) == 1 and world.team.all[0].delivered
+
+    asyncio.run(story())
+
+
+def test_a_pane_that_a_crash_left_without_its_id_is_closed(world: _World) -> None:
+    async def story() -> None:
+        world.herdr.answers.clear()
+        task = world.start("one")
+        await _until(lambda: world.herdr.panes)
+        # Gone before Herdr's answer came. A real crash also ends the split.
+        for job in asyncio.all_tasks() - {asyncio.current_task()}:
+            job.cancel()
+        await asyncio.sleep(0.01)
+        assert world.child(task).pane is None and world.herdr.panes == {"p1"}
+
+        world.herdr.answers.set()
+        world.restarted()
+        await _until(lambda: world.herdr.scripts)
+        assert world.herdr.panes == {"p2"}
+        # It moved on to the project, and does not pass for a lost one.
+        assert world.herdr.folders["p2"] == str(world.path)
 
     asyncio.run(story())
 

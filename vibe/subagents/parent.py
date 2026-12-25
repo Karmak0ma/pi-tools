@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 import json
@@ -64,6 +65,10 @@ _PREVIEW_CHARS = 12_000
 
 # In place of a batch: the model was told to get the result with subagent_wait.
 _ON_REQUEST = "subagent_wait"
+
+# In `session.shared`: the messages on their way by the task they are about. It is there
+# for a reload, whose new version must not send them again.
+_SENDING = "subagents.sending"
 
 _KEEP_PANES_OPEN = "keep_subagent_panes_open"
 _CLOSES_AFTER: dict[object, tuple[State, ...]] = {
@@ -128,6 +133,15 @@ class Child:
             return cls(folder=folder, **facts)
         except (OSError, ValueError, TypeError, KeyError):
             return None
+
+    @property
+    def doorstep(self) -> Path:
+        """Where its panes open, before they go to ``cwd``.
+
+        Nothing else is ever there. So a pane that is was left by a crash, which came
+        before its id was saved.
+        """
+        return self.folder.resolve() / "pane"
 
     def events(self) -> list[dict[str, Any]]:
         """What it told so far; see ``child.py``."""
@@ -201,6 +215,7 @@ class Team:
         self._work: dict[str, _Work] = {}
         self._children = _load_children(self._folder)
         self._tasks = {t.id: (c, t) for c in self._children for t in c.tasks}
+        self._sending: dict[str, Future[None]] = session.shared.setdefault(_SENDING, {})
         # Calls whose cards follow their tasks.
         self._drawn: set[str] = set()
 
@@ -212,6 +227,8 @@ class Team:
 
     def resume(self) -> None:
         """Go on with what an earlier process left unfinished."""
+        for taken in set(self._sending.values()):
+            self._watch(taken)
         for child, task in self._sorted():
             # The call that waited for it is gone. Older versions left killed ones
             # like this for ever; those are no news.
@@ -420,9 +437,8 @@ class Team:
         async def tell() -> None:
             for task in tasks:
                 await self._work[task.id].ended.wait()
-            text = "The user interrupted the call that waited for these subagents.\n\n"
-            if self._send(text + self.results(tasks), wake=False):
-                self._hand_over(tasks)
+            text = "The user interrupted the call that waited for these subagents."
+            self._send(text, tasks, wake=False)
 
         self._spawn(tell())
 
@@ -460,7 +476,11 @@ class Team:
 
     @property
     def undelivered(self) -> list[Task]:
-        return [task for task in self.all if task.batch and not task.delivered]
+        return [
+            task
+            for task in self.all
+            if task.batch and not task.delivered and task.id not in self._sending
+        ]
 
     def results(self, tasks: Sequence[Task]) -> str:
         parts = []
@@ -538,6 +558,7 @@ class Team:
                     if task.state == "running":
                         # Its pane may be about to run, and to delete, the script.
                         await self._close(child)
+                        await self._close_lost(child)
                     _write(child.folder / "prompt.txt", _as_prompt(task.prompt))
                     _write(script, self._script(child, task))
                     # Not sooner: without the script it would count as started.
@@ -574,13 +595,22 @@ class Team:
             raise
         await self._herdr.name(pane, f"{task.id} {child.agent}")
         run = shlex.quote(str(child.folder / "run.sh"))
-        await self._herdr.run(pane, f"sh {run}")
+        # The shell that is left when Vibe ends there belongs in the project.
+        await self._herdr.run(pane, f"cd {shlex.quote(child.cwd)}; sh {run}")
 
     async def _split(self, child: Child) -> str:
         siblings = [c.pane for c in self._children if c.pane]
-        child.pane = pane = await self._herdr.open(siblings, child.cwd)
+        child.doorstep.mkdir(exist_ok=True)
+        child.pane = pane = await self._herdr.open(siblings, str(child.doorstep))
         child.save()
         return pane
+
+    async def _close_lost(self, child: Child) -> None:
+        """Close what a crash left between a split and the save of its pane."""
+        # An empty pane too many is no reason not to start the task.
+        with suppress(HerdrError):
+            for pane in await self._herdr.panes_in(str(child.doorstep)):
+                await self._herdr.close(pane)
 
     def _script(self, child: Child, task: Task) -> str:
         """Starts Vibe, and reports when it is gone.
@@ -691,10 +721,9 @@ class Team:
             # A call of subagent_wait takes them, or comes back here when it ends.
             if not task.ended or (work is not None and work.waiters):
                 return
-        tasks = [task for task in tasks if not task.delivered]
-        text = f"Background subagents have ended.\n\n{self.results(tasks)}"
-        if tasks and self._send(text, wake=self.wakes):
-            self._hand_over(tasks)
+        tasks = [t for t in tasks if not t.delivered and t.id not in self._sending]
+        if tasks:
+            self._send("Background subagents have ended.", tasks, wake=self.wakes)
 
     def _hand_over(self, tasks: Iterable[Task]) -> None:
         for task in tasks:
@@ -702,12 +731,31 @@ class Team:
                 task.delivered = True
                 self._tasks[task.id][0].save()
 
-    def _send(self, text: str, *, wake: bool) -> bool:
+    def _send(self, news: str, tasks: Sequence[Task], *, wake: bool) -> None:
+        """Give the model the results; they count as delivered once it has them."""
         try:
-            self._session.send(text, wake=wake)
+            taken = self._session.send(f"{news}\n\n{self.results(tasks)}", wake=wake)
         except RuntimeError:
-            return False  # The session closed. It gets the results when it resumes.
-        return True
+            return  # The session closed. It gets the results when it resumes.
+        if taken is None:
+            # A Vibe from before it told whether a message arrived.
+            self._hand_over(tasks)
+            return
+        self._sending.update((task.id, taken) for task in tasks)
+        self._watch(taken)
+
+    def _watch(self, taken: Future[None]) -> None:
+        taken.add_done_callback(self._sent)
+
+    def _sent(self, taken: Future[None]) -> None:
+        """The model has a message now, or never gets it: the session closed first."""
+        if self._stopped == "reload":
+            return  # The new version watches it too.
+        about = [name for name, each in self._sending.items() if each is taken]
+        for name in about:
+            del self._sending[name]
+        if taken.exception() is None:
+            self._hand_over(self._tasks[name][1] for name in about)
 
     # Panes
 

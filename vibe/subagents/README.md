@@ -54,7 +54,10 @@ The model sees them as `subagents__<name>`.
 - **After a `/reload`, a crash, or when you close the parent's pane**, running subagents go on. The parent
   picks them up at once after a `/reload` and when `vibe --resume` opens the session.
   A result that came in the meantime then starts a turn, also that of a call that waited.
-  One that had not started yet starts again.
+  One that had not started yet starts again, and a pane that the crash left empty is closed.
+- **A result counts as delivered** once a turn or the history has it. One that Vibe still
+  held when the session closed is sent again after `vibe --resume`. This needs a Vibe whose
+  `session.send` tells it.
 - **A call that waits during a `/reload`** returns and says so, and the results arrive as a
   message. In `vibe -p` and in a subagent, which no message can wake, the answer tells the
   model to call `subagent_wait` instead. After a crash, those find the results in their

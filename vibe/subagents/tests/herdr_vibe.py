@@ -262,7 +262,9 @@ def test_subagents_in_panes(story: _Story) -> None:
     assert len(story.panes()) == 1
     story.say("/subagents")
     listed = f"task-4 [explore] paused · pane {story.panes()[0]}"
-    _until(lambda: listed in str(_herdr("pane", "read", story.pane)), listed)
+    # Each on a line of its own, which can wrap.
+    shown = lambda: " ".join(str(_herdr("pane", "read", story.pane)).split())  # noqa: E731
+    _until(lambda: f"• {listed}" in shown(), listed)
     story.call("subagent_continue", taskId="task-4", task=_writes("two.txt"))
     story.asked("task-5 [explore] completed", "may not use file_system.write_file")
     resumed = story.given(_writes("two.txt"))
