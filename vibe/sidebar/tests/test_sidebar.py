@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sidebar as package
 from sidebar import Paint, Sidebar, _limits, until
 from sidebar.diff import Changed, read_diff
 from sidebar.settings import Settings
@@ -46,23 +47,93 @@ def test_limits_show_what_is_left_and_until_when() -> None:
     assert until("1970-01-01T00:00:00Z", 1.0) == "reset pending"
 
 
+def _session(folder: Path, shown: list[Any], todos: list[Todo]) -> Any:
+    return SimpleNamespace(
+        cwd=folder,
+        model="medium",
+        thinking="high",
+        usage=SessionUsage(50_000, 100_000, 3000, 1000, 1_250_000),
+        plan_limits=(),
+        todos=todos,
+        shared={},
+        ui=SimpleNamespace(set_panel=lambda rows, title="": shown.append(rows)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_redraw_makes_rows_only_of_the_files_it_shows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = [Changed(f"src/{number:05}.py", 2, 1) for number in range(9_998)]
+    files += [Changed("raw.bin"), Changed("src/new.py", untracked=True)]
+    shown: list[Any] = []
+    looked_at: list[str] = []
+
+    def path(*parts: str) -> Path:
+        looked_at.extend(parts)
+        return Path(*parts)
+
+    async def read(folder: Path) -> list[Changed]:
+        return files
+
+    monkeypatch.setattr(package, "read_diff", read)
+    settings = Settings(tmp_path / "settings.json")
+    sidebar = Sidebar(_session(tmp_path, shown, []), settings)
+    try:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        monkeypatch.setattr(package, "Path", path)
+        sidebar.draw()
+        short, made = _lines(shown[-1]), len(looked_at)
+        sidebar.expanded = {"diff"}
+        sidebar.draw()
+        long = _lines(shown[-1])
+    finally:
+        await sidebar.stop()
+
+    assert "Diff 10000|+19996 -9998" in short
+    assert short[-2:] == ["00004.py src|+2 -1", "… 9995 more|"]
+    assert made == 5
+    assert long[-2:] == ["00099.py src|+2 -1", "… 9900 more|"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ends_during_a_read_is_read_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = 0
+    reading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def read(folder: Path) -> list[Changed]:
+        nonlocal reads
+        reads += 1
+        reading.set()
+        await go_on.wait()
+        return []
+
+    monkeypatch.setattr(package, "read_diff", read)
+    settings = Settings(tmp_path / "settings.json")
+    sidebar = Sidebar(_session(tmp_path, [], []), settings)
+    try:
+        await reading.wait()
+        sidebar.turn_settled()
+        go_on.set()
+        await asyncio.sleep(0.05)
+        assert reads == 2
+    finally:
+        await sidebar.stop()
+
+
 @pytest.mark.asyncio
 async def test_a_long_list_is_cut_until_a_click_and_finished_todos_go(
     tmp_path: Path,
 ) -> None:
     shown: list[Any] = []
-    session: Any = SimpleNamespace(
-        cwd=tmp_path,
-        model="medium",
-        thinking="high",
-        usage=SessionUsage(50_000, 100_000, 3000, 1000, 1_250_000),
-        plan_limits=(),
-        todos=[Todo("old", "completed")]
-        + [Todo(f"item {number}", "pending") for number in range(9)],
-        shared={},
-        ui=SimpleNamespace(set_panel=lambda rows, title="": shown.append(rows)),
+    todos = [Todo("old", "completed")]
+    todos += [Todo(f"item {number}", "pending") for number in range(9)]
+    sidebar = Sidebar(
+        _session(tmp_path, shown, todos), Settings(tmp_path / "settings.json")
     )
-    sidebar = Sidebar(session, Settings(tmp_path / "settings.json"))
     try:
         cut = _lines(shown[-1])
         [more] = [

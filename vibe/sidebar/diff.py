@@ -21,6 +21,20 @@ class Changed:
     untracked: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Diff:
+    """The changed files and their totals, which are the same for every redraw."""
+
+    files: Sequence[Changed] = ()
+    added: int = 0
+    removed: int = 0
+
+    @classmethod
+    def of(cls, files: Sequence[Changed]) -> Diff:
+        added = sum(file.added or 0 for file in files)
+        return cls(files, added, sum(file.removed or 0 for file in files))
+
+
 async def read_diff(folder: Path) -> Sequence[Changed] | None:
     """The changed files of the whole repository; None when git cannot tell."""
     # Without this option git may write its index, and then a git command that the

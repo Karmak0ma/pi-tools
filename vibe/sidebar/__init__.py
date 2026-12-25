@@ -30,7 +30,7 @@ from vibe.extensions import (
     TurnSettledEvent,
 )
 
-from .diff import Changed, read_diff
+from .diff import Diff, read_diff
 from .settings import PALETTES, Section, Settings
 
 # Vibe sends only a panel that changed, so most of these cost next to nothing.
@@ -128,7 +128,7 @@ class Sidebar:
         self._turns = 0
         # The turn after which an item of the plan was first seen finished.
         self._done: dict[str, int] = {}
-        self._diff: Sequence[Changed] | None = None
+        self._diff = Diff()
         self._diff_wanted = asyncio.Event()
         self.draw()
         self._tasks = [
@@ -153,8 +153,9 @@ class Sidebar:
     async def _keep_diff(self) -> None:
         while True:
             if self._shows("diff"):
-                self._diff = await read_diff(self.session.cwd)
+                # Before the read: a turn that ends during it changed more.
                 self._diff_wanted.clear()
+                self._diff = Diff.of(await read_diff(self.session.cwd) or ())
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._diff_wanted.wait(), _DIFF_S)
             else:
@@ -191,7 +192,12 @@ class Sidebar:
                 _subagents(session.shared.get("subagents", ()), paint),
                 paint,
             ),
-            "diff": self._cut("diff", _diff(self._diff or (), paint), paint),
+            "diff": self._cut(
+                "diff",
+                _diff(self._diff, self._limit("diff"), paint),
+                paint,
+                len(self._diff.files),
+            ),
         }
         rows: list[Row] = []
         for name, content in sections.items():
@@ -199,12 +205,20 @@ class Sidebar:
                 rows += ["", *content] if rows else content
         return rows
 
-    def _cut(self, section: Section, rows: list[Row], paint: Paint) -> list[Row]:
-        """The title and as many rows as the user wants, which a click changes."""
+    def _limit(self, section: Section) -> int:
+        return _LONG if section in self.expanded else _SHORT[section]
+
+    def _cut(
+        self, section: Section, rows: list[Row], paint: Paint, count: int | None = None
+    ) -> list[Row]:
+        """The title and as many rows as the user wants, which a click changes.
+
+        ``count`` is how many there are, if ``rows`` has only those to show.
+        """
         titled, listed = rows[:1], rows[1:]
         expanded = section in self.expanded
-        shown = listed[: _LONG if expanded else _SHORT[section]]
-        if left := len(listed) - len(shown):
+        shown = listed[: self._limit(section)]
+        if left := (len(listed) if count is None else count) - len(shown):
             shown.append(Line(paint(f"… {left} more", "muted")))
         if not expanded and not left:
             return rows
@@ -327,19 +341,22 @@ def _subagents(shared: Sequence[Mapping[str, Any]], paint: Paint) -> list[Row]:
     return rows
 
 
-def _diff(files: Sequence[Changed], paint: Paint) -> list[Row]:
-    if not files:
+def _diff(diff: Diff, limit: int, paint: Paint) -> list[Row]:
+    """The title and the first ``limit`` files: there can be thousands."""
+    if not diff.files:
         return []
 
     def counts(added: int, removed: int) -> list[Span]:
         return [paint(f"+{added}", "success"), paint(f" -{removed}", "error")]
 
-    total = counts(sum(f.added or 0 for f in files), sum(f.removed or 0 for f in files))
     title = paint.title("Diff")
     rows: list[Row] = [
-        Line([title.text, paint(f" {len(files)}", "muted")], right=total)
+        Line(
+            [title.text, paint(f" {len(diff.files)}", "muted")],
+            right=counts(diff.added, diff.removed),
+        )
     ]
-    for file in files:
+    for file in diff.files[:limit]:
         if file.untracked:
             right: Any = paint("new", "success")
         elif file.added is None or file.removed is None:
