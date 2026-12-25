@@ -100,8 +100,6 @@ Where vibe-dcp or pi-dcp behaves by chance or fails:
   reply stays. vibe-dcp forgets it for a turn, because it rebuilds its state from
   the messages up to the last reply.
 - An empty reply inside a compressed range is dropped. vibe-dcp fails the request.
-- A reply that is only a copied label is sent as it is. vibe-dcp empties it, and Vibe
-  refuses that together with all other edits.
 - Two active blocks that start at the same message (possible after `recompress`):
   the wider one is shown. pi-dcp orders them by their random ids.
 - `/dcp decompress` without a current label lists blocks in the order they were

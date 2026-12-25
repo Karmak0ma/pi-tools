@@ -164,6 +164,13 @@ test("labels the model imitates are not sent back to it", async () => {
   assert.ok(!(await vibe.user("go on")).some((text) => text.includes("m0099")));
 });
 
+test("a reply that is only a label stays, for Vibe refuses all edits with an empty one", async () => {
+  vibe.reply("<pi-dcp-message-id>m0099</pi-dcp-message-id>");
+  await vibe.user("go on");
+  assert.ok(vibe.edits.length > 0);
+  assert.ok(!vibe.edits.some((edit) => edit.type === "set_reply" && edit.text === ""));
+});
+
 test("the user's commands act on the session", async () => {
   const run = async (args: string) => (await vibe.session!.run(args)).text;
   await vibe.compress("m0002", "m0004");

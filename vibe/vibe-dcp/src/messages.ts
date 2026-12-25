@@ -120,7 +120,9 @@ function messageEdits(original: VibeMessage, before: PiMessage, after: PiMessage
     const edit: Edit = { type: "set_reply", index };
     // Against Vibe's text, not `before`, which has lost imitated labels already.
     const text = textOf(after);
-    if (text !== original.text) edit.text = text;
+    // A reply that is only a copied label stays: Vibe refuses to send an empty one,
+    // and with it all other edits.
+    if (text !== original.text && (text || calls(after).length)) edit.text = text;
     const earlier = new Map(calls(before).map((call) => [call.id, call.arguments]));
     const changed = calls(after).filter((call) => JSON.stringify(call.arguments) !== JSON.stringify(earlier.get(call.id)));
     // Vibe sends arguments as an object; pi-dcp may clear them to plain text.
