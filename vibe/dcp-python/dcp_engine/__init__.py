@@ -73,9 +73,14 @@ class Dcp(Core):
         names = message_names(messages)
         kept = [(m, n) for m, n in zip(converted, names, strict=True) if not m.empty]
         history = build([m for m, _ in kept], [n for _, n in kept])
+        entries = self.log.view(messages)
+        if self.request is not None:
+            # A host may have shown the log this request. Commands still act on the
+            # last one of the agent, also when the compaction fails.
+            self.log.show(self.shown)
         if history is None:
             return []
-        state = states.reconcile(states.reduce(self.log.view(messages)), history)
+        state = states.reconcile(states.reduce(entries), history)
         spans = states.spans(state, history)
         output = render.outgoing(history, state, spans, incoming, labels=False)
         return view.to_edits(messages, incoming, output)

@@ -43,12 +43,16 @@ class Python:
         self.session_id = "session-1"
         self.log_path = home / "session-1.jsonl"
         self.dcp: Dcp | None = None
+        # Vibe shows the log each request before it asks for edits. Another host
+        # may leave that to the engine.
+        self.shows_first = True
 
     def _engine(self) -> Dcp:
         if self.dcp is None:
+            self.log = EntryLog(self.log_path)
             self.dcp = Dcp(
                 session_id=self.session_id,
-                log=EntryLog(self.log_path),
+                log=self.log,
                 settings=self.settings,
                 stats_path=self.home / "stats.jsonl",
                 project="/work",
@@ -56,7 +60,10 @@ class Python:
         return self.dcp
 
     def transform(self, request: Mapping[str, Any]) -> dict[str, Any]:
-        answer = self._engine().transform(
+        engine = self._engine()
+        if self.shows_first:
+            self.log.show(request["messages"])
+        answer = engine.transform(
             ContextRequest(
                 messages=request["messages"],
                 turn_id=request["turn_id"],
@@ -67,6 +74,12 @@ class Python:
             )
         )
         return {"edits": answer.edits, "notices": answer.notices}
+
+    def compaction(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        engine = self._engine()
+        if self.shows_first:
+            self.log.show(messages)
+        return engine.project_for_compaction(messages)
 
     def call_tool(self, name: str, call_id: str, params: Mapping[str, Any]) -> str:
         try:
@@ -92,8 +105,60 @@ class Python:
         self.session_id, self.log_path, self.dcp = session_id, copy, None
 
 
+class Refused(ValueError):
+    """The host would refuse these edits, and with them all others."""
+
+
+def _check(messages: list[dict[str, Any]], edits: list[dict[str, Any]]) -> None:
+    """The rules of ``apply_context_edits`` in Vibe."""
+
+    def need(condition: object, why: str) -> None:
+        if not condition:
+            raise Refused(f"{why}: {edit}")
+
+    size = len(messages)
+    results = {n for n, m in enumerate(messages) if m["role"] == "tool"}
+    starts: set[int] = set()
+    covered: set[int] = set()
+    for edit in edits:
+        need(edit.get("text") or edit["type"] == "set_reply", "no text")
+        if edit["type"] == "replace":
+            need(0 <= edit["start"] < edit["end"] <= size, "no such range")
+            span = range(edit["start"], edit["end"])
+            need(covered.isdisjoint(span), "ranges overlap")
+            need(all(messages[n]["role"] != "system" for n in span), "system prompt")
+            need(results.isdisjoint((edit["start"], edit["end"])), "a call is split")
+            covered.update(span)
+            starts.add(edit["start"])
+    for edit in edits:
+        kind = edit["type"]
+        if kind == "replace":
+            continue
+        index = edit["index"]
+        if kind == "insert":
+            need(0 < index <= size, "no such place")
+            need(index not in covered or index in starts, "also replaced")
+            need(index not in results, "a call is split")
+            continue
+        need(0 <= index < size, "no such message")
+        need(index not in covered, "also replaced")
+        role = messages[index]["role"]
+        if kind == "append":
+            need(role != "assistant", "a reply")
+        elif kind == "set_tool_result":
+            need(role == "tool", "not a tool result")
+        else:
+            need(kind == "set_reply" and role == "assistant", "not a reply")
+            calls = {call["id"] for call in messages[index].get("tool_calls") or ()}
+            need(calls.issuperset(edit.get("arguments", {})), "no such call")
+            text = edit.get("text")
+            text = messages[index]["text"] if text is None else text
+            need(text or calls, "would be empty")
+
+
 def apply(messages: list[dict[str, Any]], edits: list[dict[str, Any]]) -> list[str]:
     """The edits applied as the host applies them, one string for each message."""
+    _check(messages, edits)
     texts: list[str | None] = []
     for message in messages:
         calls = message.get("tool_calls")

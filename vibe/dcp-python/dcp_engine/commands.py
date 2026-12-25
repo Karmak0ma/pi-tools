@@ -128,6 +128,11 @@ def _set(core: Core, key: str, raw: str) -> str:
         configs.apply(config, patch)
     except configs.SettingsError as error:
         return f"Not saved: {error}"
+    try:
+        # As the next start reads it.
+        configs.apply(configs.Config(), configs.merged(core.settings.load(), patch))
+    except configs.SettingsError as error:
+        return f"Not saved: correct {core.settings.location} first: {error}"
     core.settings.save(patch)
     core.session_start()
     return f"{key} = {dumps(value)}, saved to {core.settings.location}."
@@ -143,7 +148,13 @@ def _status(core: Core) -> str:
         f"{runtime.config.permission}; manual "
         f"{'on' if core.manual() else 'off'}; config "
         f"{location if runtime.configured else 'defaults'}; settings {location}."
+        f"{_problems(core)}"
     )
+
+
+def _problems(core: Core) -> str:
+    problems = core.runtime.config_problems
+    return f" Invalid settings left out: {'; '.join(problems)}." if problems else ""
 
 
 def _manual(core: Core, argument: str) -> str:
@@ -159,7 +170,7 @@ def _manual(core: Core, argument: str) -> str:
 
 def _reload(core: Core) -> str:
     core.session_start()
-    return "pi-dcp reloaded its settings and state."
+    return f"pi-dcp reloaded its settings and state.{_problems(core)}"
 
 
 def _compress(core: Core, focus: str) -> CommandAnswer:

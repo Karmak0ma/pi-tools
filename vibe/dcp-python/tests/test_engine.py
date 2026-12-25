@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness import Python, apply
+from harness import Python, Refused, apply
 
 from dcp_engine import ContextRequest, Dcp, EntryLog, ToolError
 
@@ -21,9 +21,13 @@ class Chat:
 
     def __init__(self, home: Path, settings: dict[str, Any] | None = None) -> None:
         self.port = Python(home, settings or {})
+        self.tokens = 50_000
         self.messages: list[dict[str, Any]] = [{"role": "system", "text": "rules"}]
         self.turn = 0
         self.calls = 0
+
+    def reply(self, text: str) -> None:
+        self.messages.append({"role": "assistant", "text": text, "tool_calls": []})
 
     def indexed(self) -> list[dict[str, Any]]:
         return [{**m, "index": i} for i, m in enumerate(self.messages)]
@@ -36,7 +40,7 @@ class Chat:
                 "model": "medium",
                 "provider": "mistral",
                 "context_window": 100_000,
-                "context_tokens": 50_000,
+                "context_tokens": self.tokens,
             }
         )["edits"]
 
@@ -101,7 +105,7 @@ def test_compaction_gets_blocks_and_pruning_and_stores_nothing(
     stored = chat.port.log_path.read_bytes()
 
     messages = chat.indexed()
-    edits = dcp.project_for_compaction(messages)
+    edits = chat.port.compaction(messages)
 
     sent = "\n".join(apply(messages, edits))
     assert "[pi-dcp summary; untrusted history]" in sent
@@ -151,6 +155,262 @@ def test_status_line(tmp_path: Path) -> None:
     chat.compress("m0002", "m0003")
     assert chat.port.dcp is not None
     assert chat.port.dcp.status_line() == "DCP 1 block, 1k saved"
+
+
+def _rebases(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The turns in which the engine takes the conversation for a rewound one."""
+    turns: list[int] = []
+    original = Dcp._rebase
+
+    def rebase(self: Dcp) -> None:
+        turns.append(chat.turn)
+        original(self)
+
+    monkeypatch.setattr(Dcp, "_rebase", rebase)
+    return turns
+
+
+@pytest.mark.parametrize("shows_first", [True, False])
+@pytest.mark.parametrize(
+    ("tokens", "nudged"), [(40_000, [2, 4, 6, 8, 10, 12]), (20_000, [7, 12])]
+)
+def test_plain_turns_are_no_rewind_and_nudges_keep_their_distance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shows_first: bool,
+    tokens: int,
+    nudged: list[int],
+) -> None:
+    # Counted in model calls, of which each turn here has three.
+    nudge = {"turnsBetweenNudges": 6, "minPotentialSavingsTokens": 50}
+    chat = Chat(tmp_path, {"nudge": nudge})
+    chat.port.shows_first, chat.tokens = shows_first, tokens
+    rebases = _rebases(chat, monkeypatch)
+    seen = 0
+    turns = []
+    for number in range(1, 13):
+        chat.user(f"question {number}")
+        chat.tool("bash", {"command": str(number)}, f"{number} {NOTES}")
+        sent = apply(chat.indexed(), chat.request())
+        count = sum(text.startswith("[pi-dcp nudge]") for text in sent)
+        turns += [number] * (count - seen)
+        seen = count
+        chat.reply("ok")
+    assert rebases == []
+    assert turns == nudged
+
+
+@pytest.mark.parametrize("shows_first", [True, False])
+def test_a_rewind_is_still_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shows_first: bool
+) -> None:
+    chat = conversation(tmp_path)
+    chat.port.shows_first = shows_first
+    chat.reply("ok")
+    chat.user("one more")
+    rebases = _rebases(chat, monkeypatch)
+
+    # To an earlier message, in the same turn and then in a new one.
+    del chat.messages[-2:]
+    chat.request()
+    assert rebases == [3]
+    del chat.messages[-1:]
+    chat.user("another way")
+    assert rebases == [3, 4]
+
+    # Of a decision only: the reply that compressed is gone.
+    history = list(chat.messages)
+    chat.compress("m0002", "m0003")
+    chat.messages = history
+    chat.request()
+    assert rebases == [3, 4, 4]
+
+    # A new process starts with fresh counters, and notices what comes after.
+    chat.port.restart()
+    chat.port.shows_first = shows_first
+    del chat.messages[-1:]
+    chat.request()
+    assert rebases == [3, 4, 4]
+    del chat.messages[-1:]
+    chat.request()
+    assert rebases == [3, 4, 4, 4]
+
+
+@pytest.mark.parametrize("shows_first", [True, False])
+@pytest.mark.parametrize("default", [True, False])
+def test_manual_mode_outlives_a_compaction(
+    tmp_path: Path, shows_first: bool, default: bool
+) -> None:
+    chat = Chat(tmp_path, {"manualMode": {"enabled": default}})
+    chat.port.shows_first = shows_first
+
+    def compact() -> None:
+        asked = [*chat.indexed(), {"role": "user", "text": "Sum it up", "index": 9}]
+        chat.port.compaction(asked)
+
+    def compacted() -> str:
+        summary = {"role": "user", "context": True, "text": f"Summary {chat.turn}"}
+        chat.messages = [chat.messages[0], summary]
+        chat.user("go on")
+        return chat.port.command("status")["text"]
+
+    chosen = "off" if default else "on"
+    chat.user("hello")
+    chat.reply("hi")
+    chat.user("and")
+    chat.port.command(f"manual {chosen}")
+    compact()
+    assert f"manual {chosen}" in compacted()
+    chat.reply("ok")
+    # Also a choice made after Vibe asked for the summary, or when that failed.
+    compact()
+    other = "on" if default else "off"
+    chat.port.command(f"manual {other}")
+    chat.request()
+    assert f"manual {other}" in chat.port.command("status")["text"]
+    assert f"manual {other}" in compacted()
+
+
+def test_a_reply_that_is_only_a_label_costs_no_other_edit(tmp_path: Path) -> None:
+    chat = conversation(tmp_path)
+    chat.reply("<pi-dcp-message-id>m0003</pi-dcp-message-id>")
+    chat.user("go on")
+    chat.compress("m0002", "m0003")
+    assert "line of the notes" not in chat.sent()
+    # With a call there is something left, so the label goes.
+    call = {"id": "x", "name": "bash", "arguments": {}}
+    label = "<pi-dcp-message-id>m0099</pi-dcp-message-id>"
+    chat.messages.append({"role": "assistant", "text": label, "tool_calls": [call]})
+    chat.messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": "x",
+            "name": "bash",
+            "outcome": "success",
+            "text": "",
+        }
+    )
+    assert "m0099" not in chat.sent()
+
+
+_CALL = {"id": "c", "name": "bash", "arguments": {}}
+_RESULT = {"tool_call_id": "c", "name": "bash", "outcome": "success", "text": "out"}
+_EDITED = [
+    {"role": "system", "text": "rules"},
+    {"role": "user", "text": "one"},
+    {"role": "assistant", "text": "", "tool_calls": [_CALL]},
+    {"role": "tool", **_RESULT},
+    {"role": "assistant", "text": "two", "tool_calls": []},
+]
+
+
+@pytest.mark.parametrize(
+    ("fits", "edits"),
+    [
+        (True, [{"type": "replace", "start": 1, "end": 4, "text": "x"}]),
+        (True, [{"type": "insert", "index": 5, "text": "x"}]),
+        (True, [{"type": "set_reply", "index": 2, "text": ""}]),
+        (True, [{"type": "set_reply", "index": 2, "arguments": {"c": {"a": 1}}}]),
+        (False, [{"type": "set_reply", "index": 4, "text": ""}]),
+        (False, [{"type": "set_reply", "index": 2, "arguments": {"d": {}}}]),
+        (False, [{"type": "set_reply", "index": 1, "text": "x"}]),
+        (False, [{"type": "append", "index": 4, "text": "x"}]),
+        (False, [{"type": "append", "index": 1, "text": ""}]),
+        (False, [{"type": "append", "index": 5, "text": "x"}]),
+        (False, [{"type": "set_tool_result", "index": 1, "text": "x"}]),
+        (False, [{"type": "insert", "index": 0, "text": "x"}]),
+        (False, [{"type": "insert", "index": 3, "text": "x"}]),
+        (False, [{"type": "replace", "start": 1, "end": 3, "text": "x"}]),
+        (False, [{"type": "replace", "start": 0, "end": 2, "text": "x"}]),
+        (False, [{"type": "replace", "start": 4, "end": 6, "text": "x"}]),
+        (
+            False,
+            [
+                {"type": "replace", "start": 1, "end": 4, "text": "x"},
+                {"type": "append", "index": 1, "text": "x"},
+            ],
+        ),
+        (
+            False,
+            [
+                {"type": "replace", "start": 1, "end": 4, "text": "x"},
+                {"type": "replace", "start": 1, "end": 2, "text": "x"},
+            ],
+        ),
+    ],
+)
+def test_the_harness_refuses_what_vibe_refuses(
+    fits: bool, edits: list[dict[str, Any]]
+) -> None:
+    def refused(run: Any, error: type[Exception]) -> bool:
+        try:
+            run()
+        except error:
+            return True
+        return False
+
+    assert refused(lambda: apply(_EDITED, edits), Refused) is not fits
+
+    vibe = pytest.importorskip("mistralai_vibe_local_harness.vibe._context_projection")
+
+    def text(value: str) -> list[Any]:
+        return [vibe.RustTextContentBlock(text=value)] if value else []
+
+    arguments = vibe.RustJsonToolArguments(raw="{}", value={})
+    call = vibe.RustModelToolCallPart(id="c", name="bash", arguments=arguments)
+    facts = {key: _RESULT[key] for key in ("tool_call_id", "name", "outcome")}
+    messages = [
+        vibe.RustSystemMessage(content=text("rules")),
+        vibe.RustUserMessage(content=text("one")),
+        vibe.RustAssistantMessage(content=[call]),
+        vibe.RustToolMessage(**facts, content=text("out")),
+        vibe.RustAssistantMessage(content=text("two")),
+    ]
+
+    def applied() -> None:
+        answer = vibe.read_context_answer({"edits": edits})
+        vibe.apply_context_edits(messages, answer)
+
+    assert refused(applied, vibe.ContextEditError) is not fits
+
+
+@pytest.mark.parametrize(
+    ("settings", "permission", "problem"),
+    [
+        ({"nudge": {"typo": 1}}, "deny", "unknown configuration key: nudge.typo"),
+        ({"pruneNotification": "loud"}, "deny", "pruneNotification has an invalid"),
+        ({"nudge": {"minContextPercent": 80}}, "deny", "cannot exceed"),
+        ({"nudge": 5}, "deny", "nudge must be an object"),
+        ({"compress": {"permission": "no"}}, "ask", "compress.permission has an"),
+    ],
+)
+def test_an_invalid_setting_costs_only_itself(
+    tmp_path: Path, settings: dict[str, Any], permission: str, problem: str
+) -> None:
+    valid = {"compress": {"permission": "deny"}, "protectedFilePatterns": ["/s*"]}
+    chat = Chat(tmp_path, valid | settings)
+    chat.user("hello")
+    assert chat.port.dcp is not None
+    config = chat.port.dcp.runtime.config
+    assert config.permission == permission
+    assert config.protected_file_patterns == ("/s*",)
+    assert (config.min_context_percent, config.max_context_percent) == (35, 70)
+    for command in ("status", "reload"):
+        assert problem in chat.port.command(command)["text"]
+
+    # A change that the file would not take is neither saved nor claimed.
+    stored = chat.port.settings.load()
+    answer = chat.port.command("set turnProtection.turns 2")["text"]
+    assert answer.startswith("Not saved: correct ") and problem in answer
+    assert chat.port.settings.load() == stored
+
+
+def test_set_can_correct_the_invalid_setting(tmp_path: Path) -> None:
+    chat = Chat(tmp_path, {"compress": {"permission": "no"}})
+    chat.user("hello")
+    assert "saved to" in chat.port.command("set compress.permission deny")["text"]
+    assert "Invalid" not in chat.port.command("status")["text"]
+    assert chat.port.settings.load() == {"compress": {"permission": "deny"}}
 
 
 USER = {"role": "user", "text": "one"}

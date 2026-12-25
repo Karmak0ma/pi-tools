@@ -29,6 +29,7 @@ from vibe.extensions import (
 )
 
 from . import dcp_engine as dcp
+from .dcp_engine import config as configs
 
 try:
     from . import cards
@@ -52,10 +53,15 @@ class _Settings:
 
     def problem(self) -> str | None:
         try:
-            self._read()
+            _, problems = configs.read(self._read())
         except ValueError as error:
             return f"dcp uses its default settings: {error}"
-        return None
+        if not problems:
+            return None
+        return (
+            f"dcp left out invalid settings in {self._path}, the others apply:"
+            f" {'; '.join(problems)}"
+        )
 
     def _read(self) -> Mapping[str, Any]:
         try:
@@ -70,21 +76,12 @@ class _Settings:
 
     def save(self, patch: Mapping[str, Any]) -> None:
         # Not `load`: a save over a broken file would lose what the user wrote.
-        document = _merged(self._read(), patch)
+        document = configs.merged(self._read(), patch)
         self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Another session may read it now, and must not find half a file.
         temporary = self._path.with_suffix(f".{os.getpid()}.tmp")
         temporary.write_text(json.dumps(document, indent=2) + "\n", "utf-8")
         temporary.replace(self._path)
-
-
-def _merged(base: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
-    result = dict(base)
-    for key, value in patch.items():
-        old = result.get(key)
-        both = isinstance(old, Mapping) and isinstance(value, Mapping)
-        result[key] = _merged(old, value) if both else value
-    return result
 
 
 def extension(vibe: ExtensionAPI) -> None:

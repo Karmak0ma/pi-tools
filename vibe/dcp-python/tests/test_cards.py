@@ -21,6 +21,18 @@ from dcp_extension import cards  # noqa: E402
 from dcp_extension.dcp_engine import Receipt  # noqa: E402
 from vibe.extensions import Line, Span  # noqa: E402
 
+
+def test_the_user_hears_of_an_invalid_setting(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    settings = sys.modules["dcp_extension"]._Settings(path)
+    assert settings.problem() is None
+    path.write_text('{"compress": {"permission": "deny"}, "nudge": {"typo": 1}}')
+    problem = settings.problem()
+    assert "nudge.typo" in problem and str(path) in problem
+    path.write_text("not JSON")
+    assert "default settings" in settings.problem()
+
+
 _CALL = {
     "topic": "Work",
     "content": [{"startId": "m0001", "endId": "m0004", "summary": "It is done."}],

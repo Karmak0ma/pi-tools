@@ -195,8 +195,9 @@ def _message_edits(original: Message, before: Msg, after: Msg) -> list[dict[str,
     text = after.text
     if after.role == "assistant":
         edit: dict[str, Any] = {"type": "set_reply", "index": index}
-        # Against the host's text: `before` has lost imitated labels already.
-        if text != raw:
+        # Against the host's text: `before` has lost imitated labels already. A reply
+        # that was only a label keeps it: a host refuses to send an empty one.
+        if text != raw and (text or after.calls):
             edit["text"] = text
         earlier = {call.id: dumps(call.args) for call in before.calls}
         changed = {

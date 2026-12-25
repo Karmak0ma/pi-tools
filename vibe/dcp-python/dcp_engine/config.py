@@ -8,7 +8,7 @@ Settings that only steer Pi's terminal UI are not here; see the README.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
@@ -193,12 +193,17 @@ _SECTIONS = {
 
 def _walk(
     patch: Mapping[str, object], prefix: str, changes: dict[str, Any]
-) -> dict[str, Any]:
+) -> Iterator[str]:
+    """Put what is valid into ``changes``, and tell what is not."""
     for key, value in patch.items():
         name = f"{prefix}{key}"
         setting = _BY_NAME.get(name)
         if setting is not None:
-            changes[setting.attribute] = setting.check(value, name)
+            try:
+                changes[setting.attribute] = setting.check(value, name)
+            except SettingsError as error:
+                yield str(error)
+                continue
             # A percentage here is the same choice as the nudge's percentage.
             if name in ("compress.maxContextLimit", "compress.minContextLimit"):
                 if isinstance(value, str):
@@ -206,38 +211,78 @@ def _walk(
                     changes[f"{which}_context_percent"] = int(value[:-1])
         elif name in _SECTIONS:
             if not isinstance(value, Mapping):
-                raise SettingsError(f"{name} must be an object")
-            _walk(cast("Mapping[str, object]", value), f"{name}.", changes)
+                yield f"{name} must be an object"
+                continue
+            yield from _walk(cast("Mapping[str, object]", value), f"{name}.", changes)
         elif prefix == "nudge." and key != "type":
-            raise SettingsError(f"unknown configuration key: {name}")
-    return changes
+            yield f"unknown configuration key: {name}"
+
+
+def _conflicts(config: Config) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """Settings that do not fit together: why, and their attributes."""
+    low, high = config.min_context_limit, config.max_context_limit
+    if type(low) is type(high) and int(str(low).rstrip("%")) > int(
+        str(high).rstrip("%")
+    ):
+        yield (
+            "minContextLimit cannot exceed maxContextLimit",
+            ("min_context_limit", "max_context_limit"),
+        )
+    percentages = (
+        "min_context_percent",
+        "max_context_percent",
+        "critical_context_percent",
+    )
+    if config.min_context_percent > config.max_context_percent:
+        why = "nudge.minContextPercent cannot exceed nudge.maxContextPercent"
+        yield why, percentages
+    if config.max_context_percent >= config.critical_context_percent:
+        why = "nudge.maxContextPercent must be below nudge.criticalContextPercent"
+        yield why, percentages
 
 
 def apply(config: Config, patch: Mapping[str, object]) -> Config:
     """``config`` with the nested ``patch`` over it. All of the patch, or an error."""
-    result = replace(config, **_walk(patch, "", {}))
-    low, high = result.min_context_limit, result.max_context_limit
-    if type(low) is type(high) and int(str(low).rstrip("%")) > int(
-        str(high).rstrip("%")
-    ):
-        raise SettingsError("minContextLimit cannot exceed maxContextLimit")
-    if result.min_context_percent > result.max_context_percent:
-        raise SettingsError(
-            "nudge.minContextPercent cannot exceed nudge.maxContextPercent"
-        )
-    if result.max_context_percent >= result.critical_context_percent:
-        raise SettingsError(
-            "nudge.maxContextPercent must be below nudge.criticalContextPercent"
-        )
+    changes: dict[str, Any] = {}
+    for problem in _walk(patch, "", changes):
+        raise SettingsError(problem)
+    result = replace(config, **changes)
+    for problem, _ in _conflicts(result):
+        raise SettingsError(problem)
     return result
 
 
+def read(patch: Mapping[str, object]) -> tuple[Config, list[str]]:
+    """The settings in use, and what is wrong with those that are left out.
+
+    The valid ones stay: one of them can be there to forbid something.
+    """
+    changes: dict[str, Any] = {}
+    problems = list(_walk(patch, "", changes))
+    section = patch.get("compress")
+    if isinstance(section, Mapping) and "permission" in section:
+        # Whatever it was meant to be, it was not the default, which allows all.
+        changes.setdefault("permission", "ask")
+    config = defaults = Config()
+    config = replace(config, **changes)
+    for problem, attributes in _conflicts(config):
+        problems.append(problem)
+        config = replace(config, **{a: getattr(defaults, a) for a in attributes})
+    return config, problems
+
+
 def load(patch: Mapping[str, object]) -> Config:
-    """The settings in use. A stored patch that does not pass is left out whole."""
-    try:
-        return apply(Config(), patch)
-    except SettingsError:
-        return Config()
+    return read(patch)[0]
+
+
+def merged(base: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+    """The nested ``patch`` over the nested ``base``."""
+    result = dict(base)
+    for key, value in patch.items():
+        old = result.get(key)
+        both = isinstance(old, Mapping) and isinstance(value, Mapping)
+        result[key] = merged(old, value) if both else value
+    return result
 
 
 def listed(config: Config) -> list[tuple[str, object]]:

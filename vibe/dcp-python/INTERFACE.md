@@ -55,7 +55,8 @@ COMMANDS: list[tuple[str, str, str]]   # subcommand, argument hint, description
 - When `asks_before(name)`, ask the user first and pass their yes as `approved`. Without
   it the call is refused.
 - `call_tool` raises `ToolError(str)` for a refused call; the text goes to the model.
-- `transform` calls `log.show(request.messages)` itself.
+- `transform` calls `log.show(request.messages)` itself. The host may do so before, for
+  `project_for_compaction` too: the engine keeps its own record of what it saw last.
 - A new `Dcp` over the same log must continue exactly where the last one stopped
   (same edits for the same messages): restart, resume and fork depend on it.
 - `project_for_compaction` returns only the edits that put blocks and pruned
@@ -69,4 +70,5 @@ success|failure`. Tools may be named `compress` or `<prefix>__compress`.
 Edits (indexes refer to the request's messages; all or nothing):
 `{type: replace, start, end (exclusive), text}`, `{type: insert, index, text}`,
 `{type: append, index, text}` (not on assistant), `{type: set_tool_result, index,
-text}`, `{type: set_reply, index, text?, arguments?: {call_id: object}}`.
+text}`, `{type: set_reply, index, text?, arguments?: {call_id: object}}`. None leaves a
+reply without text and without calls.

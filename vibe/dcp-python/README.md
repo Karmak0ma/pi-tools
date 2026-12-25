@@ -88,6 +88,11 @@ Meant:
 - `project` of `Dcp` is the folder that protected file patterns resolve against.
 - `/dcp status` names the settings store as the configuration when it holds
   anything.
+- An invalid setting is left out alone, and percentages that do not fit together fall
+  back to their defaults. pi-dcp ignores the whole file. An invalid
+  `compress.permission` counts as `ask`. Vibe says so when the session starts, and so do
+  `/dcp status` and `/dcp reload`. `/dcp set` does not save into a file that would still
+  be invalid. A file that is not JSON gives the defaults, also with a notice.
 
 Where vibe-dcp or pi-dcp behaves by chance or fails:
 
@@ -95,6 +100,8 @@ Where vibe-dcp or pi-dcp behaves by chance or fails:
   reply stays. vibe-dcp forgets it for a turn, because it rebuilds its state from
   the messages up to the last reply.
 - An empty reply inside a compressed range is dropped. vibe-dcp fails the request.
+- A reply that is only a copied label is sent as it is. vibe-dcp empties it, and Vibe
+  refuses that together with all other edits.
 - Two active blocks that start at the same message (possible after `recompress`):
   the wider one is shown. pi-dcp orders them by their random ids.
 - `/dcp decompress` without a current label lists blocks in the order they were

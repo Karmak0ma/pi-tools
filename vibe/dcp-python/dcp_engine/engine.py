@@ -82,6 +82,8 @@ class Runtime:
     config: configs.Config = field(default_factory=configs.Config)
     # Whether a settings layer was in use when the settings were read.
     configured: bool = False
+    # What is wrong with the settings that were left out.
+    config_problems: list[str] = field(default_factory=list[str])
     valid: bool = True
     # None while the labels of the last request are valid; else why not.
     unready: str | None = "extension_disabled"
@@ -138,6 +140,11 @@ class Core:
         self._search_index = search.IndexCache()
         # The first message of the conversation: another one is another beginning.
         self._root: str | None = None
+        # What of the conversation and the entries this engine saw last, and the
+        # user's manual mode then. The log cannot tell: a host may show it the next
+        # request before this engine gets that request.
+        self._known: set[str] = set()
+        self._manual: bool | None = None
 
     # The request.
 
@@ -154,7 +161,7 @@ class Core:
             # The host compacted the conversation: the blocks went with the
             # messages, but manual mode is the user's choice and stays.
             if self.request is not None:
-                manual_before = self.manual()
+                manual_before = self._is_manual(self._manual)
             self._root = root
             self._open(request)
         earlier = self.request
@@ -196,15 +203,15 @@ class Core:
         self.log.show(messages)
         self.shown = messages
         self._history = None
+        entries = self.log.entries()
+        self._known = {*self.log.names, *(entry.data["id"] for entry in entries)}
+        self._manual = states.reduce(entries).manual
 
     def _show_and_rebase(self, messages: Sequence[Message]) -> None:
-        before = self._present()
+        before = self._known
         self._show(messages)
-        if not before <= self._present():
+        if not before <= self._known:
             self._rebase()
-
-    def _present(self) -> set[str]:
-        return {*self.log.names, *(entry.data["id"] for entry in self.log.entries())}
 
     # What is known about the shown conversation.
 
@@ -228,12 +235,10 @@ class Core:
 
     def manual(self) -> bool:
         """The user's ``/dcp manual`` choice, else the setting."""
-        return self._is_manual(self.state())
+        return self._is_manual(self.state().manual)
 
-    def _is_manual(self, state: states.State) -> bool:
-        if state.manual is None:
-            return self.runtime.config.manual_mode_enabled
-        return state.manual
+    def _is_manual(self, choice: bool | None) -> bool:
+        return self.runtime.config.manual_mode_enabled if choice is None else choice
 
     def model_enabled(self) -> bool:
         config = self.runtime.config
@@ -278,6 +283,7 @@ class Core:
         # decision is then dropped, as under vibe-dcp.
         if call_id is not None or self.log.names:
             self.log.append(data, call_id=call_id)
+            self._known.add(entry_id)
         at = datetime.now(UTC).timestamp()
         self.ledger.record(entry_id, self.session_id, at, operation)
 
@@ -296,7 +302,7 @@ class Core:
         runtime.fallback = runtime.fallback_notice = None
         runtime.requests, runtime.raw_requests, runtime.last_raw = 0, {}, None
         patch = self.settings.load()
-        runtime.config = configs.load(patch)
+        runtime.config, runtime.config_problems = configs.read(patch)
         runtime.configured = bool(patch)
         entries = self.log.entries()
         # Statistics that a crash, or a removed ledger, lost.
@@ -389,7 +395,7 @@ class Core:
             ]
         )
         if (
-            not (self._is_manual(state) and not config.automatic_strategies)
+            not (self._is_manual(state.manual) and not config.automatic_strategies)
             and suffix != runtime.settled_suffix
         ):
             decisions = pruning.settle(history, state, config, self.project)
@@ -427,7 +433,7 @@ class Core:
         allowed = (
             runtime.unready is None
             and runtime.config.permission != "deny"
-            and not self._is_manual(state)
+            and not self._is_manual(state.manual)
         )
         if not evaluation.band or not allowed:
             return
@@ -728,6 +734,7 @@ class Core:
         operation = {"type": "manual.changed", "enabled": enabled}
         # No key: each command counts, also one that repeats an earlier one.
         self.append(operation)
+        self._manual = enabled
         self.runtime.generation += 1
         self.runtime.snapshot = None
 

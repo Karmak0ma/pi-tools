@@ -111,6 +111,20 @@ def normalise(value: Any, paths: tuple[str, ...]) -> Any:
     return value
 
 
+def _without_empty_replies(
+    messages: list[dict[str, Any]], edits: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The original empties a reply that is only a copied label, and Vibe then
+    refuses all its edits. The port leaves such a reply as it is."""
+    return [
+        edit
+        for edit in edits
+        if edit["type"] != "set_reply"
+        or edit.get("text") != ""
+        or messages[edit["index"]].get("tool_calls")
+    ]
+
+
 class Unordered(Exception):
     """Two active blocks start at the same unit: the original orders them by
     their random ids, so there is nothing fixed to compare with."""
@@ -198,6 +212,7 @@ class Both:
         self.trace.append(
             f"request turn={self.turn} tokens={self.tokens} n={len(messages)}"
         )
+        original["edits"] = _without_empty_replies(messages, original["edits"])
         self._same(original["edits"], port["edits"], "the edits")
         self._same(original["notices"], port["notices"], "the notices")
         self.edits = original["edits"]
@@ -1138,6 +1153,7 @@ _reached: Counter[str] = Counter()
 def test_random_conversation(node: Node, tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
     chat = Both(node, tmp_path, _settings(rng))
+    chat.port.shows_first = bool(seed % 2)
     history: list[list[dict[str, Any]]] = []
     chat.user("start")
     try:
