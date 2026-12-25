@@ -49,18 +49,24 @@ The model sees them as `subagents__<name>`.
 - **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
   ends well is the result. What you ask in a pane after that is yours alone.
 - **When you close the parent's session**, its running subagents are killed, with all
-  below them. Paused ones keep their panes. After `vibe --resume` all can be continued.
+  below them. Paused ones keep their panes. After `vibe --resume` the model is told once
+  which were killed, and all can be continued.
 - **After a `/reload`, a crash, or when you close the parent's pane**, running subagents go on. The parent
   picks them up at once after a `/reload` and when `vibe --resume` opens the session.
-  A result that came in the meantime then starts a turn.
+  A result that came in the meantime then starts a turn, also that of a call that waited.
+  One that had not started yet starts again.
+- **A call that waits during a `/reload`** returns and says so, and the results arrive as a
+  message. In `vibe -p` and in a subagent, which no message can wake, the answer tells the
+  model to call `subagent_wait` instead. After a crash, those find the results in their
+  history at the next turn.
 - **Continuing always opens a new pane** on the saved session, also when the old one is
   still open. What ran in the background in the old pane, such as a server, ends.
 
 ## Agents
 
 `explore` may only use the tools to read, search and look things up, and a shell, with
-which it is only told not to change anything. `build` can do everything, and may start
-subagents. Others are Markdown files:
+which it is only told not to change anything. `build` can do everything that the session
+which starts it can, and may start subagents. Others are Markdown files:
 
 - yours in `~/.vibe/extension-data/subagents/agents/`; `/reload` reads them again;
 - a project's in `.vibe/agents/` of the closest folder at or above the one the task
@@ -76,7 +82,7 @@ description: Reviews a change      # tells the model when to use it
 model: devstral                    # optional; an alias from your config.toml
 thinking: high                     # optional
 subagents: true                    # optional; may start subagents of its own
-tools: [read_file, bash, "web_*"]  # optional; may use only these
+tools: [read_file, bash, "subagents__*"]  # optional; may use only these
 disabled_tools: [todo]             # optional; may use all but these
 ---
 
@@ -85,8 +91,14 @@ You review code. Look for bugs first.
 
 The text is added to the system prompt. Without a `model`, a subagent uses the one its
 parent is set to. A tool that is not allowed is still in the model's list, but each call
-is refused. With `tools`, name the tools of extensions too: DCP's are `dcp__*`.
+is refused. With `tools`, name the tools of extensions too: DCP's are `dcp__*`,
+and those to start subagents `subagents__*`.
 Subagents can be nested three deep.
+
+**Limits hold for all below.** A subagent of a `reviewer` may use a tool only when the
+`tools` of both allow it, and none of the `disabled_tools` of either. This is so for
+built-in agents too: a `build` started by an agent with `tools: [read_file,
+"subagents__*"]` cannot write a file, and an `explore` started by it has no shell.
 
 ## Settings
 

@@ -109,13 +109,14 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
     @vibe.on("tool_call")
     async def limit(event: ToolCallEvent, session: SessionContext) -> Block | None:
         # In every session here: a `vibe` the subagent starts must not do more.
-        if child["tools"] is None or _allowed(event.name, child["tools"]):
-            if is_it(session):
-                calls = session.state.get("progress", {}).get("calls", 0) + 1
-                show(session, calls=calls, doing=_described(event))
-            return None
-        names = ", ".join(child["tools"])
-        return Block(f"This subagent may not use {event.name}, only: {names}")
+        for tools in tool_lists(child):
+            if not _allowed(event.name, tools):
+                names = ", ".join(tools)
+                return Block(f"This subagent may not use {event.name}, only: {names}")
+        if is_it(session):
+            calls = session.state.get("progress", {}).get("calls", 0) + 1
+            show(session, calls=calls, doing=_described(event))
+        return None
 
     @vibe.on("turn_settled")
     async def settled(event: TurnSettledEvent, session: SessionContext) -> None:
@@ -124,6 +125,12 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
             # First: the parent shows the numbers it finds when the task ends.
             show(session)
             tell("settled", outcome=event.outcome, text=event.text, error=event.error)
+
+
+def tool_lists(child: Mapping[str, Any]) -> list[list[str]]:
+    """The lists that must each allow a call: its own, and those of all above it."""
+    own = child["tools"]
+    return [*child.get("outer_tools", ()), *([] if own is None else [own])]
 
 
 def _described(event: ToolCallEvent) -> str:

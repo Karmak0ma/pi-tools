@@ -13,7 +13,7 @@ that is what keeps the states consistent; there are no locks for them.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine, Iterable, Sequence
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 import json
@@ -29,7 +29,13 @@ import uuid
 from vibe.extensions import SessionContext
 
 from .agents import Agent
-from .child import DEPTH_VARIABLE, FOLDER_VARIABLE, POLL_S, TASK_VARIABLE
+from .child import (
+    DEPTH_VARIABLE,
+    FOLDER_VARIABLE,
+    POLL_S,
+    TASK_VARIABLE,
+    tool_lists,
+)
 from .herdr import Herdr, HerdrError
 
 try:
@@ -47,12 +53,17 @@ _REDRAW_S = 1.0
 _PAUSE_S = 10.0
 # How long the Vibe of a closed pane may take to save its session and end.
 _EXIT_S = 10.0
+# How long all of that may take when the session closes: Vibe gives it 15 s.
+_CLOSE_S = 12.0
 # How long a turn may take to stop before its pane is closed all the same.
 _STOP_S = 3.0
 # The kernel limits one argument of a command to 128 KiB.
 MAX_TASK_BYTES = 100_000
 # Of one result, when a call has several. The whole text is in a file.
 _PREVIEW_CHARS = 12_000
+
+# In place of a batch: the model was told to get the result with subagent_wait.
+_ON_REQUEST = "subagent_wait"
 
 _KEEP_PANES_OPEN = "keep_subagent_panes_open"
 _CLOSES_AFTER: dict[object, tuple[State, ...]] = {
@@ -73,7 +84,8 @@ class Task:
     state: State = "queued"
     # The answer, or why there is none.
     text: str = ""
-    # The async call that started it, whose results arrive as one message.
+    # The call whose results arrive as one message: an async one, or one that waited
+    # until Vibe was reloaded, crashed or closed.
     batch: str | None = None
     # Whether the model has the result.
     delivered: bool = False
@@ -97,6 +109,7 @@ class Child:
     subagents: bool
     # Flags for a new session, which keeps them, and for every start.
     first_options: list[str]
+    # The second kind names the tools it may not use.
     options: list[str]
     tools: list[str] | None
     approval_policy: str
@@ -104,6 +117,8 @@ class Child:
     cwd: str
     pane: str | None = None
     tasks: list[Task] = field(default_factory=list)
+    # The `tools` of those above it that have some: they limit it too.
+    outer_tools: list[list[str]] = field(default_factory=list)
 
     @classmethod
     def load(cls, folder: Path) -> Child | None:
@@ -141,6 +156,9 @@ class Child:
     def save(self) -> None:
         facts = asdict(self)
         del facts["folder"]
+        if not self.outer_tools:
+            # A Vibe that still runs an older version of this file can then read it.
+            del facts["outer_tools"]
         _write(self.folder / "child.json", json.dumps(facts, indent=1))
 
 
@@ -160,9 +178,20 @@ class Team:
     """The subagents of one session."""
 
     def __init__(
-        self, session: SessionContext, herdr: Herdr, data_dir: Path, depth: int
+        self,
+        session: SessionContext,
+        herdr: Herdr,
+        data_dir: Path,
+        depth: int,
+        own: Mapping[str, Any] | None = None,
     ) -> None:
+        """``own``: the ``child.json`` of this session, if it is a subagent itself."""
         self._session = session
+        # What this session may not do, its subagents may not do either.
+        self._outer_options: list[str] = [] if own is None else own["options"]
+        self._outer_tools = [] if own is None else tool_lists(own)
+        # Why this object no longer looks after the tasks.
+        self._stopped: Literal["reload", "closed"] | None = None
         self._herdr = herdr
         self._data_dir = data_dir
         self._depth = depth
@@ -175,9 +204,20 @@ class Team:
         # Calls whose cards follow their tasks.
         self._drawn: set[str] = set()
 
+    @property
+    def wakes(self) -> bool:
+        """Whether a message can start a turn. A parent takes the end of a subagent's
+        turn for its answer, and `vibe -p` ends with its turn."""
+        return self._depth == 0 and self._session.interactive
+
     def resume(self) -> None:
         """Go on with what an earlier process left unfinished."""
         for child, task in self._sorted():
+            # The call that waited for it is gone. Older versions left killed ones
+            # like this for ever; those are no news.
+            if task.batch is None and not task.delivered and task.state != "killed":
+                task.batch = task.call or task.id
+                child.save()
             if not task.ended:
                 self._begin(child, task)
                 if task.call is not None:
@@ -186,14 +226,23 @@ class Team:
         for batch in {task.batch for _, task in self._sorted()}:
             self._deliver(batch)
 
-    async def stop(self) -> None:
+    async def stop(self, why: Literal["reload", "closed"] = "reload") -> None:
         """Let go of the subagents, which work on in their panes.
 
         For a reload, whose new version takes them over. After a crash it is the same.
+        From here on this object saves and sends nothing: the files are the other's.
         """
+        self._stopped = why
         for job in self._jobs:
             job.cancel()
         await asyncio.gather(*self._jobs, return_exceptions=True)
+        # A reload does not end the calls that wait: they return, see `wait`.
+        for task_id, work in self._work.items():
+            child, task = self._tasks[task_id]
+            if work.waiters and task.batch is None and not self.wakes:
+                task.batch = _ON_REQUEST
+                child.save()
+            work.ended.set()
 
     async def kill_all(self) -> None:
         """End what still runs, because the user closed the session.
@@ -201,20 +250,21 @@ class Team:
         Nobody would be there to read the results or to stop the cost. Paused
         subagents cost nothing and keep their panes.
         """
-        await self.stop()
+        until = time.monotonic() + _CLOSE_S
+        await self.stop("closed")
         running = [(child, task) for child, task in self._sorted() if not task.ended]
         # Saved first: Vibe may not wait until the last pane is closed. No results are
-        # sent, for the session is gone. A background task reports when it resumes.
+        # sent, for the session is gone. The tasks report when it resumes.
         for child, task in running:
             task.state = "killed"
             task.text = "It was killed when the session closed. Its saved work remains."
             task.ended_at = time.time()
+            task.batch = task.batch or task.call or task.id
             child.save()
         for call in {task.call for _, task in running if task.call}:
             self._draw(call, [task for task in self.all if task.call == call])
-        await asyncio.gather(
-            *(self._close(child) for child, _ in running), return_exceptions=True
-        )
+        with suppress(Exception):
+            await self._close(*(child for child, _ in running), until=until)
 
     def show_as_card(self, call_id: str, tasks: Sequence[Task]) -> None:
         """:meth:`show_card` for the call that started them: after a restart too."""
@@ -261,11 +311,14 @@ class Team:
             instructions=agent.instructions,
             subagents=agent.subagents,
             first_options=[f"{name}={v}" for name, v in chosen.items() if v],
-            options=[f"--disabled-tools={tool}" for tool in agent.disabled_tools],
+            options=self._limited(
+                [f"--disabled-tools={tool}" for tool in agent.disabled_tools]
+            ),
             tools=None if agent.tools is None else list(agent.tools),
             approval_policy=self._session.approval_policy,
             trusted=self._trusts(cwd),
             cwd=str(cwd),
+            outer_tools=self._outer_tools,
         )
         # The prompts and answers are as private as Vibe's own sessions.
         self._data_dir.mkdir(parents=True, exist_ok=True)
@@ -289,13 +342,19 @@ class Team:
         # The policy can have changed, and a paused child must not keep more rights.
         child.approval_policy = self._session.approval_policy
         child.trusted = self._trusts(Path(child.cwd))
+        # Those of before limits were handed down do not have them.
+        child.options = self._limited(child.options)
+        child.outer_tools = self._outer_tools
         return self._add(child, prompt, batch)
+
+    def _limited(self, options: list[str]) -> list[str]:
+        return list(dict.fromkeys([*self._outer_options, *options]))
 
     def _trusts(self, cwd: Path) -> bool:
         return self._session.folder_trust(cwd) == "trusted"
 
-    async def wait(self, tasks: Sequence[Task], timeout_s: float | None) -> None:
-        """Until all have ended, or the time is up."""
+    async def wait(self, tasks: Sequence[Task], timeout_s: float | None) -> str:
+        """The results once all have ended, or what there is when the time is up."""
         works = [self._work[task.id] for task in tasks if not task.ended]
         for work in works:
             work.waiters += 1
@@ -304,8 +363,21 @@ class Team:
                 async with asyncio.timeout(timeout_s):
                     for work in works:
                         await work.ended.wait()
-            # Nothing runs between the end of the wait and this.
-            self._hand_over(task for task in tasks if task.ended)
+            ended = [task for task in tasks if task.ended]
+            rest = [task for task in tasks if not task.ended]
+            parts = []
+            if rest and not self._stopped:
+                # This asks Herdr, and the user can interrupt it. So the results do
+                # not count as handed over yet.
+                states = await self.status(rest)
+                parts = [f"Still at work after {timeout_s:.0f} s:\n{states}"]
+            if self._stopped:
+                return self._left(tasks)
+            if ended:
+                parts.insert(0, self.results(ended))
+            # Nothing runs between this and the end of the call.
+            self._hand_over(ended)
+            return "\n\n".join(parts)
         finally:
             for work in works:
                 work.waiters -= 1
@@ -313,26 +385,50 @@ class Team:
             for batch in {task.batch for task in tasks}:
                 self._deliver(batch)
 
+    def _left(self, tasks: Sequence[Task]) -> str:
+        """The answer of a call that waited when this object had to stop."""
+        parts = []
+        if had := [task for task in tasks if task.delivered]:
+            parts.append(self.results(had))
+        if names := ", ".join(task.id for task in tasks if not task.delivered):
+            if self._stopped == "closed":
+                parts.append(f"The session closed, and with it: {names}.")
+            else:
+                parts.append(
+                    "Vibe reloaded its extensions, so this call could not wait any"
+                    f" longer. Its subagents are not affected: {names}. "
+                    + (
+                        "The results will arrive by themselves as a message; go on"
+                        " with other work or end your turn."
+                        if self.wakes
+                        else "Call subagent_wait with these ids for the results,"
+                        " before you end your turn."
+                    )
+                )
+        return "\n\n".join(parts)
+
     def pause_abandoned(self, tasks: Sequence[Task]) -> None:
         """Pause the tasks of a call the user interrupted.
 
         The model got no answer from that call, so it learns here what it started.
         """
+        if self._stopped:
+            return
         for task in tasks:
             self.request_stop(task, "pause")
 
         async def tell() -> None:
             for task in tasks:
                 await self._work[task.id].ended.wait()
-            self._hand_over(tasks)
             text = "The user interrupted the call that waited for these subagents.\n\n"
-            self._send(text + self.results(tasks), wake=False)
+            if self._send(text + self.results(tasks), wake=False):
+                self._hand_over(tasks)
 
         self._spawn(tell())
 
     def request_stop(self, task: Task, stop: Stop) -> None:
         child, _ = self._tasks[task.id]
-        if task.ended:
+        if task.ended or self._stopped:
             return
         if task.state == "queued":
             self._end(child, task, "killed", "It was stopped before it started.")
@@ -400,6 +496,8 @@ class Team:
     # One task, from the queue to its end
 
     def _add(self, child: Child, prompt: str, batch: str | None) -> Task:
+        if self._stopped:
+            raise Refused("Vibe reloaded its extensions; make this call again")
         number = 1 + max((_number(task_id) for task_id in self._tasks), default=0)
         task = Task(f"task-{number}", prompt, batch=batch)
         child.tasks.append(task)
@@ -432,8 +530,17 @@ class Team:
         async with self._slots:
             if task.ended:
                 return  # It was stopped in the queue.
+            script = child.folder / "run.sh"
             try:
-                if task.state == "queued":
+                # The script deletes itself before anything else. One that is still
+                # there after a restart of Vibe never ran, and nothing would come.
+                if task.state == "queued" or script.exists():
+                    if task.state == "running":
+                        # Its pane may be about to run, and to delete, the script.
+                        await self._close(child)
+                    _write(child.folder / "prompt.txt", _as_prompt(task.prompt))
+                    _write(script, self._script(child, task))
+                    # Not sooner: without the script it would count as started.
                     task.state, task.started_at = "running", time.time()
                     child.save()
                     self._show()
@@ -443,7 +550,10 @@ class Team:
                 (child.folder / "interrupt").unlink(missing_ok=True)
                 if state in _CLOSES_AFTER[self._keep_open()]:
                     # Before the result is out: a follow-up needs the pane gone.
-                    await self._close(child)
+                    try:
+                        await self._close(child)
+                    except Exception as error:
+                        text = _joined(text, f"(Its pane may still be open: {error})")
             except Exception as error:
                 # Whatever it is: a task without an end would be waited for forever.
                 state, text = "failed", f"{type(error).__name__}: {error}"
@@ -455,15 +565,22 @@ class Team:
         # would be held back when the user pressed Esc there.
         await self._close(child)
         (child.folder / "interrupt").unlink(missing_ok=True)
-        _write(child.folder / "prompt.txt", _as_prompt(task.prompt))
-        _write(child.folder / "run.sh", self._script(child, task))
-        siblings = [c.pane for c in self._children if c.pane]
-        child.pane = await self._herdr.open(
-            siblings, child.cwd, f"{task.id} {child.agent}"
-        )
-        child.save()
+        splitting = asyncio.create_task(self._split(child))
+        try:
+            pane = await asyncio.shield(splitting)
+        except asyncio.CancelledError:
+            # Stopped now, it would leave a pane that nobody knows of.
+            await asyncio.gather(splitting, return_exceptions=True)
+            raise
+        await self._herdr.name(pane, f"{task.id} {child.agent}")
         run = shlex.quote(str(child.folder / "run.sh"))
-        await self._herdr.run(child.pane, f"sh {run}")
+        await self._herdr.run(pane, f"sh {run}")
+
+    async def _split(self, child: Child) -> str:
+        siblings = [c.pane for c in self._children if c.pane]
+        child.pane = pane = await self._herdr.open(siblings, child.cwd)
+        child.save()
+        return pane
 
     def _script(self, child: Child, task: Task) -> str:
         """Starts Vibe, and reports when it is gone.
@@ -562,11 +679,11 @@ class Team:
         self._show()
         self._deliver(task.batch)
 
-    # Results of background tasks
+    # Results that no call waits for
 
     def _deliver(self, batch: str | None) -> None:
-        """Send the model the results of an async call, once all are there."""
-        if batch is None:
+        """Send the model the results of a call that is over, once all are there."""
+        if batch in (None, _ON_REQUEST) or self._stopped:
             return
         tasks = [task for task in self.all if task.batch == batch]
         for task in tasks:
@@ -576,7 +693,7 @@ class Team:
                 return
         tasks = [task for task in tasks if not task.delivered]
         text = f"Background subagents have ended.\n\n{self.results(tasks)}"
-        if tasks and self._send(text):
+        if tasks and self._send(text, wake=self.wakes):
             self._hand_over(tasks)
 
     def _hand_over(self, tasks: Iterable[Task]) -> None:
@@ -585,7 +702,7 @@ class Team:
                 task.delivered = True
                 self._tasks[task.id][0].save()
 
-    def _send(self, text: str, *, wake: bool = True) -> bool:
+    def _send(self, text: str, *, wake: bool) -> bool:
         try:
             self._session.send(text, wake=wake)
         except RuntimeError:
@@ -594,32 +711,63 @@ class Team:
 
     # Panes
 
-    async def _close(self, child: Child) -> None:
-        """Close its pane and those of all below it.
+    async def _close(self, *children: Child, until: float | None = None) -> None:
+        """Close their panes and those of all below, then wait for what ran there.
+
+        The panes first: those cost money, and the time can be short. ``until`` is when
+        to stop the wait.
+        """
+        closed: set[str] = set()
+        pids, errors = await self._close_levels(children, closed)
+        if pids:
+            until = until or time.monotonic() + _EXIT_S
+            await asyncio.gather(*(_gone(pid, until) for pid in pids))
+            # One that was about to end can have started another below it.
+            errors += (await self._close_levels(children, closed))[1]
+        if errors:
+            raise errors[0]
+
+    async def _close_levels(
+        self, level: Sequence[Child], closed: set[str]
+    ) -> tuple[list[int], list[BaseException]]:
+        """Close the panes not in ``closed``, and tell what ran there and what failed.
 
         From the top: one that is still there would answer to the end of the one
         below it, and could start another.
         """
-        if child.pane is not None:
-            started = [e["pid"] for e in child.events() if e["event"] == "started"]
-            is_open = await self._herdr.exists(child.pane)
-            if is_open:
-                await self._stop_turn(child)
-            await self._herdr.close(child.pane)
-            child.pane = None
-            child.save()
-            if is_open and started:
-                await _gone(started[-1])
-        # Theirs to save, not ours: only the panes are closed.
-        for below in _load_children(self._folder.parent / child.session_id):
-            await self._close_below(below)
+        pids: list[int] = []
+        errors: list[BaseException] = []
+        while level:
+            panes = {c.pane: c for c in level if c.pane and c.pane not in closed}
+            closed.update(panes)
+            for ended in await asyncio.gather(
+                *(self._close_pane(child) for child in panes.values()),
+                return_exceptions=True,
+            ):
+                if isinstance(ended, BaseException):
+                    errors.append(ended)
+                elif ended is not None:
+                    pids.append(ended)
+            level = [
+                below
+                for child in level
+                for below in _load_children(self._folder.parent / child.session_id)
+            ]
+        return pids, errors
 
-    async def _close_below(self, child: Child) -> None:
-        if child.pane is not None and await self._herdr.exists(child.pane):
+    async def _close_pane(self, child: Child) -> int | None:
+        """The process that may still be ending there."""
+        assert child.pane is not None
+        started = [e["pid"] for e in child.events() if e["event"] == "started"]
+        is_open = await self._herdr.exists(child.pane)
+        if is_open:
             await self._stop_turn(child)
             await self._herdr.close(child.pane)
-        for below in _load_children(self._folder.parent / child.session_id):
-            await self._close_below(below)
+        # Those further below are not ours to save.
+        if child.folder.parent == self._folder:
+            child.pane = None
+            child.save()
+        return started[-1] if is_open and started else None
 
     async def _stop_turn(self, child: Child) -> None:
         """Interrupt what runs there. Closing a pane does not end a shell command."""
@@ -675,11 +823,10 @@ def _load_children(folder: Path) -> list[Child]:
     return [child for child in loaded if child is not None]
 
 
-async def _gone(pid: int) -> None:
+async def _gone(pid: int, until: float) -> None:
     """Wait for a process to end, for it still saves its session."""
-    deadline = time.monotonic() + _EXIT_S
     with suppress(ProcessLookupError):
-        while time.monotonic() < deadline:
+        while time.monotonic() < until:
             os.kill(pid, 0)
             await asyncio.sleep(0.05)
 

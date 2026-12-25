@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from contextlib import suppress
 import json
 import os
 import shutil
@@ -47,7 +48,7 @@ class Herdr:
             return None
         return cls(binary, pane) if shutil.which(binary) else None
 
-    async def open(self, beside: Sequence[str], cwd: str, label: str) -> str:
+    async def open(self, beside: Sequence[str], cwd: str) -> str:
         """A new pane, without moving the focus. ``beside``: this parent's others.
 
         The first one opens to the right of the parent. Each later one halves the
@@ -70,9 +71,12 @@ class Herdr:
                 *("pane", "split", "--pane", target, "--direction", direction),
                 *("--cwd", cwd, "--no-focus"),
             )
-        pane_id, terminal = answer["pane"]["pane_id"], answer["pane"]["terminal_id"]
-        await self._call("pane", "rename", pane_id, label)
-        return f"{pane_id} {terminal}"
+        return f"{answer['pane']['pane_id']} {answer['pane']['terminal_id']}"
+
+    async def name(self, pane: str, label: str) -> None:
+        # A pane without its name works as well.
+        with suppress(HerdrError):
+            await self._call("pane", "rename", _id(pane), label)
 
     async def run(self, pane: str, command: str) -> None:
         await self._call("pane", "run", _id(pane), command)

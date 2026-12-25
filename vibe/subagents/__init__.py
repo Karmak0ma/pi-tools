@@ -6,7 +6,7 @@ Vibe's own subagents stay on.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 import json
 import os
@@ -52,12 +52,23 @@ def extension(vibe: ExtensionAPI) -> None:
     vibe.replaces_subagents = True
     depth = int(os.environ.get(DEPTH_VARIABLE, "0"))
     may_start = depth < _MAX_DEPTH
+    child = None
     if folder := os.environ.get(FOLDER_VARIABLE):
         child = json.loads((Path(folder) / "child.json").read_text(encoding="utf-8"))
         register_child(vibe, Path(folder), child)
         may_start = may_start and child["subagents"]
     if may_start:
-        _register_parent(vibe, herdr, depth)
+        _register_parent(vibe, herdr, depth, child)
+
+
+def _team(session: SessionContext) -> Team:
+    team = session.state.get("team")
+    if team is None:
+        raise Refused(
+            "the subagents extension did not start in this session. Tell the user:"
+            " /reload tries again, and Vibe's log has the reason"
+        )
+    return team
 
 
 def _undecided(folders: Iterable[Path], session: SessionContext) -> str:
@@ -72,7 +83,9 @@ def _undecided(folders: Iterable[Path], session: SessionContext) -> str:
     )
 
 
-def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
+def _register_parent(
+    vibe: ExtensionAPI, herdr: Herdr, depth: int, own: Mapping[str, Any] | None
+) -> None:
     own_agents = vibe.data_dir / "agents"
     agents, problems = load_agents(own_agents)
 
@@ -92,7 +105,7 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
     async def start(event: SessionStartEvent, session: SessionContext) -> None:
         for problem in problems:
             session.notify(problem)
-        team = Team(session, herdr, vibe.data_dir, depth)
+        team = Team(session, herdr, vibe.data_dir, depth, own)
         session.state["team"] = team
         team.resume()
 
@@ -105,7 +118,7 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         tasks: Sequence[Task], batch: str | None, wanted: bool, session: SessionContext
     ) -> str:
         """The answer of a call that started ``tasks``."""
-        team: Team = session.state["team"]
+        team = _team(session)
         if batch is not None:
             names = ", ".join(task.id for task in tasks)
             return (
@@ -113,19 +126,18 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
                 " themselves; go on with other work or end your turn."
             )
         try:
-            await team.wait(tasks, None)
+            answer = await team.wait(tasks, None)
         except BaseException:
             # The user stopped the turn. Nobody else would stop the subagents.
             team.pause_abandoned(tasks)
             raise
         note = "(async works only in the main session of a terminal; this call waited.)\n\n"
-        return (note if wanted else "") + team.results(tasks)
+        return (note if wanted else "") + answer
 
-    def batch_of(call: ToolInvocation, session: SessionContext) -> str | None:
-        # A parent takes the end of a subagent's turn for its answer. One that
-        # answers "started in the background" would lose the real one.
-        possible = depth == 0 and session.interactive
-        return call.call_id if possible and call.arguments.get("async") else None
+    def batch_of(call: ToolInvocation, team: Team) -> str | None:
+        # A subagent that answers "started in the background" would lose the real
+        # answer.
+        return call.call_id if team.wakes and call.arguments.get("async") else None
 
     async def subagent(call: ToolInvocation, session: SessionContext) -> str:
         wanted = call.arguments.get("tasks")
@@ -133,47 +145,39 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
             raise Refused(f"tasks must be a list of 1 to {_MAX_TASKS}")
         # All of them before the first one starts.
         checked = [_checked(each, agents_for, session) for each in wanted]
-        batch = batch_of(call, session)
-        team: Team = session.state["team"]
+        team = _team(session)
+        batch = batch_of(call, team)
         tasks = [team.start(*each, batch) for each in checked]
         team.show_as_card(call.call_id, tasks)
         answer = await finish(tasks, batch, bool(call.arguments.get("async")), session)
         return _undecided({folder for _, _, folder in checked}, session) + answer
 
     async def proceed(call: ToolInvocation, session: SessionContext) -> str:
-        team: Team = session.state["team"]
-        batch = batch_of(call, session)
+        team = _team(session)
+        batch = batch_of(call, team)
         prompt = _prompt(call.arguments.get("task"))
         task = await team.follow_up(str(call.arguments.get("taskId")), prompt, batch)
         team.show_as_card(call.call_id, [task])
         return await finish([task], batch, bool(call.arguments.get("async")), session)
 
     async def status(call: ToolInvocation, session: SessionContext) -> str:
-        team: Team = session.state["team"]
+        team = _team(session)
         ids = call.arguments.get("ids")
         tasks = team.all if ids is None else team.find(ids)
         return await team.status(tasks) or "There are no subagents in this session."
 
     async def wait(call: ToolInvocation, session: SessionContext) -> str:
-        team: Team = session.state["team"]
+        team = _team(session)
         ids = call.arguments.get("ids")
         tasks = team.undelivered if ids is None else team.find(ids)
         if not tasks:
             return "No background results are due."
         team.show_card(call.call_id, tasks)
         limit = min(float(call.arguments.get("timeoutSeconds") or _WAIT_S), _MAX_WAIT_S)
-        await team.wait(tasks, limit)
-        ended = [task for task in tasks if task.ended]
-        rest = [task for task in tasks if not task.ended]
-        parts = [team.results(ended)] if ended else []
-        if rest:
-            parts.append(
-                f"Still at work after {limit:.0f} s:\n{await team.status(rest)}"
-            )
-        return "\n\n".join(parts)
+        return await team.wait(tasks, limit)
 
     async def cancel(call: ToolInvocation, session: SessionContext) -> str:
-        team: Team = session.state["team"]
+        team = _team(session)
         kill = bool(call.arguments.get("kill"))
         lines = []
         for task in team.find(call.arguments.get("ids") or []):
@@ -187,7 +191,10 @@ def _register_parent(vibe: ExtensionAPI, herdr: Herdr, depth: int) -> None:
         return "\n".join(lines) or "There is nothing to cancel."
 
     async def show(args: str, session: SessionContext) -> CommandResult:
-        team: Team = session.state["team"]
+        try:
+            team = _team(session)
+        except Refused as error:
+            return CommandResult(str(error))
         text = await team.status(team.all, panes=True)
         return CommandResult("\n".join([*problems, text or "No subagents yet."]))
 
