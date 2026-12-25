@@ -1,0 +1,27 @@
+# The pi theme pi/monokai-vflo for Vibe. Install: link or copy it into ~/.vibe/themes, then /theme.
+# Vibe's docs/themes.md lists every color; the ones left out come from `extends`.
+extends = "monokai"
+
+[colors]
+background = "#2c2e34"
+foreground = "#e2e2e3"
+primary = "#76cce0"
+accent = "#fc5d7c"
+secondary = "#b39df3"
+success = "#9ed072"
+warning = "#e7c664"
+error = "#fc5d7c"
+surface = "#363944"
+border = "#828a9a"
+selection = "#414550"
+
+# As in pi, the answers of the model and its thinking stay on the plain background: what has none
+# stands out against what has one. `assistant` and `thinking` give them one.
+[blocks]
+user = "#313b42"
+user_text = "#e2e2e3"
+# Lighter than pi's #595f6f, which is hard to read for whole paragraphs that Vibe keeps open.
+thinking_text = "#7f8490"
+tool = "#3c4c43"
+tool_running = "#3c4052"
+tool_error = "#523c45"
