@@ -17,8 +17,8 @@ A section with nothing to show is left out.
 
 ## Install
 
-It needs a Vibe with Python extensions (branch `feat/python-extensions`) that has
-`session.usage`.
+It needs a Vibe with Python extensions: [the fork](../README.md#the-fork).
+[install.sh](../install.sh) links it, or do it by hand:
 
 ```bash
 ln -s ~/repos/pi-tools/vibe/sidebar ~/.vibe/extensions/sidebar

@@ -15,13 +15,15 @@ messages arrive as one consistent list, so none of that exists.
 
 ## Use in Vibe
 
-Two ways, both on branches of Vibe and in no release:
+Two ways, neither in a release of Vibe:
 
-- **As an extension** (`feat/python-extensions`):
+- **As an extension**, in [the fork](../README.md#the-fork). [install.sh](../install.sh)
+  links it, or do it by hand:
   `ln -s /path/to/pi-tools/vibe/dcp-python ~/.vibe/extensions/dcp`, then restart
   Vibe. `/dcp` works like in pi-dcp. Settings and statistics are in
   `~/.vibe/extension-data/dcp`.
-- **Built in** (`feat/builtin-dcp`): `vibe/app_server/_dcp` is a copy of
+- **Built in**, an experiment on the branch `feat/builtin-dcp`, which is not in this
+  repository: `vibe/app_server/_dcp` is a copy of
   `dcp_engine`, switched on with `[dcp] enabled = true`. After a change here, copy
   the files again: `cp dcp_engine/*.py <vibe>/vibe/app_server/_dcp/`.
 

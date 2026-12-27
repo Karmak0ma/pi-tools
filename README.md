@@ -1,6 +1,6 @@
 # pi-tools
 
-Extensions, themes, and configuration for the Pi coding agent and Herdr.
+Extensions, themes, and configuration for the Pi coding agent, Mistral Vibe and Herdr.
 
 ## Pi extensions
 
@@ -16,14 +16,18 @@ Extensions, themes, and configuration for the Pi coding agent and Herdr.
 | [subagents-vflo](pi/subagents-vflo/README.md) | Run specialized subagents in isolated Pi processes, with parallel tasks, monitoring, and follow-ups. |
 | [tool-expansion](pi/tool-expansion/README.md) | Expand or collapse individual tool outputs by clicking their headers in fullscreen mode. |
 
-## Mistral Vibe extensions
+## Mistral Vibe
 
-| Extension | Summary |
+[vibe](vibe/README.md) sets up Mistral Vibe on a new computer: `vibe/install.sh` builds our fork of Vibe and links the rest.
+
+| Part | Summary |
 | --- | --- |
-| [vibe-dcp](vibe/vibe-dcp/README.md) | Run pi-dcp, unchanged, in Mistral Vibe. Needs a Vibe with context tools. |
-| [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, and a Python extension for Mistral Vibe. Needs a Vibe with Python extensions. |
-| [sidebar](vibe/sidebar/README.md) | Model, context, plan limits, usage, todos, subagents and git diff beside the conversation. Needs a Vibe with Python extensions. |
-| [subagents](vibe/subagents/README.md) | Subagents in Herdr panes for Mistral Vibe. Needs a Vibe with Python extensions. |
+| [fork](vibe/README.md#the-fork) | Vibe 3.2.8 with Python extensions, themes of your own, tool results in the conversation, and Claude, ChatGPT and Copilot plans. |
+| [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, as an extension of the fork. |
+| [subagents](vibe/subagents/README.md) | Subagents in Herdr panes. |
+| [sidebar](vibe/sidebar/README.md) | Model, context, plan limits, usage, todos, subagents and git diff beside the conversation. |
+| [themes](vibe/README.md#block-themes) | Themes that give each kind of message its own background, with monokai-vflo as the example. |
+| [vibe-dcp](vibe/vibe-dcp/README.md) | The older DCP, which runs pi-dcp itself over MCP. Not part of the setup. |
 
 ## Themes and other tools
 

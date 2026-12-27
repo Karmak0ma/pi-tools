@@ -4,11 +4,13 @@ Subagents that each run as a Vibe of their own in a [Herdr](https://herdr.dev) p
 where you can watch them, answer their questions and take over. It follows
 [subagents-vflo](../../pi/subagents-vflo/README.md) for pi.
 
-It needs a Vibe with Python extensions (branch `feat/python-extensions`) and Herdr.
+It needs a Vibe with Python extensions ([the fork](../README.md#the-fork)) and Herdr.
 Outside Herdr it does nothing, and Vibe's own subagents work as always. Inside Herdr it
 turns those off, so that the model does not see two ways to do the same.
 
 ## Install
+
+[install.sh](../install.sh) does this, or by hand:
 
 ```bash
 mkdir -p ~/.vibe/extensions

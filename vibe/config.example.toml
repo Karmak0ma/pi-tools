@@ -1,0 +1,17 @@
+# Settings that go with this setup. install.sh copies this file to ~/.vibe/config.toml when
+# there is none. Otherwise add what you want by hand: these lines belong above the first
+# [table] of your file.
+
+# Keep both. The first is Vibe's new runtime, which Mistral can switch on for a user from
+# afar: DCP cannot work in it, and models of Claude, ChatGPT and Copilot plans are refused.
+experimental_target_runtime = false
+# Vibe would offer Mistral's release, which has no extensions, as an update of the fork.
+enable_update_checks = false
+
+# Lines of each tool result that stay visible in the conversation. 0 folds them away.
+transcript_preview_lines = 8
+
+# Shows in Herdr whether a session works, waits for you or is idle.
+enabled_plugins = ["herdr"]
+
+theme = "monokai-vflo"
