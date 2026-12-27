@@ -22,8 +22,8 @@ Two ways. Both end with the same Vibe:
 
 | Your computer | Way |
 | --- | --- |
-| Reaches GitHub and crates.io | [Build it](#build-it) |
-| Behind a company proxy, where Vibe comes only from `pip3 install mistral-vibe` | [Install a wheel with pip](#behind-a-company-proxy). Nothing is cloned or compiled |
+| Reaches GitHub, crates.io and rustup | [Build it](#build-it) |
+| Behind a company proxy, where Vibe comes only from `pip3 install mistral-vibe` | [Install a wheel with pip](#behind-a-company-proxy). Nothing is compiled |
 
 `pip3 install mistral-vibe` alone gives Mistral's own Vibe, without extensions, block themes or
 anything else [the fork](#the-fork) adds.
@@ -55,39 +55,28 @@ Then go to [First start](#first-start).
 
 ### Behind a company proxy
 
-The fork is not on PyPI, so one file has to come from outside: a wheel, which is the fork
-already built. Everything it depends on is exactly what Mistral's 3.2.8 depends on, so where
-`pip3 install mistral-vibe` works, pip finds all of it the same way. Git, Rust, a compiler and
-`uv` are not needed.
+The fork is not on PyPI, but it is built already: each
+[release](https://github.com/Karmak0ma/pi-tools/releases/latest) of this repository has it as a
+wheel. Everything it depends on is exactly what Mistral's 3.2.8 depends on, so where
+`pip3 install mistral-vibe` works, pip finds all of it the same way. Rust, a compiler and `uv`
+are not needed.
 
-**1. On a computer with open internet**, [build it](#build-it) once, then make the wheel:
-
-```bash
-cd ~/.local/src/mistral-vibe-fork
-uv build --wheel -o /tmp/wheel && rm -rf vibe/_bin
-```
-
-**2. Bring two things over**, in a way your company allows, such as an internal package registry
-or file share:
-
-- `/tmp/wheel/mistral_vibe-3.2.8-*.whl`. It is 90 MB, too large for this repository. Do not
-  rename it: pip reads the file name.
-- This repository, as a clone or a ZIP, to `~/repos/pi-tools`. The extensions and the theme are
-  in it.
-
-The wheel runs on the same kind of system it was built on. One from x86_64 Linux needs x86_64
-Linux or WSL with glibc 2.28 or later, and Python 3.12 or later.
-
-**3. On the computer behind the proxy**, close every Vibe, then:
+You need x86_64 Linux or WSL with glibc 2.28 or later, Python 3.12 or later, and a proxy that lets
+GitHub and your package index through. Close every Vibe, then:
 
 ```bash
-pip3 install ./mistral_vibe-3.2.8-*.whl                               # the fork and what it needs
-pip3 install --force-reinstall --no-deps ./mistral_vibe-3.2.8-*.whl   # replaces Mistral's 3.2.8
-~/repos/pi-tools/vibe/install.sh --links-only                         # extensions, theme, settings
+git clone https://github.com/Karmak0ma/pi-tools.git ~/repos/pi-tools
+
+wheel=mistral_vibe-3.2.8-cp312-abi3-manylinux_2_28_x86_64.whl
+curl -fLo /tmp/$wheel https://github.com/Karmak0ma/pi-tools/releases/latest/download/$wheel
+
+pip3 install /tmp/$wheel                               # the fork and what it needs
+pip3 install --force-reinstall --no-deps /tmp/$wheel   # replaces Mistral's 3.2.8
+~/repos/pi-tools/vibe/install.sh --links-only          # extensions, theme, settings
 ```
 
-Do not skip the second line. The fork has the same version number as Mistral's 3.2.8, and if that
-is installed, the first line keeps it and says so only in passing.
+Do not skip the second `pip3` line. The fork has the same version number as Mistral's 3.2.8, and if that
+is installed, the first one keeps it and says so only in passing.
 
 If you used Vibe before, your `~/.vibe/config.toml` stays as it is. Add these above its first
 `[table]`; [config.example.toml](config.example.toml) tells why and has the rest:
@@ -99,18 +88,20 @@ transcript_preview_lines = 8
 theme = "monokai-vflo"
 ```
 
-`install.sh` without `--links-only` clones from GitHub, and `--wheel` needs `uv`, which does not
+`install.sh` without `--links-only` builds Vibe, and `--wheel` needs `uv`, which does not
 read pip's settings. Use neither here.
 
 | Problem | What to do |
 | --- | --- |
+| `git` or `curl` cannot connect | `export HTTPS_PROXY=http://proxy.example.com:8080` first. Both use it, and so do pip and Vibe |
+| `git` works but the wheel does not download | GitHub sends release files from `release-assets.githubusercontent.com`, which the proxy may block. Download the wheel elsewhere and copy it over, under the same name |
 | pip does not find packages | Give it what `pip3 install mistral-vibe` uses with you: `--proxy http://proxy.example.com:8080`, or `--index-url` with your internal mirror. `pip3 config list` shows what is set |
-| `externally-managed-environment` | Use a virtual environment: `python3 -m venv ~/.venvs/vibe && . ~/.venvs/vibe/bin/activate`, then step 3. Start `~/.venvs/vibe/bin/vibe`, or link it into `~/.local/bin` |
+| `externally-managed-environment` | Use a virtual environment: `python3 -m venv ~/.venvs/vibe && . ~/.venvs/vibe/bin/activate`, then the `pip3` lines. Start `~/.venvs/vibe/bin/vibe`, or link it into `~/.local/bin` |
 | `vibe` is still Mistral's | `type -a vibe` lists every one. An older one, such as from `uv`, may come first in `PATH` |
 | Vibe itself cannot connect | Set `HTTPS_PROXY`, and `SSL_CERT_FILE` if the company has its own certificate, before you start it. Later, `/proxy-setup` in Vibe saves them |
 
-Do not run `pip3 install -U mistral-vibe` afterwards: it puts Mistral's Vibe back. Then repeat
-step 3.
+Do not run `pip3 install -U mistral-vibe` afterwards: it puts Mistral's Vibe back. If it happened,
+run the two `pip3` lines again.
 
 ### First start
 
@@ -126,8 +117,8 @@ Start `vibe`. The first start asks for a Mistral account. After that:
 `git pull` here is enough for the extensions and the theme; then `/reload` in Vibe. When
 `fork/` changed, close every Vibe and run `install.sh` again.
 
-Behind a proxy, bring over this repository again, and when `fork/` changed also a new wheel.
-Then repeat [step 3](#behind-a-company-proxy).
+Behind a proxy, `git pull` works the same. When `fork/` changed, download the wheel of the latest
+release and run the `pip3` lines [above](#behind-a-company-proxy) again.
 
 ### Remove
 
@@ -164,7 +155,15 @@ To work on the fork, commit on its branch and write the bundle again:
 git -C <fork> bundle create ~/repos/pi-tools/vibe/fork/python-extensions.bundle v3.2.8..feat/python-extensions
 ```
 
-After a move to a newer Vibe, change the tag here and `base` in `install.sh`. Computers that
+Then make a release with the new wheel, for the computers that cannot build. Build it in a clean
+clone, such as the one of `install.sh`: leftovers of development make the build fail.
+
+```bash
+cd ~/.local/src/mistral-vibe-fork && uv build --wheel -o /tmp/wheel && rm -rf vibe/_bin
+gh release create vibe-3.2.8-fork.<number> /tmp/wheel/*.whl -R Karmak0ma/pi-tools --latest
+```
+
+After a move to a newer Vibe, change the name of the wheel and the tag here and `base` in `install.sh`. Computers that
 have the old source must then delete it first.
 
 The fork keeps Vibe's license, Apache 2.0.
