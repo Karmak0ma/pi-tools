@@ -18,7 +18,7 @@ Extensions, themes, and configuration for the Pi coding agent, Mistral Vibe and 
 
 ## Mistral Vibe
 
-[vibe](vibe/README.md) sets up Mistral Vibe on a new computer: `vibe/install.sh` builds our fork of Vibe and links the rest.
+[vibe](vibe/README.md) sets up Mistral Vibe on a new computer: `vibe/install.sh` builds our fork of Vibe and links the rest. Behind a company proxy, [install it with pip](vibe/README.md#behind-a-company-proxy) instead.
 
 | Part | Summary |
 | --- | --- |
