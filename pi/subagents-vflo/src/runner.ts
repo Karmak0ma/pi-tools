@@ -7,7 +7,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { forkChildHistory } from "./continuation.js";
+import { forkChildHistory, type HistoryPoint } from "./continuation.js";
 import { discoverSessionFiles } from "./session-watcher.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -194,7 +194,7 @@ export async function writePromptToTempFile(
 // ─── RPC Session ─────────────────────────────────────────────────────────────
 
 export interface ChildRunResult {
-  /** Runtime-only source for a completed request's continuation snapshot. */
+  /** Transcript that holds an ended request's history, for a continuation. */
   sessionFile?: string;
   /** Exact completed-entry boundary when the writer stays alive (Herdr). */
   sessionBytes?: number;
@@ -264,8 +264,8 @@ export interface RunChildOptions {
   parentSessionDir?: string;
   /** Parent session file, recorded in the child directory (PARENT_SESSION_MARKER). */
   parentSessionFile?: string;
-  /** Frozen history from a completed request, forked before prompting. */
-  continueFrom?: string;
+  /** History of an ended request, forked before prompting. */
+  continueFrom?: HistoryPoint;
   /** Test seam for deterministic JSONL transport tests; production uses spawn. */
   spawnProcess?: typeof spawn;
   /** Pause budget before escalating to kill; default pauseTimeoutForChild(). */

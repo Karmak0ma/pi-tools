@@ -58,9 +58,7 @@ describe("subagent continuation tool", () => {
       expect(secondId).not.toBe(firstId);
       expect(second.content[0].text).toContain(secondId);
       expect(second.content[0].text).toContain("answer 2");
-      expect(specs[1].continueFrom).toBeDefined();
-      expect(specs[1].continueFrom).not.toBe(source);
-      expect(fs.readFileSync(specs[1].continueFrom!, "utf8")).toBe(fs.readFileSync(source, "utf8"));
+      expect(specs[1].continueFrom).toEqual({ sessionFile: source, bytes: fs.statSync(source).size });
 
       const third = await call("subagent_continue", { taskId: secondId, task: "third", async: true });
       expect(third.details.background).toBe(true);
@@ -153,9 +151,11 @@ describe("subagent continuation tool", () => {
       expect((await after.call("subagent_continue", { taskId: "task-1", task: "no" })).content[0].text).toContain("task-2");
       const next = await after.call("subagent_continue", { taskId: "task-2", task: "three" });
       expect(next.details.taskIds).toEqual(["task-4"]);
-      expect(specs[3].continueFrom).toMatch(/task-2\.continuation$/);
+      // The position must survive the session file, or later input leaks in.
+      const history = { sessionFile: source, bytes: fs.statSync(source).size };
+      expect(specs[3].continueFrom).toEqual(history);
       await after.call("subagent_continue", { taskId: "task-3", task: "four" });
-      expect(specs[4].continueFrom).toMatch(/task-3\.continuation$/);
+      expect(specs[4].continueFrom).toEqual(history);
 
       // What was restored is not saved again.
       await after.close();

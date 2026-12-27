@@ -21,6 +21,7 @@ import type { ChildProcess } from "node:child_process";
 import { runChild, type ChildRunResult, type RunChildOptions } from "./runner.js";
 import { HerdrCli, selectBackendKind, type HerdrClient } from "./herdr.js";
 import { createHerdrBackend } from "./herdr-backend.js";
+import type { HistoryPoint } from "./continuation.js";
 import { getPaneClosePolicy } from "./child-extensions.js";
 import type { SubagentProcessControl } from "./tracker.js";
 import type { ThinkingLevel } from "./types.js";
@@ -45,8 +46,8 @@ export interface SubagentSpec {
   parentSessionDir?: string;
   /** Parent session file, recorded in the child directory so other tools can link them. */
   parentSessionFile?: string;
-  /** Frozen history for a replacement child; live continuation keeps its own writer. */
-  continueFrom?: string;
+  /** History for a replacement child; live continuation keeps its own writer. */
+  continueFrom?: HistoryPoint;
   /** Tool-call abort signal for the parent's subagent tool invocation. */
   signal?: AbortSignal;
   /** Observation callbacks. The Herdr backend emits synthetic session events. */

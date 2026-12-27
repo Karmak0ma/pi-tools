@@ -26,10 +26,10 @@
  */
 
 import * as fs from "node:fs/promises";
-import * as path from "node:path";
 import type { AgentConfig } from "./types.js";
 import { findAgent, formatAgentList } from "./agents.js";
 import type { SubagentBackend, SubagentHandle, SubagentSpec } from "./backends.js";
+import type { HistoryPoint } from "./continuation.js";
 import type { ChildExtensionUIBroker, ChildUIDialogPresenter, ChildUIRequestOwner } from "./extension-ui-broker.js";
 import type { ChildRunResult } from "./runner.js";
 import {
@@ -114,7 +114,7 @@ export interface SavedTask {
   conversation: string;
   status: TaskStatus;
   summary: PersistedTaskSummary;
-  continuation?: { spec: SubagentSpec; sessionFile: string };
+  continuation?: { spec: SubagentSpec } & HistoryPoint;
 }
 
 // ─── Implementation ──────────────────────────────────────────────────────────
@@ -131,7 +131,7 @@ interface TaskRecord {
   result: Promise<PersistedTaskSummary>;
   /** One owner across the whole chain; queued follow-ups also hold the lock. */
   conversation: { firstTaskId: string; latestTaskId: string; activeTaskId?: string };
-  continuation?: { spec: SubagentSpec; sessionFile: string; resume?: SubagentHandle["resume"] };
+  continuation?: { spec: SubagentSpec; resume?: SubagentHandle["resume"] } & HistoryPoint;
   /** Kills the child that outlives this settled request (see closeIdle). */
   close?: SubagentHandle["close"];
   settled?: boolean;
@@ -238,7 +238,8 @@ export class SubagentTaskManager {
     this.deps.tracker.add(instance);
     const controller = new AbortController();
     const broker = this._broker;
-    const spec = { ...previous.continuation.spec, taskText, continueFrom: previous.continuation.sessionFile };
+    const { sessionFile, bytes } = previous.continuation;
+    const spec = { ...previous.continuation.spec, taskText, continueFrom: { sessionFile, bytes } };
     conversation.activeTaskId = nextId;
     const result = this.runContinuation(instance, spec, broker, controller.signal, uiContext, previous.continuation.resume).finally(() => {
       if (conversation.activeTaskId === nextId) conversation.activeTaskId = undefined;
@@ -278,7 +279,7 @@ export class SubagentTaskManager {
         status: this.deps.tracker.get(id)?.status ?? "error",
         // The calls are only for display, and can be many.
         summary: { ...summary, toolCalls: [] },
-        continuation: saved && { spec: saved.spec, sessionFile: saved.sessionFile },
+        continuation: saved && { spec: saved.spec, sessionFile: saved.sessionFile, bytes: saved.bytes },
       });
     }, () => { record.settled = true; });
   }
@@ -597,9 +598,9 @@ export class SubagentTaskManager {
       // model again: an assistant message that ended "aborted"/"error" is
       // skipped, and a tool call without a result gets a synthetic "No result
       // provided" result (pi-ai transformMessages). Only a partly written
-      // last JSONL line could break the replay, so the snapshot is cut at the
+      // last JSONL line could break the replay, so the history ends at the
       // last complete line. The old process is gone, so the continuation
-      // always starts a new child from the snapshot.
+      // always starts a new child from that history.
       // A kill whose termination FAILED is not continuable: the old child may
       // still be running, and a second child on the same work would race it.
       const killed = signal.aborted
@@ -610,7 +611,7 @@ export class SubagentTaskManager {
       // continuable too: the parent did not stop it, the process is gone, and
       // its history was written by Pi. Without this the parent loses the whole
       // conversation after a transient provider limit. Like a kill, a crash
-      // may leave a partly written last line, so the snapshot is cut there.
+      // may leave a partly written last line, so the history ends before it.
       // A parent abort whose termination failed stays excluded (see above).
       const failedWithHistory = !signal.aborted && childResult.lifecycle === "failed";
       const continuable = childResult.paused
@@ -620,24 +621,20 @@ export class SubagentTaskManager {
       let continuationSaved = false;
       if (continuable && childResult.sessionFile) {
         try {
-          // Freeze a replacement child's context at the completed boundary.
+          // Fix a replacement child's context at the completed boundary: a
+          // position in the transcript, not a copy (see HistoryPoint).
           // An open Herdr child instead keeps its live conversation, including
           // manual input; only its backend decides whether reuse is possible.
-          // The non-JSONL suffix keeps snapshots out of the session watcher.
-          const snapshot = path.join(path.dirname(childResult.sessionFile), `${id}.continuation`);
           const history = await fs.readFile(childResult.sessionFile);
-          // A kill or a failure has no clean stop boundary: keep everything up to the last
-          // complete line (see above). Otherwise use the monitor's boundary.
-          const boundary = killed || failedWithHistory
-            ? history.lastIndexOf(0x0a) + 1
-            : childResult.sessionBytes ?? history.length;
-          if (boundary === 0) throw new Error("No complete history entry to continue from");
-          if (history.length < boundary) throw new Error("Completed history was truncated");
-          // Preserve the monitor's exact stop boundary, not later input from
-          // the still-live pane. A late abort cannot revoke a completed reply.
-          await fs.writeFile(snapshot, history.subarray(0, boundary), { mode: 0o600 });
+          // A kill or a failure has no clean stop boundary. Otherwise use the
+          // monitor's exact one, not later input from the still-live pane. A
+          // late abort cannot revoke a completed reply.
+          const end = killed || failedWithHistory ? history.length : childResult.sessionBytes ?? history.length;
+          if (history.length < end) throw new Error("Completed history was truncated");
+          const bytes = history.subarray(0, end).lastIndexOf(0x0a) + 1;
+          if (bytes === 0) throw new Error("No complete history entry to continue from");
           if (this.records.get(id) === record) {
-            record.continuation = { spec, sessionFile: snapshot, resume: handle.resume };
+            record.continuation = { spec, sessionFile: childResult.sessionFile, bytes, resume: handle.resume };
             record.conversation.latestTaskId = id;
             continuationSaved = true;
           }

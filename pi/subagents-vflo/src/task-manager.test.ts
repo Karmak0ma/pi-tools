@@ -214,7 +214,9 @@ describe("SubagentTaskManager", () => {
       // capability. Calling spawn instead would silently open a second pane.
       expect(resume).toHaveBeenCalledOnce();
       expect(children[1].spec.signal).not.toBe(children[0].spec.signal);
-      expect(fs.readFileSync(children[1].spec.continueFrom!, "utf8")).toBe(history);
+      expect(children[1].spec.continueFrom).toEqual({ sessionFile, bytes: Buffer.byteLength(history) });
+      // A second copy of each transcript once filled the disk.
+      expect(fs.readdirSync(path.dirname(sessionFile)).filter((name) => name.endsWith(".continuation"))).toEqual([]);
       children[1].finish("follow-up result", sessionFile);
       const [oldResult, newResult] = await manager.wait([first, second]);
       expect([oldResult.finalOutput, newResult.finalOutput]).toEqual(["original", "follow-up result"]);
@@ -380,7 +382,7 @@ describe("SubagentTaskManager", () => {
 
       manager.continue(id, "go on", undefined);
       await settle();
-      expect(fs.readFileSync(specs[1]!.continueFrom!, "utf8")).toBe('{"entry":1}\n');
+      expect(specs[1]!.continueFrom).toEqual({ sessionFile, bytes: Buffer.byteLength('{"entry":1}\n') });
     } finally {
       await manager.resetSession();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -472,10 +474,8 @@ describe("SubagentTaskManager", () => {
 
       manager.continue(id, "go on", undefined);
       await settle();
-      const continueFrom = specs[1]?.continueFrom;
-      expect(continueFrom).toBeDefined();
       // A broken last JSONL line would break the replay of the history.
-      expect(fs.readFileSync(continueFrom!, "utf8")).toBe('{"entry":1}\n{"entry":2}\n');
+      expect(specs[1]?.continueFrom).toEqual({ sessionFile, bytes: Buffer.byteLength('{"entry":1}\n{"entry":2}\n') });
     } finally {
       await manager.resetSession();
       fs.rmSync(dir, { recursive: true, force: true });

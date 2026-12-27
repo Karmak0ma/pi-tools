@@ -156,10 +156,14 @@ Rules and limits:
   - A follow-up then always starts a new child from the saved history. An idle
     Herdr pane from before is not used again; close it yourself.
   - A crash of the parent saves nothing about the tasks that ran at that moment.
-- Continuation requires readable completed child history. If saving it fails,
+- Continuation requires readable completed child history. If it cannot be read,
   the task still returns its original result with a warning, but cannot be
-  continued. Frozen snapshots (`task-N.continuation`) live beside child JSONL
-  files and follow the same manual cleanup policy.
+  continued. A task keeps only a position in the child JSONL file, not a copy,
+  so a deleted JSONL file ends the conversation. If a newer Pi migrated the
+  file to another session format, the continuation is refused.
+  `task-N.continuation` files are full copies from older versions. Only tasks
+  from that time still use them; delete them when you no longer need to
+  continue those tasks.
 
 A nested agent must declare `subagent_continue` in its `tools:` allowlist if it
 needs to issue follow-ups; declaring `subagent` alone does not grant that tool.

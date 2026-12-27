@@ -42,6 +42,10 @@ describe("DefaultBackend", () => {
         .split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((entry) => entry.message?.stopReason === "stop");
       original.appendMessage(stop.message);
       const source = original.getSessionFile()!;
+      const bytes = fs.statSync(source).size;
+      const messages = original.buildSessionContext().messages;
+      // Typed into the still-open pane after the task ended.
+      original.appendMessage({ role: "user", content: "later input", timestamp: 2 });
       const before = fs.readFileSync(source, "utf8");
       let forkFile = "";
       const spawnProcess = vi.fn((_command: string, args: string[]) => {
@@ -49,20 +53,35 @@ describe("DefaultBackend", () => {
         expect(forkFile).not.toBe(source);
         const fork = SessionManager.open(forkFile);
         expect(fork.getSessionId()).not.toBe(original.getSessionId());
-        expect(fork.buildSessionContext().messages).toEqual(original.buildSessionContext().messages);
+        expect(fork.buildSessionContext().messages).toEqual(messages);
+        // session-manager would take a .jsonl source for the parent session.
+        expect(fork.getHeader()?.parentSession).not.toMatch(/\.jsonl$/);
+        expect(fs.readdirSync(path.dirname(forkFile)).filter((name) => name.endsWith(".continuation"))).toEqual([]);
         return new FakeRpcChild();
       });
       const spec = {
         resolvedTools: ["read"], resolvedCwd: dir, agentName: "worker", agentPrompt: "",
         taskText: "what did I ask you to remember?", parentSessionDir: dir,
-        continueFrom: source, spawnProcess: spawnProcess as any,
+        continueFrom: { sessionFile: source, bytes }, spawnProcess: spawnProcess as any,
       };
       const handle = await createDefaultBackend().spawn(spec);
       expect((await handle.result).sessionFile).toBe(forkFile);
       expect(fs.readFileSync(source, "utf8")).toBe(before);
-      const missing = await createDefaultBackend().spawn({ ...spec, continueFrom: path.join(dir, "missing") });
-      await expect(missing.result).rejects.toThrow();
-      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      // Parent sessions saved before positions existed name a full copy.
+      const copy = path.join(dir, "task-1.continuation");
+      fs.writeFileSync(copy, before.slice(0, bytes));
+      await (await createDefaultBackend().spawn({ ...spec, continueFrom: { sessionFile: copy } })).result;
+      expect(spawnProcess).toHaveBeenCalledTimes(2);
+      // A missing or rewritten transcript must fail, not start without context.
+      for (const continueFrom of [
+        { sessionFile: path.join(dir, "missing") },
+        { sessionFile: source, bytes: bytes - 1 },
+        { sessionFile: source, bytes: before.length + 100 },
+      ]) {
+        const refused = await createDefaultBackend().spawn({ ...spec, continueFrom });
+        await expect(refused.result).rejects.toThrow();
+      }
+      expect(spawnProcess).toHaveBeenCalledTimes(2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

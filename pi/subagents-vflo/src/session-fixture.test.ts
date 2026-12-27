@@ -167,7 +167,7 @@ describe("real session JSONL contract", () => {
       session.appendMessage({ role: "user", content: text, timestamp: 3 });
       session.appendMessage({ ...entry.message, content: [{ type: "text", text: "new reply" }] });
     });
-    const nextSpec = { ...spec, taskText: "follow-up", continueFrom: frozen };
+    const nextSpec = { ...spec, taskText: "follow-up", continueFrom: { sessionFile: frozen } };
     const next = await handle.resume!(nextSpec);
     const result = await next.result;
     expect(result.finalOutput).toBe("new reply");
@@ -233,7 +233,7 @@ describe("real session JSONL contract", () => {
     const fake = makeFake();
     const handle = await makeBackend(fake).spawn({
       resolvedTools: ["read"], resolvedCwd: dir, agentName: "explore", agentPrompt: "",
-      taskText: "follow-up", parentSessionDir: dir, continueFrom: source,
+      taskText: "follow-up", parentSessionDir: dir, continueFrom: { sessionFile: source, bytes: Buffer.byteLength(before) },
     });
     const forkFile = fake.startedArgs[fake.startedArgs.indexOf("--session") + 1];
     try {
