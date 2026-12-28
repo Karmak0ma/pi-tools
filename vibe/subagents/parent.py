@@ -29,7 +29,7 @@ import uuid
 
 from vibe.extensions import SessionContext
 
-from .agents import Agent
+from .agents import Agent, install_prompt
 from .child import (
     DEPTH_VARIABLE,
     FOLDER_VARIABLE,
@@ -320,12 +320,16 @@ class Team:
         # The parent's model may be one it was only switched to.
         model = agent.model or self._session.model
         chosen = {"--model": model, "--thinking": agent.thinking}
+        if agent.replaces_prompt:
+            # Vibe keeps the data of this extension in <home>/extension-data/subagents.
+            chosen["--agent"] = install_prompt(agent, self._data_dir.parents[1])
         session_id = str(uuid.uuid4())
         child = Child(
             folder=self._folder / session_id,
             session_id=session_id,
             agent=agent.name,
-            instructions=agent.instructions,
+            # What the subagent adds to its system prompt itself.
+            instructions="" if agent.replaces_prompt else agent.instructions,
             subagents=agent.subagents,
             first_options=[f"{name}={v}" for name, v in chosen.items() if v],
             options=self._limited(

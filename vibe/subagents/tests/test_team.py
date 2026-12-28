@@ -11,13 +11,14 @@ from concurrent.futures import Future
 import json
 from pathlib import Path
 import time
+import tomllib
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import subagents
 from subagents import parent
-from subagents.agents import Agent, load_agents, project_folder
+from subagents.agents import Agent, load_agents, project_folder, with_defaults
 from subagents.child import _allowed, register_child
 from subagents.herdr import Herdr, HerdrError
 from subagents.parent import Child, Refused, Task, Team
@@ -334,6 +335,115 @@ def test_a_projects_agents_come_last(tmp_path: Path) -> None:
     assert found == project and project_folder(own) is None
     agents, problems = load_agents(own, found / ".vibe/agents")
     assert agents["critic"].description == "agents" and problems == []
+
+
+def test_explore_replaces_the_prompt_of_vibe(world: _World) -> None:
+    # As in Vibe's home, where the data of an extension is two folders down.
+    home = world.path / "home"
+    (home / "extension-data").mkdir(parents=True)
+    data = home / "extension-data/subagents"
+    agents, _ = load_agents()
+
+    async def scenario() -> tuple[Child, Child]:
+        team = Team(world.session, world.herdr, data, 0)  # type: ignore[arg-type]
+        tasks = [
+            team.start(agents[name], "go", world.path, "batch")
+            for name in ("explore", "build")
+        ]
+        explore, build = (team._tasks[task.id][0] for task in tasks)
+        await _until(lambda: len(world.herdr.scripts) == 2)
+        await team.stop()
+        return explore, build
+
+    explore, build = asyncio.run(scenario())
+    # It must not get the text a second time, after Vibe's prompt.
+    assert "--agent=subagent-explore" in explore.first_options
+    assert explore.instructions == ""
+    prompt = (home / "prompts/subagent-explore.md").read_text()
+    assert prompt.strip() == agents["explore"].instructions
+    profile = tomllib.loads((home / "agents/subagent-explore.toml").read_text())
+    assert profile["system_prompt_id"] == "subagent-explore"
+    assert build.instructions == agents["build"].instructions
+    assert not any(option.startswith("--agent") for option in build.first_options)
+
+
+def test_defaults_of_the_built_in_agents(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+    built_in, _ = load_agents()
+    assert with_defaults(built_in, settings) == built_in
+    settings.write_text(
+        '{"default_agents": {"explore": {"model": "small", "thinking": "low"},'
+        ' "build": {"model": "large"}}}'
+    )
+
+    agents = with_defaults(built_in, settings)
+
+    assert (agents["explore"].model, agents["explore"].thinking) == ("small", "low")
+    assert (agents["build"].model, agents["build"].thinking) == ("large", None)
+    assert agents["build"].subagents and agents["explore"].tools
+    # A file of that name takes the place of the agent and of its defaults.
+    (tmp_path / "build.md").write_text("---\nname: build\ndescription: x\n---\nHi\n")
+    assert with_defaults(load_agents(tmp_path)[0], settings)["build"].model is None
+
+
+@pytest.mark.parametrize(
+    ("settings", "problem"),
+    [
+        ("not JSON", "cannot be read"),
+        ('{"default_agents": []}', "must be an object"),
+        ('{"default_agents": {"biuld": {}}}', "no built-in agent biuld"),
+        ('{"default_agents": {"build": {"modell": "x"}}}', "only model and thinking"),
+        ('{"default_agents": {"build": {"model": ""}}}', "model must be a text"),
+    ],
+)
+def test_a_wrong_default_is_told(tmp_path: Path, settings: str, problem: str) -> None:
+    (tmp_path / "settings.json").write_text(settings)
+    with pytest.raises(ValueError, match=problem):
+        with_defaults(load_agents()[0], tmp_path / "settings.json")
+
+
+@pytest.mark.parametrize(
+    ("asked", "options"),
+    [
+        ({}, ("--model=large", "--thinking=low")),
+        ({"model": "other", "thinking": "high"}, ("--model=other", "--thinking=high")),
+    ],
+)
+def test_the_tool_starts_with_the_default(
+    world: _World, monkeypatch: pytest.MonkeyPatch, asked: dict[str, str], options: Any
+) -> None:
+    tools: dict[str, Any] = {}
+    vibe: Any = SimpleNamespace(
+        data_dir=world.path / "data",
+        on=lambda event: lambda handler: handler,
+        register_tool=lambda tool: tools.setdefault(tool.name, tool),
+        register_command=lambda command: None,
+    )
+    monkeypatch.delenv("VIBE_SUBAGENT_DIR", raising=False)
+    monkeypatch.delenv("VIBE_SUBAGENT_DEPTH", raising=False)
+    monkeypatch.setattr(Herdr, "around", lambda: world.herdr)
+    subagents.extension(vibe)
+    (world.path / "data").mkdir(exist_ok=True)
+    # Written after the start: a change needs no reload.
+    (world.path / "data/settings.json").write_text(
+        '{"default_agents": {"build": {"model": "large", "thinking": "low"}}}'
+    )
+    started: list[Agent] = []
+
+    def start(agent: Agent, *_: Any) -> None:
+        started.append(agent)
+        raise Refused("enough")
+
+    team: Any = SimpleNamespace(wakes=False, start=start)
+    session: Any = SimpleNamespace(
+        state={"team": team}, cwd=world.path, folder_trust=lambda folder: "trusted"
+    )
+    task = {"agent": "build", "task": "go", **asked}
+    with pytest.raises(ToolError, match="enough"):
+        asyncio.run(
+            tools["subagent"].run(ToolInvocation("call", {"tasks": [task]}), session)
+        )
+    assert (f"--model={started[0].model}", f"--thinking={started[0].thinking}") == options
 
 
 def test_a_list_of_tools_allows_only_those() -> None:

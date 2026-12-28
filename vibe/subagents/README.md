@@ -71,7 +71,16 @@ The model sees them as `subagents__<name>`.
 
 `explore` may only use the tools to read, search and look things up, and a shell, with
 which it is only told not to change anything. `build` can do everything that the session
-which starts it can, and may start subagents. Others are Markdown files:
+which starts it can, and may start subagents.
+
+`build` has Vibe's own system prompt with a few lines added. In `explore` its prompt takes
+the place of the part of Vibe's that is about editing and talking to you; the tools,
+skills, `AGENTS.md` and the text of other extensions stay. Vibe does that only for an agent
+profile, so the extension writes `agents/subagent-explore.toml` and
+`prompts/subagent-explore.md` in `~/.vibe`. Do not edit those, they are written again: to
+change the agent, make a file named `explore`.
+
+Others are Markdown files:
 
 - yours in `~/.vibe/extension-data/subagents/agents/`; `/reload` reads them again;
 - a project's in `.vibe/agents/` of the closest folder at or above the one the task
@@ -94,8 +103,8 @@ disabled_tools: [todo]             # optional; may use all but these
 You review code. Look for bugs first.
 ```
 
-The text is added to the system prompt. Without a `model`, a subagent uses the one its
-parent is set to. A tool that is not allowed is still in the model's list, but each call
+The text is added to Vibe's system prompt. Without a `model`, a subagent uses the one its
+parent is set to; [settings](#settings) can give the built-in ones a default. A tool that is not allowed is still in the model's list, but each call
 is refused. With `tools`, name the tools of extensions too: DCP's are `dcp__*`,
 and those to start subagents `subagents__*`.
 Subagents can be nested three deep.
@@ -112,7 +121,23 @@ built-in agents too: a `build` started by an agent with `tools: [read_file,
 | Name | Meaning |
 | --- | --- |
 | `keep_subagent_panes_open` | `close_on_success_and_failure` (default), `close_on_success` or `never_close`. A paused subagent always keeps its pane |
+| `default_agents` | The model and thinking of the built-in agents, see below |
 | `environment` | Names of variables that subagents get from the parent. A pane has the environment of the Herdr server, so a key you exported in one shell is not there. `PATH` and `VIBE_HOME` always come along |
+
+```json
+{
+  "default_agents": {
+    "explore": { "model": "claude-code/claude-haiku-5-5", "thinking": "low" },
+    "build": { "model": "claude-code/claude-opus-5-6", "thinking": "medium" }
+  }
+}
+```
+
+`model` is an alias as `/model` has it, and both are optional: what is left out comes from
+the session that starts the subagent. What a task asks for goes before these defaults, and
+a Markdown file named `explore` or `build` replaces the agent together with them. With a
+mistake in `default_agents`, no subagent starts and the answer says what to correct. A new
+default holds for new subagents, not for one that is continued.
 
 In `~/.vibe/config.toml`, `disabled_in_subagents` under `[extensions]` names extensions
 that subagents go without.

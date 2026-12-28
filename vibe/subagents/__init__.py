@@ -25,7 +25,7 @@ from vibe.extensions import (
     ToolInvocation,
 )
 
-from .agents import Agent, load_agents, project_folder
+from .agents import Agent, load_agents, project_folder, with_defaults
 from .child import DEPTH_VARIABLE, FOLDER_VARIABLE, register_child
 from .herdr import Herdr
 from .parent import MAX_AT_ONCE, MAX_TASK_BYTES, Refused, Task, Team
@@ -94,12 +94,20 @@ def _register_parent(
         from whoever wrote the repository."""
         project = project_folder(cwd)
         if project is None or session.folder_trust(project) != "trusted":
-            return agents
+            return configured(agents)
         found, wrong = load_agents(own_agents, project / ".vibe/agents")
         for problem in wrong:
             if problem not in problems:
                 session.notify(problem)
-        return found
+        return configured(found)
+
+    def configured(found: dict[str, Agent]) -> dict[str, Agent]:
+        # Read each time, so that a change needs no reload.
+        settings = vibe.data_dir / "settings.json"
+        try:
+            return with_defaults(found, settings)
+        except ValueError as error:
+            raise Refused(f"the user has to correct {settings}: {error}") from error
 
     @vibe.on("session_start")
     async def start(event: SessionStartEvent, session: SessionContext) -> None:
