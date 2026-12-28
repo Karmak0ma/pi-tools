@@ -26,6 +26,7 @@ Extensions, themes, and configuration for the Pi coding agent, Mistral Vibe and 
 | [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, as an extension of the fork. |
 | [subagents](vibe/subagents/README.md) | Subagents in Herdr panes. |
 | [sidebar](vibe/sidebar/README.md) | Model, context, plan limits, usage, todos, subagents and git diff beside the conversation. |
+| [usage](vibe/usage/README.md) | What is left of the Claude, ChatGPT and Copilot plans, in the bottom line, the sidebar and `/limits`. |
 | [themes](vibe/README.md#block-themes) | Themes that give each kind of message its own background, with monokai-vflo as the example. |
 | [vibe-dcp](vibe/vibe-dcp/README.md) | The older DCP, which runs pi-dcp itself over MCP. Not part of the setup. |
 
@@ -46,3 +47,9 @@ If you followed the older instruction to disable Pi compaction, enable it once i
 Extensions use `"*"` for Pi-provided package dependencies so a Pi update does not require changing extension version ranges. Pi supplies these packages at runtime; do not bundle a separate runtime copy. Development dependencies also use `"*"` where local typechecking needs them.
 
 Package lockfiles record exact development installs for repeatable checks, not a required Pi host version. To test against a newer Pi release, update the Pi packages in the affected extension with `npm update`, then run its checks. A wildcard does not guarantee API compatibility: keep capability checks and rerun tests after Pi updates. Historical version-adoption plans do not override this policy.
+
+## License
+
+[Apache License 2.0](LICENSE), for everything in this repository unless noted here. [NOTICE](NOTICE) has the credits, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) has the MIT notices of the code we adapted.
+
+[vibe/fork](vibe/README.md#the-fork) holds our changes to Mistral Vibe, which is under Apache 2.0 as well. Earlier commits had other licenses: AGPL-3.0-or-later for pi-dcp and its Vibe versions, MIT for the rest.

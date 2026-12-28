@@ -9,7 +9,7 @@
     "extensions": ["./src/index.ts"]
   },
   "keywords": ["pi-package", "pi-extension", "context", "compression"],
-  "license": "AGPL-3.0-or-later",
+  "license": "Apache-2.0",
   "engines": { "node": ">=22.19.0" },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

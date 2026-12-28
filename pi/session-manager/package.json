@@ -2,6 +2,7 @@
   "name": "session-manager",
   "version": "0.1.0",
   "description": "Pi /sm browser: folders, search, preview, archive, rename and generated short titles",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "files": ["src", "README.md"],

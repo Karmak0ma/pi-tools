@@ -736,4 +736,6 @@ src/
 
 ## License
 
-Private — not published to npm.
+[Apache License 2.0](../../LICENSE). Adapted from the subagent example of [pi](https://github.com/earendil-works/pi), under the [MIT License](../../THIRD_PARTY_LICENSES.md).
+
+Not published to npm.

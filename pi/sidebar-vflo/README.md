@@ -32,3 +32,8 @@ After publishing, install the package with its npm name. The extension entrypoin
 - Click the Todos or Diff panel (fullscreen TUI mode only) to expand/collapse it.
 
 Configuration is saved in `~/.pi/agent/sidebar-vflo.json`. See [DESIGN.md](./DESIGN.md) for lifecycle, data contracts, TODO suppression, and subagent status mapping.
+
+## License
+
+[Apache License 2.0](../../LICENSE). The split pane is adapted from
+[pi-atelier](https://github.com/michaelmjhhhh/pi-atelier), under the [MIT License](../../THIRD_PARTY_LICENSES.md).

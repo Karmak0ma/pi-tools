@@ -1,6 +1,3 @@
-LICENSE-NOTICE: AGPL-3.0-or-later. This is a derived work of
-[pi-dcp](../../pi/pi-dcp/README.md), which is AGPL-3.0-or-later.
-
 # dcp-python
 
 The rules of pi-dcp in Python. The model compresses older work into summaries,
@@ -15,17 +12,11 @@ messages arrive as one consistent list, so none of that exists.
 
 ## Use in Vibe
 
-Two ways, neither in a release of Vibe:
-
-- **As an extension**, in [the fork](../README.md#the-fork). [install.sh](../install.sh)
-  links it, or do it by hand:
-  `ln -s /path/to/pi-tools/vibe/dcp-python ~/.vibe/extensions/dcp`, then restart
-  Vibe. `/dcp` works like in pi-dcp. Settings and statistics are in
-  `~/.vibe/extension-data/dcp`.
-- **Built in**, an experiment on the branch `feat/builtin-dcp`, which is not in this
-  repository: `vibe/app_server/_dcp` is a copy of
-  `dcp_engine`, switched on with `[dcp] enabled = true`. After a change here, copy
-  the files again: `cp dcp_engine/*.py <vibe>/vibe/app_server/_dcp/`.
+It needs [the fork](../README.md#the-fork); no release of Vibe can load it.
+[install.sh](../install.sh) links it, or do it by hand:
+`ln -s /path/to/pi-tools/vibe/dcp-python ~/.vibe/extensions/dcp`, then restart
+Vibe. `/dcp` works like in pi-dcp. Settings and statistics are in
+`~/.vibe/extension-data/dcp`.
 
 `tests/e2e_vibe.py` runs the extension in Vibe's terminal UI; the file says how.
 
@@ -119,3 +110,8 @@ Small limits:
 Not ported, because the host cannot produce it: host context edits, images, shell
 (`!`) messages, native compaction summaries, thinking parts, aborted replies,
 `old-error-input` pruning and version-1 entries of old Pi sessions.
+
+## License
+
+[Apache License 2.0](../../LICENSE), like [pi-dcp](../../pi/pi-dcp/README.md#license), which this is a port of. The stemmer is a port of
+the `stemmer` npm package, under the [MIT License](../../THIRD_PARTY_LICENSES.md).

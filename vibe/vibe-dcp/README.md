@@ -111,3 +111,7 @@ npm run check
 `test/e2e_vibe.py` runs it in Vibe's terminal UI against a mock model; the file
 says how. `src/pi-stub.ts` stands in for Pi's packages: when pi-dcp imports a new
 name from them, the server does not start until the name is there.
+
+## License
+
+[Apache License 2.0](../../LICENSE), like [pi-dcp](../../pi/pi-dcp/README.md#license).

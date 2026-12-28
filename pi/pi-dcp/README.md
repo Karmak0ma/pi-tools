@@ -193,4 +193,4 @@ Logs, notifications, and statistics contain metadata and reason codes only; they
 
 ## License
 
-AGPL-3.0-or-later. Distribution must include corresponding source, this license notice, and attribution for the Pi/OpenCode compatibility fixtures where applicable.
+[Apache License 2.0](LICENSE). The behavior, option names and several defaults follow [OpenCode DCP](https://www.npmjs.com/package/@tarquinen/opencode-dcp), a separate project under AGPL-3.0-or-later.

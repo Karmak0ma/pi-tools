@@ -9,6 +9,7 @@ Everything needed to have our Mistral Vibe on another computer:
 | [dcp-python/](dcp-python/README.md) | [DCP](#dcp): compresses old context |
 | [subagents/](subagents/README.md) | [Subagents](#subagents) in Herdr panes |
 | [sidebar/](sidebar/README.md) | [Sidebar](#sidebar) beside the conversation |
+| [usage/](usage/README.md) | [Usage](#usage): what is left of the Claude, ChatGPT and Copilot plans |
 | [themes/](themes) | [Block themes](#block-themes), with `monokai-vflo` as the example |
 | [config.example.toml](config.example.toml) | The settings that go with it |
 
@@ -175,7 +176,7 @@ text behind them. Tool output that is there twice is sent once. The stored sessi
 change. Vibe's own automatic compaction waits while DCP is at work. `/dcp` shows what was saved
 and holds the settings.
 
-It is a Python port of [pi-dcp](../pi/pi-dcp/README.md), under AGPL-3.0-or-later like that. The
+It is a Python port of [pi-dcp](../pi/pi-dcp/README.md). The
 link in `~/.vibe/extensions` must be called `dcp`. More: [dcp-python](dcp-python/README.md).
 
 ## Subagents
@@ -191,6 +192,12 @@ More: [subagents](subagents/README.md).
 A panel at the right with the model, how full the context is, plan limits, tokens, todos,
 subagents and the git diff. **Alt+S** hides it, and `/sidebar settings` chooses sections and
 colors. It needs 100 columns. More: [sidebar](sidebar/README.md).
+
+## Usage
+
+With a model of a Claude, ChatGPT or Copilot plan, the bottom line and the sidebar show what is
+left of it. `/limits` shows all three with their reset times. It asks Claude Code and Codex,
+which must be installed and signed in, and GitHub after `/login copilot`. More: [usage](usage/README.md).
 
 ## Block themes
 
@@ -214,3 +221,7 @@ tool_error = "#523c45"
 [our Pi theme](../pi/monokai-vflo/README.md), with blocks for your messages and for tool calls
 that run, ended well or failed. Pick a theme with `/theme`; after an edit, `/theme` or `/reload`
 shows it.
+
+## License
+
+[Apache License 2.0](../LICENSE), for the extensions, themes and scripts here and for the fork.

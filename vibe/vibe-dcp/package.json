@@ -4,7 +4,7 @@
   "description": "Runs pi-dcp, unchanged, as a context tool of Mistral Vibe",
   "private": true,
   "type": "module",
-  "license": "AGPL-3.0-or-later",
+  "license": "Apache-2.0",
   "engines": { "node": ">=24" },
   "scripts": {
     "typecheck": "../../pi/pi-dcp/node_modules/.bin/tsc --noEmit",

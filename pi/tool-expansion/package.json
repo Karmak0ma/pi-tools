@@ -2,6 +2,7 @@
   "name": "tool-expansion-vflo",
   "version": "0.1.0",
   "description": "Per-tool mouse expansion for Pi's fullscreen TUI",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "keywords": [

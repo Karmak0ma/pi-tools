@@ -2,6 +2,7 @@
   "name": "sidebar-vflo",
   "version": "0.1.0",
   "description": "A configurable Pi sidebar without replacing the footer",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "keywords": [

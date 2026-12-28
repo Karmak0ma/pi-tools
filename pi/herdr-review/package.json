@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Review Git changes inside Pi or in a Herdr review tab and send line feedback to Pi",
+  "license": "Apache-2.0",
   "keywords": ["pi-package", "pi-extension", "herdr"],
   "engines": { "node": ">=22" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" },

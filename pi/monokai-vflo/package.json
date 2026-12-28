@@ -2,6 +2,7 @@
   "name": "monokai-vflo",
   "version": "1.0.0",
   "description": "Monokai theme and assistant message layout reconstructed from Victor's screenshots.",
+  "license": "Apache-2.0",
   "type": "module",
   "keywords": ["pi-package"],
   "files": ["index.js", "themes", "README.md", "windows-terminal-monokai.json"],
