@@ -12,10 +12,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd -P)"
 source_dir="${VIBE_FORK_DIR:-$HOME/.local/src/mistral-vibe-fork}"
 vibe_home="${VIBE_HOME:-$HOME/.vibe}"
-upstream="https://github.com/mistralai/mistral-vibe.git"
-base="v3.2.8"
+repository="https://github.com/Karmak0ma/mistral-vibe.git"
 branch="feat/python-extensions"
-bundle="$here/fork/python-extensions.bundle"
 
 fail() { echo "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || fail "$1 is missing. $2"; }
@@ -23,16 +21,12 @@ need() { command -v "$1" >/dev/null || fail "$1 is missing. $2"; }
 get_source() {
   if [ ! -d "$source_dir/.git" ]; then
     mkdir -p "$(dirname "$source_dir")"
-    git clone "$upstream" "$source_dir"
+    git clone --branch "$branch" "$repository" "$source_dir"
   fi
   cd "$source_dir"
-  git rev-parse -q --verify "$base^{commit}" >/dev/null || git fetch --tags origin
-  if git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
-    git checkout -q "$branch"
-  else
-    git checkout -q --no-track -b "$branch" "$base"
-  fi
-  git fetch -q "$bundle" "refs/heads/$branch"
+  git checkout -q "$branch"
+  # By its address: the origin of an older clone is Mistral's repository.
+  git fetch -q "$repository" "refs/heads/$branch"
   git merge -q --ff-only FETCH_HEAD ||
     fail "$source_dir has changes of its own. Move it away, or set VIBE_FORK_DIR."
   echo "Source of the fork: $source_dir, commit $(git rev-parse --short HEAD)"

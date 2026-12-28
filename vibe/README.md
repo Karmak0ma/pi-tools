@@ -5,7 +5,7 @@ Everything needed to have our Mistral Vibe on another computer:
 | Part | What it is |
 | --- | --- |
 | [install.sh](install.sh) | Builds and installs the fork, and links the rest into `~/.vibe` |
-| [fork/](fork) | [The fork](#the-fork) of Vibe, as a git bundle. The other parts need it |
+| [Karmak0ma/mistral-vibe](https://github.com/Karmak0ma/mistral-vibe) | [The fork](#the-fork) of Vibe, in a repository of its own. The other parts need it |
 | [vibe-dcp/](vibe-dcp/README.md) | [DCP](#dcp): compresses old context |
 | [subagents/](subagents/README.md) | [Subagents](#subagents) in Herdr panes |
 | [sidebar/](sidebar/README.md) | [Sidebar](#sidebar) beside the conversation |
@@ -43,7 +43,7 @@ git clone https://github.com/Karmak0ma/pi-tools.git ~/repos/pi-tools
 ~/repos/pi-tools/vibe/install.sh
 ```
 
-This clones Vibe from Mistral's GitHub, adds our commits, and builds it, which takes 5 to 20
+This clones the fork from GitHub and builds it, which takes 5 to 20
 minutes. It downloads from GitHub, rustup, crates.io and PyPI, so it fails where a proxy blocks
 one of them. The `vibe` command it installs replaces one that `uv` installed before. Every Vibe
 must be closed.
@@ -116,10 +116,11 @@ Start `vibe`. The first start asks for a Mistral account. After that:
 ### Update
 
 `git pull` here is enough for the extensions and the theme; then `/reload` in Vibe. When
-`fork/` changed, close every Vibe and run `install.sh` again.
+[the fork](https://github.com/Karmak0ma/mistral-vibe/commits) changed, close every Vibe and run
+`install.sh` again: it fetches the changes and builds them.
 
-Behind a proxy, `git pull` works the same. When `fork/` changed, download the wheel of the latest
-release and run the `pip3` lines [above](#behind-a-company-proxy) again.
+Behind a proxy, `git pull` works the same. When there is a new
+[release](https://github.com/Karmak0ma/pi-tools/releases/latest), download its wheel and run the `pip3` lines [above](#behind-a-company-proxy) again.
 
 ### Remove
 
@@ -128,8 +129,9 @@ delete the links in `~/.vibe/extensions` and `~/.vibe/themes`. With Mistral's ow
 
 ## The fork
 
-[Mistral Vibe](https://github.com/mistralai/mistral-vibe) 3.2.8 with our commits, on the
-branch `feat/python-extensions`. Nothing of it is in a release of Mistral. It adds:
+[Mistral Vibe](https://github.com/mistralai/mistral-vibe) 3.2.8 with our commits, in
+[Karmak0ma/mistral-vibe](https://github.com/Karmak0ma/mistral-vibe) on the branch
+`feat/python-extensions`. Nothing of it is in a release of Mistral. It adds:
 
 - **Python extensions.** A file or folder in `~/.vibe/extensions` runs inside Vibe. It can
   edit what the model is sent, check and change tool calls, add tools and slash commands,
@@ -149,11 +151,11 @@ Its documents are in the source, which `install.sh` puts in `~/.local/src/mistra
 `docs/extensions.md` tells how to write an extension, `docs/providers.md` is about accounts and
 `docs/themes.md` about themes.
 
-`fork/python-extensions.bundle` holds our commits only, on top of Mistral's tag `v3.2.8`.
-To work on the fork, commit on its branch and write the bundle again:
+To work on the fork, commit on its branch and push it. `install.sh` builds what is pushed:
 
 ```bash
-git -C <fork> bundle create ~/repos/pi-tools/vibe/fork/python-extensions.bundle v3.2.8..feat/python-extensions
+git clone git@github.com:Karmak0ma/mistral-vibe.git
+git push origin feat/python-extensions
 ```
 
 Then make a release with the new wheel, for the computers that cannot build. Build it in a clean
@@ -164,8 +166,7 @@ cd ~/.local/src/mistral-vibe-fork && uv build --wheel -o /tmp/wheel && rm -rf vi
 gh release create vibe-3.2.8-fork.<number> /tmp/wheel/*.whl -R Karmak0ma/pi-tools --latest
 ```
 
-After a move to a newer Vibe, change the name of the wheel and the tag here and `base` in `install.sh`. Computers that
-have the old source must then delete it first.
+After a move to a newer Vibe, change the name of the wheel and the tag here.
 
 The fork keeps Vibe's license, Apache 2.0.
 

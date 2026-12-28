@@ -52,4 +52,4 @@ Package lockfiles record exact development installs for repeatable checks, not a
 
 [Apache License 2.0](LICENSE), for everything in this repository unless noted here. [NOTICE](NOTICE) has the credits, and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) has the MIT notices of the code we adapted.
 
-[vibe/fork](vibe/README.md#the-fork) holds our changes to Mistral Vibe, which is under Apache 2.0 as well. Earlier commits had other licenses: AGPL-3.0-or-later for pi-dcp and its Vibe versions, MIT for the rest.
+[Our fork of Mistral Vibe](https://github.com/Karmak0ma/mistral-vibe) is under Apache 2.0 as well. Earlier commits had other licenses: AGPL-3.0-or-later for pi-dcp and its Vibe versions, MIT for the rest.
