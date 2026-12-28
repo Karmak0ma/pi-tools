@@ -14,7 +14,10 @@ warning = "#e7c664"
 error = "#fc5d7c"
 surface = "#363944"
 border = "#828a9a"
+input_border = "#76cce0"
+prompt = "#76cce0"
 selection = "#414550"
+muted = "#7f8490"
 
 # As in pi, the answers of the model and its thinking stay on the plain background: what has none
 # stands out against what has one. `assistant` and `thinking` give them one.
@@ -22,6 +25,35 @@ selection = "#414550"
 user = "#313b42"
 user_text = "#e2e2e3"
 thinking_text = "#595f6f"
+thinking_italic = true
 tool = "#3c4c43"
 tool_running = "#3c4052"
 tool_error = "#523c45"
+tool_title = "#e2e2e3"
+tool_detail = "#76cce0"
+
+[markdown]
+heading = "#9ed072"
+strong = "#f8f8f2"
+code = "#f39660"
+code_bold = false
+link = "#76cce0"
+list = "#9ed072"
+table_header = "#f8f8f2"
+fence = "#414550"
+quote_italic = true
+
+[syntax]
+comment = "#595f6f"
+keyword = "#fc5d7c"
+function = "#76cce0"
+class = "#76cce0"
+builtin = "#9ed072"
+string = "#e7c664"
+number = "#b39df3"
+constant = "#b39df3"
+variable = "#e2e2e3"
+operator = "#e2e2e3"
+decorator = "#7f8490"
+tag = "#fc5d7c"
+attribute = "#e2e2e3"
