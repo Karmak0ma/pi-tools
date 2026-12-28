@@ -23,12 +23,12 @@ Extensions, themes, and configuration for the Pi coding agent, Mistral Vibe and 
 | Part | Summary |
 | --- | --- |
 | [fork](vibe/README.md#the-fork) | Vibe 3.2.8 with Python extensions, themes of your own, tool results in the conversation, and Claude, ChatGPT and Copilot plans. |
-| [dcp-python](vibe/dcp-python/README.md) | The rules of pi-dcp in Python, as an extension of the fork. |
+| [vibe-dcp](vibe/vibe-dcp/README.md) | The rules of pi-dcp in Python, as an extension of the fork. |
 | [subagents](vibe/subagents/README.md) | Subagents in Herdr panes. |
 | [sidebar](vibe/sidebar/README.md) | Model, context, plan limits, usage, todos, subagents and git diff beside the conversation. |
 | [usage](vibe/usage/README.md) | What is left of the Claude, ChatGPT and Copilot plans, in the bottom line, the sidebar and `/limits`. |
 | [themes](vibe/README.md#block-themes) | Themes that give each kind of message its own background, with monokai-vflo as the example. |
-| [vibe-dcp](vibe/vibe-dcp/README.md) | The older DCP, which runs pi-dcp itself over MCP. Not part of the setup. |
+| [vibe-dcp-mcp](vibe/vibe-dcp-mcp/README.md) | The older DCP, which runs pi-dcp itself over MCP. Not part of the setup. |
 
 ## Themes and other tools
 

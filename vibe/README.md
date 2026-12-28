@@ -6,15 +6,15 @@ Everything needed to have our Mistral Vibe on another computer:
 | --- | --- |
 | [install.sh](install.sh) | Builds and installs the fork, and links the rest into `~/.vibe` |
 | [fork/](fork) | [The fork](#the-fork) of Vibe, as a git bundle. The other parts need it |
-| [dcp-python/](dcp-python/README.md) | [DCP](#dcp): compresses old context |
+| [vibe-dcp/](vibe-dcp/README.md) | [DCP](#dcp): compresses old context |
 | [subagents/](subagents/README.md) | [Subagents](#subagents) in Herdr panes |
 | [sidebar/](sidebar/README.md) | [Sidebar](#sidebar) beside the conversation |
 | [usage/](usage/README.md) | [Usage](#usage): what is left of the Claude, ChatGPT and Copilot plans |
 | [themes/](themes) | [Block themes](#block-themes), with `monokai-vflo` as the example |
 | [config.example.toml](config.example.toml) | The settings that go with it |
 
-[vibe-dcp/](vibe-dcp/README.md) is not part of this setup. It is the older DCP, which runs
-pi-dcp itself as an MCP server and needs another branch of Vibe. The tests of `dcp-python`
+[vibe-dcp-mcp/](vibe-dcp-mcp/README.md) is not part of this setup. It is the older DCP, which runs
+pi-dcp itself as an MCP server and needs another branch of Vibe. The tests of `vibe-dcp`
 compare against it.
 
 ## Install
@@ -177,7 +177,7 @@ change. Vibe's own automatic compaction waits while DCP is at work. `/dcp` shows
 and holds the settings.
 
 It is a Python port of [pi-dcp](../pi/pi-dcp/README.md). The
-link in `~/.vibe/extensions` must be called `dcp`. More: [dcp-python](dcp-python/README.md).
+link in `~/.vibe/extensions` must be called `dcp`. More: [vibe-dcp](vibe-dcp/README.md).
 
 ## Subagents
 

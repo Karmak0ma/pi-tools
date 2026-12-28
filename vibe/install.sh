@@ -90,7 +90,7 @@ elif [ "$mode" = wheel ]; then
 fi
 
 # DCP's tools and commands are named after the link, so it must be `dcp`.
-link "$here/dcp-python" "$vibe_home/extensions/dcp"
+link "$here/vibe-dcp" "$vibe_home/extensions/dcp"
 link "$here/subagents" "$vibe_home/extensions/subagents"
 link "$here/sidebar" "$vibe_home/extensions/sidebar"
 link "$here/usage" "$vibe_home/extensions/usage"

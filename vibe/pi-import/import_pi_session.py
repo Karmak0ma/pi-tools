@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dcp-python"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vibe-dcp"))
 
 from dcp_engine import state as dcp_state  # noqa: E402
 from dcp_engine import units as dcp_units  # noqa: E402

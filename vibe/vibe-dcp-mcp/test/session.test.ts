@@ -11,7 +11,7 @@ import { beforeEach, test } from "node:test";
 import type { Edit, VibeMessage } from "../src/messages.ts";
 import type { Session as OpenSession } from "../src/session.ts";
 
-process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "vibe-dcp-"));
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "vibe-dcp-mcp-"));
 const { Session } = await import("../src/session.ts");
 
 type Message = Omit<VibeMessage, "index">;
@@ -28,7 +28,7 @@ class Conversation {
   private calls = 0;
   readonly directory: string;
 
-  constructor(directory = mkdtempSync(join(tmpdir(), "vibe-dcp-"))) { this.directory = directory; }
+  constructor(directory = mkdtempSync(join(tmpdir(), "vibe-dcp-mcp-"))) { this.directory = directory; }
 
   async request(): Promise<string[]> {
     const messages = this.messages.map((message, index) => ({ ...message, index }));

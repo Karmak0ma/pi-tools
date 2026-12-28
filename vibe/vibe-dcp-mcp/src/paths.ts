@@ -7,7 +7,7 @@ import { join } from "node:path";
 export const home = process.env.VIBE_DCP_DIR || join(homedir(), ".vibe", "dcp");
 
 /** Not in `home`: a socket's path may have about 100 characters at most. */
-export const socketDirectory = join(process.env.XDG_RUNTIME_DIR || tmpdir(), `vibe-dcp-${process.getuid?.() ?? 0}`);
+export const socketDirectory = join(process.env.XDG_RUNTIME_DIR || tmpdir(), `vibe-dcp-mcp-${process.getuid?.() ?? 0}`);
 
 /** Names the socket of the server that serves a session now. */
 export function sessionPointer(sessionId: string): string {

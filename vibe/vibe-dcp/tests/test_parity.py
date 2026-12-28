@@ -1,6 +1,6 @@
 """The differential test: the same conversation through pi-dcp and through the port.
 
-The original is vibe-dcp's ``Session``, which runs pi-dcp's own source. Every
+The original is vibe-dcp-mcp's ``Session``, which runs pi-dcp's own source. Every
 request, tool result, command and notice must be equal after the differences
 that are allowed are taken out (``normalise``): opaque ids, the refs made from
 them, dates, and texts that speak of Pi's own UI and compaction.
@@ -24,12 +24,12 @@ from harness import Python, apply
 
 ROOT = Path(__file__).resolve().parent
 DRIVER = ROOT / "parity" / "driver.ts"
-VIBE_DCP = ROOT.parent.parent / "vibe-dcp" / "src" / "session.ts"
+VIBE_DCP = ROOT.parent.parent / "vibe-dcp-mcp" / "src" / "session.ts"
 
 if shutil.which("node") is None:
     pytest.skip("node is not installed", allow_module_level=True)
 if not VIBE_DCP.is_file():
-    pytest.skip(f"vibe-dcp is missing: {VIBE_DCP}", allow_module_level=True)
+    pytest.skip(f"vibe-dcp-mcp is missing: {VIBE_DCP}", allow_module_level=True)
 
 
 class Node:

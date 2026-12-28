@@ -1,5 +1,5 @@
 /**
- * The original side of the differential test: vibe-dcp's Session, which runs
+ * The original side of the differential test: vibe-dcp-mcp's Session, which runs
  * pi-dcp unchanged, driven by JSON lines.
  *
  * pi-dcp reads its settings and writes its statistics below
@@ -14,7 +14,7 @@ import { createInterface } from "node:readline";
 
 // Before the import, as server.ts does: nothing may touch the user's real folder.
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "dcp-parity-"));
-const { Session } = await import("../../../vibe-dcp/src/session.ts");
+const { Session } = await import("../../../vibe-dcp-mcp/src/session.ts");
 
 const sessions = new Map<string, InstanceType<typeof Session>>();
 

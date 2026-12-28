@@ -49,7 +49,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## stemmer
 
-Used in `vibe/dcp-python/dcp_engine/stemmer.py`, a Python port. Source: <https://github.com/words/stemmer>
+Used in `vibe/vibe-dcp/dcp_engine/stemmer.py`, a Python port. Source: <https://github.com/words/stemmer>
 
 ```text
 (The MIT License)

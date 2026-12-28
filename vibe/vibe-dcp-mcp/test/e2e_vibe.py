@@ -1,4 +1,4 @@
-"""vibe-dcp in Vibe's own terminal UI, against Vibe's mock model server.
+"""vibe-dcp-mcp in Vibe's own terminal UI, against Vibe's mock model server.
 
 It needs a Vibe checkout with context tools, and runs from there:
 

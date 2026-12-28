@@ -280,7 +280,7 @@ class Core:
             "op": operation,
         }
         # A turn can end before there is any message to pin a decision to; the
-        # decision is then dropped, as under vibe-dcp.
+        # decision is then dropped, as under vibe-dcp-mcp.
         if call_id is not None or self.log.names:
             self.log.append(data, call_id=call_id)
             self._known.add(entry_id)

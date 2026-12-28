@@ -1,5 +1,5 @@
 {
-  "name": "vibe-dcp",
+  "name": "vibe-dcp-mcp",
   "version": "0.1.0",
   "description": "Runs pi-dcp, unchanged, as a context tool of Mistral Vibe",
   "private": true,

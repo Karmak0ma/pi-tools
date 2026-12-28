@@ -1,117 +1,117 @@
 # vibe-dcp
 
-[pi-dcp](../../pi/pi-dcp/README.md) for Mistral Vibe: the model compresses older
-work into summaries, can search what they replaced, and duplicate tool output is
-pruned. Vibe's stored history does not change.
+The rules of pi-dcp in Python. The model compresses older work into summaries,
+can search what they replaced, and duplicate tool output is pruned. The package
+`dcp_engine` knows nothing of a host: it gets messages and storage and gives
+edits. [INTERFACE.md](INTERFACE.md) is its API. Standard library only, Python
+3.12 or later.
 
-This is an adapter, not a second implementation. It runs pi-dcp's own source,
-unchanged, and plays the part of Pi for it. The two directories must stay next to
-each other as they are in this repository.
+This is a port of behaviour, not of structure. Much of pi-dcp copes with Pi
+(identity joins, provider adapters, generations, mutexes, dialogs). Here the
+messages arrive as one consistent list, so none of that exists.
 
-## Requirements
+## Use in Vibe
 
-- A Vibe with context tools (`context_tool` in `[[mcp_servers]]`). No released
-  version has them: they are on the branch `feat/context-extensions`.
-- Node.js 24 or later, and pi-dcp's dependencies: `npm install` in `pi/pi-dcp`.
-- Linux, macOS or WSL.
+It needs [the fork](../README.md#the-fork); no release of Vibe can load it.
+[install.sh](../install.sh) links it, or do it by hand:
+`ln -s /path/to/pi-tools/vibe/vibe-dcp ~/.vibe/extensions/dcp`, then restart
+Vibe. `/dcp` works like in pi-dcp. Settings and statistics are in
+`~/.vibe/extension-data/dcp`.
 
-## Install
+`tests/e2e_vibe.py` runs the extension in Vibe's terminal UI; the file says how.
 
-In `~/.vibe/config.toml`, with the path of your checkout:
+## Layout
 
-```toml
-[[mcp_servers]]
-name = "dcp"
-transport = "stdio"
-command = ["node", "/path/to/pi-tools/vibe/vibe-dcp/src/server.ts"]
-context_tool = "transform_context"
+| File | Content |
+| --- | --- |
+| [engine.py](dcp_engine/engine.py) | One session: when each rule runs |
+| [units.py](dcp_engine/units.py) | Protocol units, labels, eligibility |
+| [compression.py](dcp_engine/compression.py) | The `compress` call: checks, blocks, refusals, receipt |
+| [state.py](dcp_engine/state.py) | Stored operations and what they add up to |
+| [render.py](dcp_engine/render.py) | Labels, blocks and nudges in a request |
+| [pruning.py](dcp_engine/pruning.py) | Duplicates, question inputs, sweep |
+| [protected.py](dcp_engine/protected.py) | Protected tools and file patterns |
+| [nudges.py](dcp_engine/nudges.py) | When to ask for a compression |
+| [search.py](dcp_engine/search.py), [stemmer.py](dcp_engine/stemmer.py) | `search_compressed`: BM25 as MiniSearch computes it |
+| [commands.py](dcp_engine/commands.py) | `/dcp` |
+| [config.py](dcp_engine/config.py) | Settings |
+| [view.py](dcp_engine/view.py) | Host messages in, edits out |
+| [stats.py](dcp_engine/stats.py) | Savings and their ledger |
+| [prompts.py](dcp_engine/prompts.py) | Texts for the model, copied from pi-dcp |
+| [jscompat.py](dcp_engine/jscompat.py) | Where JavaScript and Python count differently |
+| [entry_log.py](dcp_engine/entry_log.py) | Storage |
 
-# Otherwise Vibe asks before each compression and each search.
-[tools.dcp_compress]
-permission = "always"
-[tools.dcp_search_compressed]
-permission = "always"
-```
-
-For the `/dcp` command, in `~/.vibe/hooks.toml`:
-
-```toml
-[[hooks]]
-name = "dcp"
-type = "pre_agent"
-match = "main"
-command = "node /path/to/pi-tools/vibe/vibe-dcp/src/hook.ts"
-```
-
-And, so that Vibe knows and completes `/dcp`:
+## Test
 
 ```sh
-ln -s /path/to/pi-tools/vibe/vibe-dcp/skills/dcp ~/.vibe/skills/dcp
+python -m pytest -p no:cacheprovider -q tests
+DCP_PARITY_SEEDS=600 python -m pytest -p no:cacheprovider -q tests   # long run
 ```
 
-The server receives the whole conversation, subagents' included. It sends nothing
-over the network.
+[test_parity.py](tests/test_parity.py) runs each conversation through this package
+and through [vibe-dcp-mcp](../vibe-dcp-mcp/README.md), which runs pi-dcp's own source, and
+compares every edit, notice, tool result and command text. It needs Node.js 24
+and pi-dcp's dependencies; without Node.js or vibe-dcp-mcp it is skipped.
+[test_engine.py](tests/test_engine.py) covers what the comparison cannot.
 
-## Commands
+## Differences from pi-dcp under vibe-dcp-mcp
 
-`/dcp` works once the session has had a first message.
+Meant:
 
-| Command | Effect |
-| --- | --- |
-| `/dcp` | Show the settings |
-| `/dcp set <name> <value>` | Change one, for example `/dcp set nudge.maxContextPercent 60` |
-| `/dcp status`, `context`, `debug`, `stats` | As in Pi |
-| `/dcp compress [focus]` | Ask the model for a compression now |
-| `/dcp decompress [N or bNNNN]`, `recompress [N or bNNNN]` | As in Pi |
-| `/dcp sweep [N]`, `manual [on or off]`, `reload` | As in Pi |
+- Ids, the search refs made from them, and dates differ.
+- The guidance does not contain the `mcp_<server>__<name>` sentence.
+  `/dcp status` does not speak of Pi's compaction.
+- `/dcp debug` has no lines for generations, baselines, the API, the provider
+  adapter or the join. These are Pi's machinery.
+- The receipt of a compression is drawn in the style `full` (`cards.py`), and a click opens
+  the summaries. A Vibe without cards shows it as text.
+- Settings that only steer Pi's UI do not exist: `receiptStyle`,
+  `pruneNotificationType`. Settings that pi-dcp reads and never uses are also
+  gone: `debug`, `compress.showCompression`, `compress.summaryBuffer`. A stored
+  file that has them loads.
+- `compress.permission: "ask"` asks in Vibe's question box, and waits without pi-dcp's
+  limit of 30 s. Where nobody can answer, as in `vibe -p`, it refuses.
+- Vibe's automatic compaction is held off while the rules are at work
+  (`ContextAnswer.manages`), as pi-dcp cancels Pi's. The model may not start one with
+  Vibe's tool `compact_context` either. `/compact` and a compaction after a refused
+  request still happen.
+- A refused tool call raises `ToolError`; the text is the same.
+- `/dcp` and the tools answer that they are not available before the first
+  request. A tool may have any `<prefix>__` name.
+- `project` of `Dcp` is the folder that protected file patterns resolve against.
+- `/dcp status` names the settings store as the configuration when it holds
+  anything.
+- An invalid setting is left out alone, and percentages that do not fit together fall
+  back to their defaults. pi-dcp ignores the whole file. An invalid
+  `compress.permission` counts as `ask`. Vibe says so when the session starts, and so do
+  `/dcp status` and `/dcp reload`. `/dcp set` does not save into a file that would still
+  be invalid. A file that is not JSON gives the defaults, also with a notice.
 
-Some answers still speak of Pi, because the text is pi-dcp's.
+Where vibe-dcp-mcp or pi-dcp behaves by chance or fails:
 
-## Files
+- A command (`decompress`, `manual`, `sweep`) typed after a message that got no
+  reply stays. vibe-dcp-mcp forgets it for a turn, because it rebuilds its state from
+  the messages up to the last reply.
+- An empty reply inside a compressed range is dropped. vibe-dcp-mcp fails the request.
+- Two active blocks that start at the same message (possible after `recompress`):
+  the wider one is shown. pi-dcp orders them by their random ids.
+- `/dcp decompress` without a current label lists blocks in the order they were
+  made. pi-dcp orders them by their random ids.
+- A stored operation that does not apply is ignored. pi-dcp switches itself off.
 
-All in `~/.vibe/dcp`, or in `VIBE_DCP_DIR`. If you set that, set it for Vibe and
-in the server's `env`: the hook and the server must agree.
+Small limits:
 
-- `dcp.jsonc`, `dcp_settings.json`: settings, with pi-dcp's names and meaning.
-  They are apart from Pi's.
-- `dcp_stats.jsonl`: savings over all sessions.
-- `sessions/`: the blocks and pruning decisions, a file for each conversation. It
-  holds the summaries. Without its file, a conversation is sent uncompressed
-  again. Nothing deletes old files.
+- The 256 KiB limit of one `compress` call is measured on this package's stored
+  form, which is a little smaller than pi-dcp's.
+- Search: two different texts with equal scores can order differently in the
+  last bit of a float; letters outside the Basic Multilingual Plane are not
+  word letters.
 
-## Compared with pi-dcp
-
-The same code decides, so these are the same: labels, block rules and merging,
-protected output, recall cues, search, pruning and when it takes effect, nudges
-and their thresholds, manual mode, statistics, and the guidance the model gets.
-State follows a restart, a fork and a rewind.
-
-What Vibe does not allow, or does differently:
-
-| In Pi | In Vibe |
-| --- | --- |
-| Settings menu | `/dcp set` |
-| Coloured receipt and its styles | Plain text, inside the folded tool row and as a notice; `receiptStyle` has no effect |
-| Statistics screen | The same tables as text |
-| Labels the model imitates are removed from its reply | Removed from what the model is sent; the reply on screen keeps them |
-| pi-dcp stops Pi's compaction at the threshold | Vibe's own compaction stays on. It goes by the size that is really sent, so it seldom starts. If it does, the blocks and the text behind them are gone: pi-dcp starts again from Vibe's summary |
-| A request too large to send is stopped | It is sent, and Vibe compacts if the provider refuses it |
-| `compress.permission = "ask"` | Vibe's permission for the tool decides |
-| The tools disappear for an excluded model | They stay in the list and answer that they are unavailable |
-| Project settings | Not read: Vibe does not say whether the folder is trusted |
-| Dates in search results | When this adapter first saw the message |
-| Cache warming | Vibe has none |
-
-## Development
-
-```sh
-npm run check
-```
-
-`test/e2e_vibe.py` runs it in Vibe's terminal UI against a mock model; the file
-says how. `src/pi-stub.ts` stands in for Pi's packages: when pi-dcp imports a new
-name from them, the server does not start until the name is there.
+Not ported, because the host cannot produce it: host context edits, images, shell
+(`!`) messages, native compaction summaries, thinking parts, aborted replies,
+`old-error-input` pruning and version-1 entries of old Pi sessions.
 
 ## License
 
-[Apache License 2.0](../../LICENSE), like [pi-dcp](../../pi/pi-dcp/README.md#license).
+[Apache License 2.0](../../LICENSE), like [pi-dcp](../../pi/pi-dcp/README.md#license), which this is a port of. The stemmer is a port of
+the `stemmer` npm package, under the [MIT License](../../THIRD_PARTY_LICENSES.md).

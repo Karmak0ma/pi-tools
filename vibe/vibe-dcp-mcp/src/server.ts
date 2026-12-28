@@ -61,7 +61,7 @@ async function callTool(params: { name: string; arguments?: object; _meta?: Reco
 async function answer(method: string, params: any): Promise<object | undefined> {
   switch (method) {
     case "initialize":
-      return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "vibe-dcp", version: "0.1.0" } };
+      return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "vibe-dcp-mcp", version: "0.1.0" } };
     case "ping": return {};
     case "tools/list": return { tools };
     case "tools/call": return callTool(params);
@@ -107,7 +107,7 @@ function close(): void {
 
 try { listen(); } catch (error) {
   // Without the socket only /dcp is lost.
-  console.error(`vibe-dcp: /dcp will not work: ${reason(error)}`);
+  console.error(`vibe-dcp-mcp: /dcp will not work: ${reason(error)}`);
 }
 process.on("SIGTERM", close);
 process.on("SIGINT", close);

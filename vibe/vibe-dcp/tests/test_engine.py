@@ -122,7 +122,7 @@ def test_compaction_gets_blocks_and_pruning_and_stores_nothing(
 
 
 def test_a_decompress_stays_after_an_unanswered_message(tmp_path: Path) -> None:
-    """pi-dcp under vibe-dcp forgets it for a turn (see README)."""
+    """pi-dcp under vibe-dcp-mcp forgets it for a turn (see README)."""
     chat = conversation(tmp_path)
     chat.compress("m0002", "m0003")
     chat.user("no answer to this one")
@@ -133,7 +133,7 @@ def test_a_decompress_stays_after_an_unanswered_message(tmp_path: Path) -> None:
 
 
 def test_an_empty_reply_inside_a_block(tmp_path: Path) -> None:
-    """vibe-dcp fails the whole request here; the port drops the empty reply."""
+    """vibe-dcp-mcp fails the whole request here; the port drops the empty reply."""
     chat = conversation(tmp_path)
     chat.messages.insert(4, {"role": "assistant", "text": "", "tool_calls": []})
     chat.request()
