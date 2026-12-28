@@ -311,14 +311,17 @@ def _limits(limits: Sequence[PlanLimit], now: float, paint: Paint) -> list[Row]:
 def _usage(usage: SessionUsage, paint: Paint) -> list[Row]:
     sent = usage.input_tokens
     hit = f"{usage.cached_input_tokens / sent:.1%}" if sent else "—"
-    facts = {
+    facts = [
         # As pi counts: what the provider had to read anew.
-        "In": tokens(sent - usage.cached_input_tokens),
-        "Out": tokens(usage.output_tokens),
-        "Cache": tokens(usage.cached_input_tokens),
-        "Hit": hit,
-    }
-    rows = [Line(paint(name, "muted"), right=value) for name, value in facts.items()]
+        ("In", tokens(sent - usage.cached_input_tokens), "input"),
+        ("Out", tokens(usage.output_tokens), "output"),
+        ("Cache", tokens(usage.cached_input_tokens), "cache"),
+        ("Hit", hit, "cache" if sent else "muted"),
+    ]
+    rows = [
+        Line(paint(name, "muted"), right=paint(value, color))
+        for name, value, color in facts
+    ]
     return [paint.title("Session usage"), *rows]
 
 

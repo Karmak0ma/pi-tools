@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 import sidebar as package
-from sidebar import Paint, Sidebar, _limits, until
+from sidebar import Paint, Sidebar, _limits, _usage, until
 from sidebar.diff import Changed, read_diff
-from sidebar.settings import Settings
+from sidebar.settings import PALETTES, Settings
 from vibe.extensions import Line, PlanLimit, SessionUsage, Todo
 
 
@@ -45,6 +45,18 @@ def test_limits_show_what_is_left_and_until_when() -> None:
         "1d 2h until reset|",
     ]
     assert until("1970-01-01T00:00:00Z", 1.0) == "reset pending"
+
+
+@pytest.mark.parametrize("palette", PALETTES.values(), ids=PALETTES)
+def test_usage_has_the_colors_of_pi(palette: Any) -> None:
+    rows = _usage(SessionUsage(0, 0, 3000, 1000, 500), Paint(palette))[1:]
+    empty = _usage(SessionUsage(0, 0, 0, 0, 0), Paint(palette))[-1]
+
+    kinds = ("input", "output", "cache", "cache")
+    # `Span` refuses a style that Vibe does not know.
+    assert [row.right.style for row in rows] == [palette[kind] for kind in kinds]
+    assert _lines([empty]) == ["Hit|—"]
+    assert empty.right.style == palette.get("muted", "muted")
 
 
 def _session(folder: Path, shown: list[Any], todos: list[Todo]) -> Any:

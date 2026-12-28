@@ -12,14 +12,19 @@ type Section = Literal[
 ]
 
 # Those of ``pi/sidebar-vflo``. What a palette leaves out has Vibe's own color.
+# ``input``, ``output`` and ``cache`` are not colors of Vibe, so every palette has them.
 PALETTES: Mapping[str, Mapping[str, str]] = {
-    "theme": {},
+    # Vibe gives extensions no purple of its theme: this is that of monokai.
+    "theme": {"input": "accent", "output": "#BB97EE", "cache": "success"},
     "monokai": {
         "muted": "#7E8294",
         "accent": "#6DCAE8",
         "success": "#9ED06C",
         "warning": "#EDC763",
         "error": "#FB617E",
+        "input": "#77D5F0",
+        "output": "#BB97EE",
+        "cache": "#9ED06C",
     },
     "catppuccin": {
         "muted": "#afafd7",
@@ -27,6 +32,9 @@ PALETTES: Mapping[str, Mapping[str, str]] = {
         "success": "#afd7af",
         "warning": "#ffd75f",
         "error": "#ff8787",
+        "input": "#87d7ff",
+        "output": "#d787d7",
+        "cache": "#afd7d7",
     },
     "dracula": {
         "muted": "#afafd7",
@@ -34,6 +42,9 @@ PALETTES: Mapping[str, Mapping[str, str]] = {
         "success": "#5fff87",
         "warning": "#ffff87",
         "error": "#ff5f5f",
+        "input": "#87d7ff",
+        "output": "#ff87d7",
+        "cache": "#af87ff",
     },
 }
 

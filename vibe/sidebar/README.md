@@ -8,7 +8,7 @@ A panel at the right of the conversation, with the sections of
 | model | The model and its thinking level |
 | context | The tokens of the last model call against what the model can take. Yellow from 40 %, red from 60 % |
 | limits | What is left of the plan that pays for the model, and when it is reset: that of Vibe, or with the [usage](../usage/README.md) extension that of Claude, ChatGPT or Copilot |
-| usage | The tokens of the whole session, without its subagents. `In` is what did not come from the cache |
+| usage | The tokens of the whole session, without its subagents. `In` is what did not come from the cache. In blue, purple and green as in pi |
 | todos | The model's plan, with the marks of Vibe's own: the last 2 completed items, the ongoing one, then what is to come. A finished plan goes after 5 turns, and so does a cancelled item |
 | subagents | Those of the [subagents](../subagents/README.md) extension that this Vibe worked on |
 | diff | The changes in the repository that are not committed |
