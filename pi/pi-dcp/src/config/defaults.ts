@@ -21,6 +21,8 @@ export const defaults = {
     turnNudgeFrequency: 5,
     iterationNudgeThreshold: 15,
     minPotentialSavingsTokens: 32000,
+    // Of the current context. Decides the mid-task (iteration) nudge.
+    minPotentialSavingsPercent: 40,
   },
   protectedFilePatterns: [] as string[],
   compress: {
@@ -80,6 +82,7 @@ export type EffectiveConfig = {
     turnNudgeFrequency: number;
     iterationNudgeThreshold: number;
     minPotentialSavingsTokens: number;
+    minPotentialSavingsPercent: number;
   };
   protectedFilePatterns: string[];
   compress: {

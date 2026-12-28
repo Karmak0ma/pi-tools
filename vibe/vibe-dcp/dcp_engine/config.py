@@ -28,6 +28,8 @@ class Config:
     turn_nudge_frequency: int = 5
     iteration_nudge_threshold: int = 15
     min_potential_savings_tokens: int = 32000
+    # Of the current context. Decides the mid-task (iteration) nudge.
+    min_potential_savings_percent: int = 40
     permission: str = "allow"
     protect_user_messages: bool = False
     protected_tools: tuple[str, ...] = ("todo",)
@@ -146,6 +148,11 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("nudge.iterationNudgeThreshold", "iteration_nudge_threshold", _positive),
     Setting(
         "nudge.minPotentialSavingsTokens", "min_potential_savings_tokens", _positive
+    ),
+    Setting(
+        "nudge.minPotentialSavingsPercent",
+        "min_potential_savings_percent",
+        _percentage,
     ),
     Setting("compress.permission", "permission", _choice("allow", "ask", "deny")),
     Setting("compress.protectUserMessages", "protect_user_messages", _boolean),

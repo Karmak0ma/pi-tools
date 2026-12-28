@@ -77,14 +77,14 @@ Never compress to prepare the final answer: when the task is complete and only t
 A pi-dcp nudge is an action request. Follow it at the next safe boundary. Continue without compression only when no safe closed range is visible. Never interrupt an active tool exchange or compress details needed for the next immediate edit, test, or decision.
 
 A RANGE IS READY WHEN
-- Its question has an answer, or its change is made and checked, and a summary can hold the result.
-- Later steps need its outcome, not its transcript.
-- It is a failed attempt. A line on what was tried and why it failed is enough, even while the wider task goes on.
+- It is a large part of the conversation. A small range costs more than it saves: let it grow.
+- Substantial work remains after it.
+- You need its conclusions, not its text. Put rules and status you will need again in the summary.
 
 LEAVE A RANGE RAW WHEN
-- The session is ending: only the final user-facing summary remains.
+- You are about to edit files you read in it.
 - Work in it is unfinished, or a question it raised is still open.
-- Your next edit, test, or decision depends on its literal text, such as code, an error, or a file listing.
+- Only the final user-facing summary remains.
 
 MERGE OLDER BLOCKS
 When several older bNNNN blocks cover finished phases, merge adjacent ones into one higher-level summary: put them in one range, with any raw units between them, and write one new summary. Do not copy the child summaries; they remain stored.

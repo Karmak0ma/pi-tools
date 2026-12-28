@@ -1,7 +1,8 @@
 """When to ask the model to compress.
 
-Two kinds of reason: the context is filling (bands by percentage), or much
-closed work has piled up (turns and tool iterations). A nudge that went out
+Three kinds of reason: the context is filling (bands by percentage), much
+closed work has piled up over several user turns, or, during a task, a large
+share of the context can go. A nudge that went out
 stays in the history where it was: the reply to it reasoned with it, and a
 provider drops that reasoning when the history before it changes.
 """
@@ -35,10 +36,11 @@ _TEXTS = {
     "imperative": "Use pi-dcp compress as your next tool call before beginning or "
     "continuing non-atomic work. Compress at least one useful older closed range. "
     "Continue without compression only if no safe closed range is visible.",
-    "iteration": "This task has accumulated many assistant/tool iterations. Before "
-    "continuing the next substantial work unit, use pi-dcp compress for at least one "
-    "useful older closed range. Continue without compression only if no safe closed "
-    "range is visible.",
+    "iteration": "A large part of the context can now be compressed. Before the "
+    "next substantial step, use pi-dcp compress on the closed part "
+    "of it, in ranges as large as possible. Continue without "
+    "compression only if no safe closed range is visible, or if you"
+    " are about to edit files you read in it.",
     "turn": "A substantial work boundary has been reached. Before starting the next "
     "substantial work unit, use pi-dcp compress for at least one useful older closed "
     "range. Continue without compression only if no safe closed range is visible.",
@@ -177,17 +179,11 @@ def evaluate(
             reason = "potential_savings_below_minimum"
         else:
             frequency = config.turn_nudge_frequency
-            threshold = config.iteration_nudge_threshold
             if (
                 counters.user_turns_since_compression >= frequency
                 and counters.user_turns_since_nudge >= frequency
             ):
                 kind = "turn"
-            elif (
-                counters.iterations_since_user_turn >= threshold
-                and counters.iterations_since_nudge >= threshold
-            ):
-                kind = "iteration"
             reason = "ready" if kind else "semantic_interval_not_elapsed"
         result = replace(
             context,
@@ -203,3 +199,40 @@ def evaluate(
         if potential <= 0:
             return replace(result, band=None, reason="nothing_compressible")
     return result
+
+
+def mid_task_due(config: Config, turns_since: int | None, counters: Counters) -> bool:
+    """Whether a request may carry a mid-task nudge. Cheap: before the estimate.
+
+    Not the first request of a user turn: only a finished tool step shows that
+    the task goes on. The threshold spaces nudges, and never delays the first.
+    """
+    spaced = turns_since is None or turns_since >= config.iteration_nudge_threshold
+    return spaced and counters.iterations_since_user_turn >= 2
+
+
+def evaluate_mid_task(
+    *,
+    tokens: int,
+    window: int,
+    model: str,
+    config: Config,
+    turns_since_nudge: int | None,
+    counters: Counters,
+    potential: int,
+) -> Evaluation | None:
+    """A compression has to pay for caching the rest of the context again.
+
+    So its share of the context decides whether it pays off, not its size.
+    """
+    share = config.min_potential_savings_percent
+    if potential <= 0 or potential * 100 < tokens * share:
+        return None
+    return replace(
+        _context(tokens, config, window, model, turns_since_nudge, False),
+        reason="ready",
+        band="soft",
+        kind="iteration",
+        potential=potential,
+        counters=counters,
+    )

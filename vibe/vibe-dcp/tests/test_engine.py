@@ -183,7 +183,12 @@ def test_plain_turns_are_no_rewind_and_nudges_keep_their_distance(
     nudged: list[int],
 ) -> None:
     # Counted in model calls, of which each turn here has three.
-    nudge = {"turnsBetweenNudges": 6, "minPotentialSavingsTokens": 50}
+    nudge = {
+        "turnsBetweenNudges": 6,
+        "minPotentialSavingsTokens": 50,
+        # No mid-task nudges here.
+        "minPotentialSavingsPercent": 100,
+    }
     chat = Chat(tmp_path, {"nudge": nudge})
     chat.port.shows_first, chat.tokens = shows_first, tokens
     rebases = _rebases(chat, monkeypatch)
@@ -199,6 +204,20 @@ def test_plain_turns_are_no_rewind_and_nudges_keep_their_distance(
         chat.reply("ok")
     assert rebases == []
     assert turns == nudged
+
+
+def test_a_nudge_comes_during_a_long_task(tmp_path: Path) -> None:
+    chat = Chat(tmp_path)
+    chat.tokens = 10_000
+    chat.user("a long task")
+    counts = []
+    for number in range(1, 19):
+        chat.tool("bash", {"command": str(number)}, f"{number} " + "x" * 16_000)
+        assert chat.port.dcp is not None
+        counts.append(len(chat.port.dcp.state().nudge_keys))
+    # The second output counts once the model has read it, on the third request.
+    # The next nudge keeps the distance of iterationNudgeThreshold.
+    assert counts == [0, 0, *[1] * 15, 2]
 
 
 @pytest.mark.parametrize("shows_first", [True, False])

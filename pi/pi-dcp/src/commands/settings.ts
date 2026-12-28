@@ -29,7 +29,8 @@ export async function settingsCommand(ctx: ExtensionCommandContext, pi: Extensio
     if (choice.startsWith("Critical context: ")) { const value = await numberInput(ctx, "Critical context percentage", String(draft.nudge.criticalContextPercent), draft.nudge.maxContextPercent + 1, 100); if (value !== undefined) draft.nudge.criticalContextPercent = value; continue; }
     if (choice.startsWith("Turns between nudges: ")) { const value = await numberInput(ctx, "Turns between nudges", String(draft.nudge.turnsBetweenNudges), 1, 1000); if (value !== undefined) draft.nudge.turnsBetweenNudges = value; continue; }
     if (choice.startsWith("Turn nudge frequency: ")) { const value = await numberInput(ctx, "User turns before semantic nudge", String(draft.nudge.turnNudgeFrequency), 1, 1000); if (value !== undefined) draft.nudge.turnNudgeFrequency = value; continue; }
-    if (choice.startsWith("Iteration nudge threshold: ")) { const value = await numberInput(ctx, "Iterations before semantic nudge", String(draft.nudge.iterationNudgeThreshold), 1, 1000); if (value !== undefined) draft.nudge.iterationNudgeThreshold = value; continue; }
+    if (choice.startsWith("Iteration nudge threshold: ")) { const value = await numberInput(ctx, "Requests between mid-task nudges", String(draft.nudge.iterationNudgeThreshold), 1, 1000); if (value !== undefined) draft.nudge.iterationNudgeThreshold = value; continue; }
+    if (choice.startsWith("Mid-task nudge savings: ")) { const value = await numberInput(ctx, "Minimum estimated savings, percent of the context", String(draft.nudge.minPotentialSavingsPercent), 1, 100); if (value !== undefined) draft.nudge.minPotentialSavingsPercent = value; continue; }
     if (choice.startsWith("Minimum nudge savings: ")) { const value = await numberInput(ctx, "Minimum estimated savings tokens", String(draft.nudge.minPotentialSavingsTokens), 1, 10000000); if (value !== undefined) draft.nudge.minPotentialSavingsTokens = value; continue; }
     if (choice.startsWith("Compression permission: ")) { const value = await ctx.ui.select("Compression permission", ["allow — model may compress", "ask — confirm before compression", "deny — disable compression", "Back"]); if (value?.startsWith("allow")) draft.compress.permission = "allow"; else if (value?.startsWith("ask")) draft.compress.permission = "ask"; else if (value?.startsWith("deny")) draft.compress.permission = "deny"; continue; }
     if (choice.startsWith("Automatic pruning: ")) { draft.manualMode.automaticStrategies = await chooseToggle(ctx, "Automatic pruning", draft.manualMode.automaticStrategies); continue; }
@@ -54,6 +55,7 @@ function menuOptions(config: EffectiveConfig): string[] { return [
   `Turn nudge frequency: ${config.nudge.turnNudgeFrequency}`,
   `Iteration nudge threshold: ${config.nudge.iterationNudgeThreshold}`,
   `Minimum nudge savings: ${config.nudge.minPotentialSavingsTokens}`,
+  `Mid-task nudge savings: ${config.nudge.minPotentialSavingsPercent}%`,
   `Compression permission: ${config.compress.permission}`,
   `Automatic pruning: ${config.manualMode.automaticStrategies ? "enabled" : "disabled"}`,
   `Recent-turn protection: ${config.turnProtection.enabled ? `${config.turnProtection.turns} turns` : "off"}`,

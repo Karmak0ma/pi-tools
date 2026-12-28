@@ -259,3 +259,58 @@ describe("nudge/tag consistency", () => {
     expect(host.nudgeMessages(await host.request())).toHaveLength(0);
   });
 });
+describe("mid-task nudge", () => {
+  // About 4,000 tokens for each step; the host reports a context of 10,000.
+  async function step(host: FakeHost, n: number, output = "x".repeat(16_000)) {
+    host.push({ role: "assistant", content: [{ type: "toolCall", id: `call-${n}`, name: "bash", arguments: { command: `echo ${n}` } }], api: "t", provider: "t", model: "m", stopReason: "toolUse", timestamp: 0 } as unknown as AgentMessage);
+    host.push({ role: "toolResult", toolCallId: `call-${n}`, toolName: "bash", content: [{ type: "text", text: output }], isError: false, timestamp: 0 } as AgentMessage);
+    await host.handlers.get("turn_start")?.({ type: "turn_start" }, host.ctx());
+    return host.nudgeMessages(await host.request());
+  }
+
+  async function started() {
+    const host = new FakeHost();
+    host.push({ role: "user", content: "a long task", timestamp: 0 } as AgentMessage);
+    await host.startSession();
+    host.runtime.config = structuredClone(defaults) as any;
+    await host.handlers.get("turn_start")?.({ type: "turn_start" }, host.ctx());
+    await host.request();
+    return host;
+  }
+
+  it("comes during the task, once the output the model has read is a large enough share", async () => {
+    const host = await started();
+    // Net of the summary reserve one step is 3,000 of 10,000 tokens, two are 6,000.
+    expect(await step(host, 1)).toHaveLength(0);
+    expect(await step(host, 2)).toHaveLength(0); // the second output is not read yet
+    const sent = await step(host, 3);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("A large part of the context");
+  });
+
+  it("stays in place and is not repeated before the threshold", async () => {
+    const host = await started();
+    for (let n = 1; n <= 17; n++) await step(host, n);
+    expect(host.nudgeMessages(await host.request())).toHaveLength(1);
+    expect(await step(host, 18)).toHaveLength(2);
+  });
+
+  it("does not come on the first request of a user turn", async () => {
+    const host = await started();
+    await step(host, 1);
+    await step(host, 2);
+    host.push(filler("done"));
+    await host.userTurn("a small question");
+    expect(host.nudgeMessages(await host.request())).toHaveLength(0);
+  });
+
+  it("is not sent in manual mode or when compression is denied", async () => {
+    const manual = await started();
+    manual.runtime.config.manualMode.enabled = true;
+    const denied = await started();
+    denied.runtime.config.compress.permission = "deny";
+    for (const host of [manual, denied]) {
+      for (let n = 1; n <= 4; n++) expect(await step(host, n)).toHaveLength(0);
+    }
+  });
+});

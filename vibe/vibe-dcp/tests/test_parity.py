@@ -637,13 +637,19 @@ def test_nothing_compressible(node: Node, tmp_path: Path) -> None:
     "nudge",
     [
         {"turnNudgeFrequency": 2, "iterationNudgeThreshold": 1000},
-        {"turnNudgeFrequency": 1000, "iterationNudgeThreshold": 3},
+        {
+            "turnNudgeFrequency": 1000,
+            "iterationNudgeThreshold": 3,
+            "minPotentialSavingsPercent": 1,
+        },
         {"turnNudgeFrequency": 2, "iterationNudgeThreshold": 2},
     ],
 )
 def test_semantic_nudges(node: Node, tmp_path: Path, nudge: dict[str, int]) -> None:
     settings = {"nudge": {"minPotentialSavingsTokens": 100, **nudge}}
     chat = Both(node, tmp_path, settings)
+    # Below every context band. A share needs the size of the context.
+    chat.tokens = 30_000
     chat.user("read")
     chat.tool("read_file", {"file_path": "notes.txt"}, NOTES)
     for n in range(8):
@@ -651,7 +657,8 @@ def test_semantic_nudges(node: Node, tmp_path: Path, nudge: dict[str, int]) -> N
             chat.tool("bash", {"command": f"{n}.{m}"}, "x" * 50)
         chat.reply("ok")
         chat.user(f"go on {n}")
-    assert any(t.startswith("[pi-dcp nudge]") for t in chat.sent)
+    kind = "A large part" if "minPotentialSavingsPercent" in nudge else "A substantial"
+    assert any(t.startswith(f"[pi-dcp nudge] {kind}") for t in chat.sent)
     labels = [label for label in chat.labels() if label.startswith("m")]
     chat.compress(labels[0], labels[10])
     chat.reply("ok")
@@ -1022,6 +1029,7 @@ def _settings(rng: random.Random) -> dict[str, Any]:
             "minPotentialSavingsTokens": rng.choice([50, 500, 32000]),
             "turnNudgeFrequency": rng.choice([1, 2, 5]),
             "iterationNudgeThreshold": rng.choice([2, 4, 15]),
+            "minPotentialSavingsPercent": rng.choice([1, 5, 40]),
             "turnsBetweenNudges": rng.choice([1, 3]),
         },
         "protectedFilePatterns": rng.choice([[], ["/work/secret*"]]),

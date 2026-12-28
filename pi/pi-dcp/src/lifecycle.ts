@@ -8,7 +8,7 @@ import { projectSessionManager } from "./identity/project.ts";
 import { buildProtocolUnits } from "./identity/protocol.ts";
 import { hashJson } from "./util/hash.ts";
 import { transformOutgoingContext } from "./transform/pipeline.ts";
-import { evaluateNudge, gateContextNudgeOnEligibility } from "./transform/metadata.ts";
+import { evaluateNudge, gateContextNudgeOnEligibility, type NudgeDecision } from "./transform/metadata.ts";
 import { deliverPendingNudge } from "./prompts/nudge.ts";
 import { stripEchoedLabels } from "./transform/echo.ts";
 import { evaluateSettledStrategies } from "./strategies/settle.ts";
@@ -17,7 +17,7 @@ import { reduceEnvelope, markAvailability, requestLayout, type ReducedState } fr
 import { clearBaselines, disableRuntime, emptyContextStats, invalidateSnapshot, isManualMode, publishBaseline, resetSemanticNudges, runtimeSessionIdentity, setDcpToolActive, type DcpRuntime } from "./runtime.ts";
 import { modelKey } from "./identity/snapshot.ts";
 import { buildSystemGuidance, DCP_SYSTEM_SECTION } from "./prompts/defaults.ts";
-import { estimatePotentialSavings, evaluateSemanticNudge } from "./transform/semantic-nudge.ts";
+import { estimatePotentialSavings, evaluateSemanticNudge, midTaskNudgeDue, reachesSavingsShare } from "./transform/semantic-nudge.ts";
 import { persistMissingSavingsBestEffort, persistSavingsBestEffort } from "./stats.ts";
 import { bindCompressionProvenance } from "./compression/tool.ts";
 import { stripLeakedLabelTags } from "./ui/strip-labels.ts";
@@ -341,6 +341,7 @@ async function transformContext(event: ContextEvent, ctx: ExtensionContext, runt
     return { messages: blockOversizedRawSend(runtime, ctx, fallback, "mutation_blocked") };
   }
   return runtime.mutex.runExclusive(() => {
+    evaluateMidTaskNudge(ctx, runtime);
     // Before the transform, so its baseline leaf is the new entry (see deliverPendingNudge).
     deliverPendingNudge(runtime);
     const result = transformOutgoingContext(event.messages, {
@@ -607,6 +608,54 @@ function invalidateOnCorruption(runtime: DcpRuntime, reason: string): void {
   setConfiguredCompressionTool(runtime, false);
 }
 
+function automaticNudgesAllowed(runtime: DcpRuntime): boolean {
+  return !!runtime.lastReadiness?.ready && runtime.config.compress.permission !== "deny" && !isManualMode(runtime);
+}
+
+/** Record a nudge for the next transform to deliver. A nudge saves nothing itself, so it has no savings record. */
+function requestNudge(decision: NudgeDecision, ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionAPI): void {
+  const branchAnchor = ctx.sessionManager.getLeafId();
+  const nudgeKey = hashJson([branchAnchor, decision.kind, decision.type, runtime.generation]);
+  if (runtime.reduced.nudges.has(nudgeKey)) return;
+  const envelope = createEnvelope({ type: "nudge.requested", nudgeKey, kind: decision.kind, band: decision.type, branchAnchor, configGeneration: runtime.generation }, runtime.sessionId, VERSION, hashJson(["nudge", nudgeKey]));
+  pi.appendEntry(OPERATION_CUSTOM_TYPE, envelope);
+  runtime.reduced = reduceEnvelope(runtime.reduced, envelope);
+  runtime.pendingNudge = { band: decision.type, kind: decision.kind, nudgeKey };
+  runtime.lastNudgeTurn = runtime.turnCount;
+  runtime.semanticUserTurnsSinceNudge = 0;
+  runtime.semanticIterationsSinceNudge = 0;
+}
+
+/**
+ * Nudge during a long task, on the request itself: a nudge decided when the
+ * agent settles often arrives when the work is already done.
+ *
+ * `runtime.index` is still that of the previous request. It is used on purpose:
+ * it leaves out the newest tool output, which the model has not read yet.
+ */
+function evaluateMidTaskNudge(ctx: ExtensionContext, runtime: DcpRuntime): void {
+  const index = runtime.index;
+  if (!index || !runtime.pi || runtime.pendingNudge || !automaticNudgesAllowed(runtime)) return;
+  const turnsSinceNudge = runtime.lastNudgeTurn === undefined ? Number.POSITIVE_INFINITY : runtime.turnCount - runtime.lastNudgeTurn;
+  if (!midTaskNudgeDue(runtime.semanticIterationsSinceUserTurn, turnsSinceNudge, runtime.config)) return;
+  const usage = ctx.getContextUsage();
+  if (usage?.tokens == null) return;
+  const potential = estimatePotentialSavings(index, runtime.reduced, runtime.config, ctx.cwd, requestLayout(ctx.sessionManager.getBranch(), index.units, runtime.reduced)).estimatedSavingsTokens;
+  if (!reachesSavingsShare(potential, usage.tokens, runtime.config)) return;
+  const decision: NudgeDecision = { kind: "iteration", type: "soft", force: "soft" };
+  runtime.lastNudgeEvaluation = {
+    ...evaluateNudge(usage.tokens, runtime.config, usage.contextWindow || ctx.model?.contextWindow || 0, turnsSinceNudge, false, ctx.model?.id),
+    reason: "ready",
+    decision,
+    potentialSavingsTokens: potential,
+    userTurnsSinceCompression: runtime.semanticUserTurnsSinceCompression,
+    iterationsSinceUserTurn: runtime.semanticIterationsSinceUserTurn,
+    userTurnsSinceNudge: runtime.semanticUserTurnsSinceNudge,
+    iterationsSinceNudge: runtime.semanticIterationsSinceNudge,
+  };
+  requestNudge(decision, ctx, runtime, runtime.pi);
+}
+
 async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: ExtensionAPI): Promise<void> {
   // Flush before the model check: a raw send to a model DCP does not serve
   // must be announced as well.
@@ -672,23 +721,7 @@ async function onSettled(ctx: ExtensionContext, runtime: DcpRuntime, pi: Extensi
         ? { ...contextEvaluation, potentialSavingsTokens: potential.estimatedSavingsTokens }
         : { ...semanticEvaluation, tokens: usage?.tokens, contextWindow: usage?.contextWindow || ctx.model?.contextWindow || 0, modelId: ctx.model?.id, min: contextEvaluation.min, max: contextEvaluation.max, critical: contextEvaluation.critical, turnsSinceNudge: contextEvaluation.turnsSinceNudge, potentialSavingsTokens: potential.estimatedSavingsTokens }, potential.estimatedSavingsTokens);
       runtime.lastNudgeEvaluation = evaluation;
-      const automaticNudgesAllowed = runtime.lastReadiness?.ready
-        && runtime.config.compress.permission !== "deny"
-        && !isManualMode(runtime);
-      if (evaluation.decision && automaticNudgesAllowed) {
-        const branchAnchor = ctx.sessionManager.getLeafId();
-        const nudgeKey = hashJson([branchAnchor, evaluation.decision.kind, evaluation.decision.type, runtime.generation]);
-        if (!runtime.reduced.nudges.has(nudgeKey)) {
-          const envelope = createEnvelope({ type: "nudge.requested", nudgeKey, kind: evaluation.decision.kind, band: evaluation.decision.type, branchAnchor, configGeneration: runtime.generation }, runtime.sessionId, VERSION, hashJson(["nudge", nudgeKey]));
-          pi.appendEntry(OPERATION_CUSTOM_TYPE, envelope);
-          runtime.reduced = reduceEnvelope(runtime.reduced, envelope);
-          runtime.pendingNudge = { band: evaluation.decision.type, kind: evaluation.decision.kind, nudgeKey };
-          runtime.lastNudgeTurn = runtime.turnCount;
-          runtime.semanticUserTurnsSinceNudge = 0;
-          runtime.semanticIterationsSinceNudge = 0;
-          await persistSavingsBestEffort(envelope, runtime.logger);
-        }
-      }
+      if (evaluation.decision && automaticNudgesAllowed(runtime)) requestNudge(evaluation.decision, ctx, runtime, pi);
     } catch {
       // Fail closed: the next request remains raw and no stale baseline is used.
     }

@@ -806,7 +806,7 @@
     <div id="ng-desc" class="small"></div>
     <div class="nudgebox" id="ng-text"></div>
   </figure>
-  <p>There are also <strong>semantic</strong> nudges that do not depend on usage: after every five user turns, or after fifteen assistant/tool steps in one task. They fire only if there is enough finished content to save at least about 32,000 tokens, after an allowance for the summary text. A nudge is also skipped when the request has nothing the model is allowed to compress, because the reminder would contradict its own labels. And every nudge tells the model: do not compress when the task is complete and only the final answer remains. Compression pays off only when more work follows (Module 5).</p>
+  <p>There are also <strong>semantic</strong> nudges that do not depend on usage: after every five user turns, if there is enough finished content to save at least about 32,000 tokens, or during a task, when a compression could free at least 40% of the current context. Both estimates leave an allowance for the summary text. A nudge is also skipped when the request has nothing the model is allowed to compress, because the reminder would contradict its own labels. And every nudge tells the model: do not compress when the task is complete and only the final answer remains. Compression pays off only when more work follows (Module 5).</p>
 
   <h3>8.6 Designed around the cache</h3>
   <p><em>Problem: changing old history can reduce prefix reuse (Module 5).</em></p>
@@ -995,8 +995,8 @@
  *
  * Every simulator below uses ILLUSTRATIVE numbers. They are chosen to show a
  * shape (linear vs quadratic, sawtooth vs flat) and are labeled on the page.
- * The only real values are the pi-dcp defaults (35/70/90 %, 5 turns, 15
- * iterations, 32k savings floor) and the nudge texts, copied from
+ * The only real values are the pi-dcp defaults (35/70/90 %, 5 turns,
+ * 32k savings floor, 40 % mid-task share) and the nudge texts, copied from
  * src/config/defaults.ts and src/transform/metadata.ts.
  */
 (() => {
@@ -1617,7 +1617,7 @@ function stat(v, k) { return `<div class="stat"><div class="v">${v}</div><div cl
     $("#ng-pct-o").textContent = p + "%";
     $("#ng-needle").style.left = `calc(${p}% - 1px)`;
     let band, desc;
-    if (p < 35) { band = null; desc = "Below 35%: no context-pressure nudge. Semantic nudges can still fire after 5 user turns or 15 tool steps, if at least ~32k tokens could be saved."; }
+    if (p < 35) { band = null; desc = "Below 35%: no context-pressure nudge. Semantic nudges can still fire after 5 user turns, if at least ~32k tokens could be saved, or during a task, if at least 40% of the context could be."; }
     else if (p < 70) { band = "soft"; desc = "35% to 70%: a soft reminder, at most once every 5 turns, and only if something is compressible."; }
     else if (p < 90) { band = "imperative"; desc = "70% to 90%: an imperative nudge on every turn: compress next."; }
     else { band = "critical"; desc = "90% and above: a critical recovery nudge. It fires even when the savings estimate is low, because staying in the window matters most now."; }

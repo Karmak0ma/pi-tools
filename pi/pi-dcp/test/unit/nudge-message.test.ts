@@ -72,7 +72,7 @@ describe("nudge delivery", () => {
 
     const iterationRuntime = readyRuntimeWithBaseline();
     iterationRuntime.pendingNudge = { band: "soft", kind: "iteration", nudgeKey: "iteration" };
-    expect((buildNudgeMessage(iterationRuntime) as any).content).toContain("many assistant/tool iterations");
+    expect((buildNudgeMessage(iterationRuntime) as any).content).toContain("A large part of the context can now be compressed");
   });
 
   it("emits nothing on an ordinary ready request", () => {

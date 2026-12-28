@@ -99,9 +99,9 @@ export function estimatePotentialSavings(index: CanonicalIndex, state: ReducedSt
 }
 
 /**
- * Evaluate a periodic semantic reminder. Context pressure is evaluated by
+ * Evaluate the periodic reminder at a settle. Context pressure is evaluated by
  * metadata.ts and has priority over this result; this function only decides
- * whether a useful closed opportunity justifies a soft turn/iteration nudge.
+ * whether a useful closed opportunity justifies a soft turn nudge.
  */
 export function evaluateSemanticNudge(
   counters: SemanticNudgeCounters,
@@ -130,10 +130,28 @@ export function evaluateSemanticNudge(
   if (counters.userTurnsSinceCompression >= config.nudge.turnNudgeFrequency
     && counters.userTurnsSinceNudge >= config.nudge.turnNudgeFrequency) {
     decision = { kind: "turn", type: "soft", force: "soft" };
-  } else if (counters.iterationsSinceUserTurn >= config.nudge.iterationNudgeThreshold
-    && counters.iterationsSinceNudge >= config.nudge.iterationNudgeThreshold) {
-    decision = { kind: "iteration", type: "soft", force: "soft" };
   }
   return decision ? { ...base, reason: "ready", decision } : { ...base, reason: "semantic_interval_not_elapsed" };
 }
 
+
+/**
+ * Whether a request may carry a mid-task nudge at all. Cheap, so it runs before
+ * the savings estimate.
+ *
+ * The first request of a user turn is excluded: only a finished tool step shows
+ * that the task goes on. `turnsSinceNudge` counts requests since the last nudge
+ * or compression and is infinite when there was none, so the threshold spaces
+ * nudges but never delays the first one.
+ */
+export function midTaskNudgeDue(iterationsSinceUserTurn: number, turnsSinceNudge: number, config: EffectiveConfig): boolean {
+  return iterationsSinceUserTurn >= 2 && turnsSinceNudge >= config.nudge.iterationNudgeThreshold;
+}
+
+/**
+ * A compression has to pay for writing the rest of the context to the cache
+ * again, so its share of the context decides whether it pays off, not its size.
+ */
+export function reachesSavingsShare(potentialSavingsTokens: number, contextTokens: number, config: EffectiveConfig): boolean {
+  return potentialSavingsTokens > 0 && potentialSavingsTokens * 100 >= contextTokens * config.nudge.minPotentialSavingsPercent;
+}

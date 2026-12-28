@@ -4,7 +4,7 @@ import { emptyRequestLayout, emptyState } from "../../src/state/reducer.ts";
 import { createRuntime, noteSuccessfulCompression } from "../../src/runtime.ts";
 import { buildProtocolUnits } from "../../src/identity/protocol.ts";
 import { projectCurrentEntries } from "../helpers/current-host.ts";
-import { estimatePotentialSavings, evaluateSemanticNudge } from "../../src/transform/semantic-nudge.ts";
+import { estimatePotentialSavings, evaluateSemanticNudge, midTaskNudgeDue, reachesSavingsShare } from "../../src/transform/semantic-nudge.ts";
 
 function config(): EffectiveConfig {
   return structuredClone(defaults) as unknown as EffectiveConfig;
@@ -30,6 +30,7 @@ describe("semantic compression nudges", () => {
     expect(defaults.nudge.turnNudgeFrequency).toBe(5);
     expect(defaults.nudge.iterationNudgeThreshold).toBe(15);
     expect(defaults.nudge.minPotentialSavingsTokens).toBe(32000);
+    expect(defaults.nudge.minPotentialSavingsPercent).toBe(40);
   });
 
   it("counts only eligible visible source and applies the summary reserve", () => {
@@ -95,7 +96,7 @@ describe("semantic compression nudges", () => {
     expect(result.decision).toBeUndefined();
   });
 
-  it("prefers a completed turn boundary over the iteration trigger", () => {
+  it("reminds after enough user turns", () => {
     const result = evaluateSemanticNudge({
       userTurnsSinceCompression: 5,
       iterationsSinceUserTurn: 15,
@@ -106,7 +107,7 @@ describe("semantic compression nudges", () => {
     expect(result.decision).toMatchObject({ kind: "turn", type: "soft" });
   });
 
-  it("uses the iteration trigger for a long task without new user input", () => {
+  it("leaves a long task without new user input to the mid-task nudge", () => {
     const result = evaluateSemanticNudge({
       userTurnsSinceCompression: 1,
       iterationsSinceUserTurn: 15,
@@ -114,10 +115,24 @@ describe("semantic compression nudges", () => {
       iterationsSinceNudge: 15,
     }, 32000, config());
 
-    expect(result.decision).toMatchObject({ kind: "iteration", type: "soft" });
+    expect(result.decision).toBeUndefined();
   });
 
-  it("enforces separate cooldowns for turn and iteration reminders", () => {
+  it("decides the mid-task nudge by the share of the context, whatever its size", () => {
+    expect(reachesSavingsShare(4_000, 10_000, config())).toBe(true);
+    expect(reachesSavingsShare(3_999, 10_000, config())).toBe(false);
+    expect(reachesSavingsShare(32_000, 100_000, config())).toBe(false);
+    expect(reachesSavingsShare(0, 0, config())).toBe(false);
+  });
+
+  it("spaces mid-task nudges without delaying the first, and waits for a finished tool step", () => {
+    expect(midTaskNudgeDue(2, Number.POSITIVE_INFINITY, config())).toBe(true);
+    expect(midTaskNudgeDue(1, Number.POSITIVE_INFINITY, config())).toBe(false);
+    expect(midTaskNudgeDue(20, 14, config())).toBe(false);
+    expect(midTaskNudgeDue(20, 15, config())).toBe(true);
+  });
+
+  it("enforces the turn reminder cooldown", () => {
     const result = evaluateSemanticNudge({
       userTurnsSinceCompression: 10,
       iterationsSinceUserTurn: 30,

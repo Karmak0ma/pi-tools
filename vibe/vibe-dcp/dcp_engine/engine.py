@@ -421,22 +421,67 @@ class Core:
             window=window,
             model=self.request.model,
             config=runtime.config,
-            turns_since_nudge=None
-            if runtime.last_nudge_turn is None
-            else runtime.turn_count - runtime.last_nudge_turn,
+            turns_since_nudge=self._turns_since_nudge(),
             counters=runtime.counters,
             potential=nudges.potential_savings(
                 history, state, runtime.config, self.project
             ),
         )
         runtime.evaluation = evaluation
-        allowed = (
-            runtime.unready is None
-            and runtime.config.permission != "deny"
+        if evaluation.band and self._nudges_allowed(state):
+            self._request_nudge(evaluation, state)
+
+    def _evaluate_mid_task_nudge(self) -> None:
+        """Nudge during a long task, on the request itself.
+
+        A nudge decided when the turn ends often comes when the work is done.
+        The snapshot is still that of the previous request. It is used on purpose:
+        it leaves out the newest tool output, which the model has not read yet.
+        """
+        runtime = self.runtime
+        assert self.request is not None
+        since = self._turns_since_nudge()
+        if (
+            runtime.snapshot is None
+            or runtime.pending_nudge is not None
+            or not nudges.mid_task_due(runtime.config, since, runtime.counters)
+        ):
+            return
+        state = self.state()
+        tokens, window = self.usage()
+        if tokens is None or not self._nudges_allowed(state):
+            return
+        evaluation = nudges.evaluate_mid_task(
+            tokens=tokens,
+            window=window,
+            model=self.request.model,
+            config=runtime.config,
+            turns_since_nudge=since,
+            counters=runtime.counters,
+            potential=nudges.potential_savings(
+                runtime.snapshot.history, state, runtime.config, self.project
+            ),
+        )
+        if evaluation:
+            runtime.evaluation = evaluation
+            self._request_nudge(evaluation, state)
+
+    def _turns_since_nudge(self) -> int | None:
+        last = self.runtime.last_nudge_turn
+        return None if last is None else self.runtime.turn_count - last
+
+    def _nudges_allowed(self, state: states.State) -> bool:
+        return (
+            self.runtime.unready is None
+            and self.runtime.config.permission != "deny"
             and not self._is_manual(state.manual)
         )
-        if not evaluation.band or not allowed:
-            return
+
+    def _request_nudge(
+        self, evaluation: nudges.Evaluation, state: states.State
+    ) -> None:
+        runtime = self.runtime
+        assert evaluation.band is not None
         leaf = [self.log.names[-1] if self.log.names else "", len(self.log.entries())]
         key = dumps([leaf, evaluation.kind, evaluation.band, runtime.generation])
         if key in state.nudge_keys:
@@ -521,6 +566,7 @@ class Core:
             runtime.pending_nudge = None
             reason = runtime.unready or "extension_disabled"
             return self._raw(incoming, reason, _SESSION_HINT)
+        self._evaluate_mid_task_nudge()
         self._deliver_nudge()
         history = self.history()
         if history is None or len(history.units) > _MAX_UNITS:
