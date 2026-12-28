@@ -77,7 +77,7 @@ def test_the_sidebar_is_there_from_the_start_and_follows(
         shows("fresh.txt")
         child.send("make a plan\r")
         shows("The plan is ready.")
-        shows("◐ Fix the bug")
+        shows("▶ Fix the bug")
         print(rendered_screen(captured))
 
         child.send("\x1bs")

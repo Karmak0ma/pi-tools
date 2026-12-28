@@ -125,7 +125,7 @@ async def test_a_turn_that_ends_during_a_read_is_read_too(
 
 
 @pytest.mark.asyncio
-async def test_a_long_list_is_cut_until_a_click_and_finished_todos_go(
+async def test_a_long_list_is_cut_until_a_click(
     tmp_path: Path,
 ) -> None:
     shown: list[Any] = []
@@ -144,20 +144,60 @@ async def test_a_long_list_is_cut_until_a_click_and_finished_todos_go(
         sidebar.expanded = {"todos"}
         sidebar.draw()
         whole = _lines(shown[-1])
-        for _ in range(5):
-            sidebar.turn_settled()
-        sidebar.draw()
-        later = _lines(shown[-1])
     finally:
         await sidebar.stop()
 
     assert "50k / 100k|50.0%" in cut
     assert "Out|1.2M" in cut
     assert "Hit|33.3%" in cut
-    assert "○ item 7|" in cut and "○ item 8|" not in cut
+    assert "☐ item 6|" in cut and "☐ item 7|" not in cut
     assert (_plain(more.text), more.command) == ("… 2 more", "sidebar expand todos")
-    assert whole[-1] == "✓ old|"
-    assert later[-1] == "○ item 8|"
+    assert whole[-1] == "☐ item 8|"
+
+
+@pytest.mark.asyncio
+async def test_the_plan_goes_from_the_last_completed_items_to_the_next_ones(
+    tmp_path: Path,
+) -> None:
+    shown: list[Any] = []
+    todos = [
+        Todo("next", "pending"),
+        Todo("one", "completed"),
+        Todo("dropped", "cancelled"),
+        Todo("two", "completed"),
+        Todo("now", "in_progress"),
+        Todo("three", "completed"),
+        Todo("last", "pending"),
+    ]
+    session = _session(tmp_path, shown, todos)
+    sidebar = Sidebar(session, Settings(tmp_path / "settings.json"))
+
+    def plan() -> list[str]:
+        sidebar.draw()
+        lines = _lines(shown[-1])
+        starts = [at for at, line in enumerate(lines) if line.startswith("Todos|")]
+        return lines[starts[0] :] if starts else []
+
+    def five_turns() -> None:
+        for _ in range(5):
+            sidebar.turn_settled()
+
+    try:
+        first = plan()
+        five_turns()
+        later = plan()
+        session.todos = [Todo(name, "completed") for name in ("now", "next", "last")]
+        finished = plan()
+        five_turns()
+        gone = plan()
+    finally:
+        await sidebar.stop()
+
+    open_plan = ["Todos|3/6", "☑ two|", "☑ three|", "▶ now|", "☐ next|", "☐ last|"]
+    assert first == [*open_plan, "☒ dropped|"]
+    assert later == open_plan
+    assert finished == ["Todos|3/3", "☑ next|", "☑ last|"]
+    assert gone == []
 
 
 def test_the_diff_has_each_kind_of_change(tmp_path: Path) -> None:

@@ -27,6 +27,7 @@ from vibe.extensions import (
     SessionUsage,
     Span,
     Todo,
+    TodoStatus,
     TurnSettledEvent,
 )
 
@@ -40,7 +41,9 @@ _DIFF_S = 300.0
 # How many rows a list has until a click shows the rest.
 _SHORT: Mapping[Section, int] = {"todos": 8, "subagents": 8, "diff": 5}
 _LONG = 100
-# For how many turns a finished item of the plan stays.
+# How many completed items of the plan are shown.
+_DONE_SHOWN = 2
+# For how many turns a finished plan stays, and a cancelled item.
 _DONE_TURNS = 5
 _USAGE = "/sidebar [settings | expand todos|subagents|diff]"
 
@@ -185,7 +188,9 @@ class Sidebar:
             "limits": _limits(session.plan_limits, time.time(), paint),
             "usage": _usage(usage, paint),
             "todos": self._cut(
-                "todos", _todos(self._current(session.todos), paint), paint
+                "todos",
+                _todos(session.todos, self._current(session.todos), paint),
+                paint,
             ),
             "subagents": self._cut(
                 "subagents",
@@ -230,7 +235,7 @@ class Sidebar:
         ]
 
     def _current(self, todos: Sequence[Todo]) -> list[Todo]:
-        """The plan without what was finished long ago, and open items first."""
+        """The last finished items of the plan, the ongoing one, and what is to come."""
         ended = [todo for todo in todos if todo.status in ("completed", "cancelled")]
         # One that was opened again starts anew when it is finished again.
         self._done = {
@@ -239,7 +244,14 @@ class Sidebar:
         recent = [
             todo for todo in ended if self._turns - self._done[todo.text] < _DONE_TURNS
         ]
-        return [todo for todo in todos if todo not in ended] + recent
+        # Completed items stay for as long as the plan has open ones.
+        completed = _having("completed", todos if len(ended) < len(todos) else recent)
+        return [
+            *completed[-_DONE_SHOWN:],
+            *_having("in_progress", todos),
+            *_having("pending", todos),
+            *_having("cancelled", recent),
+        ]
 
 
 class Paint:
@@ -307,20 +319,27 @@ def _usage(usage: SessionUsage, paint: Paint) -> list[Row]:
     return [paint.title("Session usage"), *rows]
 
 
+# Those of Vibe's own plan panel.
 _TODO_MARKS = {
-    "pending": ("○", ""),
-    "in_progress": ("◐", "warning"),
-    "completed": ("✓", "muted"),
-    "cancelled": ("✕", "muted"),
+    "pending": ("☐", ""),
+    "in_progress": ("▶", "warning"),
+    "completed": ("☑", "success"),
+    "cancelled": ("☒", "muted"),
 }
 
 
-def _todos(todos: Sequence[Todo], paint: Paint) -> list[Row]:
-    if not todos:
+def _having(status: TodoStatus, todos: Sequence[Todo]) -> list[Todo]:
+    return [todo for todo in todos if todo.status == status]
+
+
+def _todos(plan: Sequence[Todo], shown: Sequence[Todo], paint: Paint) -> list[Row]:
+    """The items of ``shown``, and how much of the whole ``plan`` is done."""
+    if not shown:
         return []
-    done = sum(todo.status == "completed" for todo in todos)
-    rows: list[Row] = [paint.title("Todos", f"{done}/{len(todos)}")]
-    for todo in todos:
+    done = len(_having("completed", plan))
+    total = len(plan) - len(_having("cancelled", plan))
+    rows: list[Row] = [paint.title("Todos", f"{done}/{total}")]
+    for todo in shown:
         mark, color = _TODO_MARKS[todo.status]
         rows.append(Line(paint(f"{mark} {todo.text}", color)))
     return rows

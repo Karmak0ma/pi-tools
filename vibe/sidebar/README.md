@@ -9,7 +9,7 @@ A panel at the right of the conversation, with the sections of
 | context | The tokens of the last model call against what the model can take. Yellow from 40 %, red from 60 % |
 | limits | What is left of the month and the week of your Vibe plan, and when they are reset |
 | usage | The tokens of the whole session, without its subagents. `In` is what did not come from the cache |
-| todos | The model's plan, open items first. Finished ones go after 5 turns |
+| todos | The model's plan, with the marks of Vibe's own: the last 2 completed items, the ongoing one, then what is to come. A finished plan goes after 5 turns, and so does a cancelled item |
 | subagents | Those of the [subagents](../subagents/README.md) extension that this Vibe worked on |
 | diff | The changes in the repository that are not committed |
 
