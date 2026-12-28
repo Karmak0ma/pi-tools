@@ -32,7 +32,7 @@ Extensions, themes, and configuration for the Pi coding agent, Mistral Vibe and 
 
 ## Themes and other tools
 
-- [monokai-vflo](pi/monokai-vflo/README.md) provides a Monokai theme and custom assistant layout for Pi, plus a Windows Terminal palette.
+- [monokai-vflo](pi/monokai-vflo/README.md) provides a Monokai theme for Pi, plus a Windows Terminal palette.
 - [vflo-theme-setup](pi/vflo-theme-setup/README.md) contains a portable color and font configuration for Kitty, tmux, Pi, and Herdr.
 - [herdr-open-in-nvim](pi/herdr-open-in-nvim) is a Herdr plugin that opens file links in an nvim split.
 

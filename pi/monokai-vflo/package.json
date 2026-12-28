@@ -1,17 +1,11 @@
 {
   "name": "monokai-vflo",
   "version": "1.0.0",
-  "description": "Monokai theme and assistant message layout reconstructed from Victor's screenshots.",
+  "description": "Monokai theme reconstructed from Victor's screenshots.",
   "license": "Apache-2.0",
-  "type": "module",
   "keywords": ["pi-package"],
-  "files": ["index.js", "themes", "README.md", "windows-terminal-monokai.json"],
+  "files": ["themes", "README.md", "windows-terminal-monokai.json"],
   "pi": {
-    "extensions": ["./index.js"],
     "themes": ["./themes/monokai-vflo.json"]
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*"
   }
 }
