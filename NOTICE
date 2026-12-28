@@ -9,6 +9,7 @@ the MIT License. Their notices are in THIRD_PARTY_LICENSES.md.
 - pi (https://github.com/earendil-works/pi), in pi/subagents-vflo
 - pi-atelier (https://github.com/michaelmjhhhh/pi-atelier), in pi/sidebar-vflo
 - stemmer (https://github.com/words/stemmer), in vibe/vibe-dcp
+- pi-advisor-flow (https://github.com/philipbrembeck/pi-advisor), in vibe/advisor
 
 The behavior, option names and several defaults of pi-dcp follow OpenCode DCP
 (https://www.npmjs.com/package/@tarquinen/opencode-dcp), a separate project
