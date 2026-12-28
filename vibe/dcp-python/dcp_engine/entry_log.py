@@ -47,19 +47,51 @@ def message_names(messages: Sequence[Message]) -> list[str]:
     A system prompt at the start is named by its position: Vibe may change it
     between two requests, and that must not rename the whole conversation.
     """
-    names: list[str] = []
-    previous = ""
-    for position, message in enumerate(messages):
-        if message["role"] == "system" and not previous:
-            names.append(f"system-{position}")
-            continue
-        content = {key: value for key, value in message.items() if key != "index"}
-        text = previous + json.dumps(content, sort_keys=True, ensure_ascii=False)
-        # A lone surrogate is valid in a message and not in UTF-8.
-        raw = text.encode("utf-8", "surrogatepass")
-        previous = hashlib.sha256(raw).hexdigest()[:32]
-        names.append(previous)
-    return names
+    return MessageNames().of(messages)
+
+
+class MessageNames:
+    """Names messages, and remembers the last conversation it named.
+
+    A request repeats all of the one before it, so only its new messages have to
+    be hashed. A message counts as known when it equals the one at its place, and
+    the names are those that :func:`message_names` gives.
+
+    Equal is not quite the same: ``1 == True`` in Python. Only the arguments of a
+    call can differ in that way, and two calls also differ in their ID.
+    """
+
+    def __init__(self) -> None:
+        # One value, replaced as a whole: threads may share this object.
+        self._last: tuple[Sequence[Message], list[str]] = ((), [])
+
+    def of(self, messages: Sequence[Message]) -> list[str]:
+        known, known_names = self._last
+        names: list[str] = []
+        previous = ""
+        # Whether all messages so far have the names they had.
+        same = True
+        for position, message in enumerate(messages):
+            same = same and position < len(known)
+            if message["role"] == "system" and not previous:
+                same = same and known[position]["role"] == "system"
+                names.append(f"system-{position}")
+                continue
+            same = same and message == known[position]
+            previous = known_names[position] if same else _name(previous, message)
+            names.append(previous)
+        # The start of the known conversation leaves the rest of it known.
+        if not same:
+            self._last = (list(messages), names)
+        return list(names)
+
+
+def _name(previous: str, message: Message) -> str:
+    content = {key: value for key, value in message.items() if key != "index"}
+    text = previous + json.dumps(content, sort_keys=True, ensure_ascii=False)
+    # A lone surrogate is valid in a message and not in UTF-8.
+    raw = text.encode("utf-8", "surrogatepass")
+    return hashlib.sha256(raw).hexdigest()[:32]
 
 
 def _callers(messages: Sequence[Message]) -> dict[str, int]:
@@ -79,6 +111,7 @@ class EntryLog:
         self._path = path
         self._stored: list[dict[str, Any]] = []
         self._seen: dict[str, float] = {}
+        self._naming = MessageNames()
         self._names: list[str] = []
         self._callers: dict[str, int] = {}
         self._running: set[str] = set()
@@ -106,7 +139,7 @@ class EntryLog:
 
     def show(self, messages: Sequence[Message]) -> None:
         """Take ``messages`` as the conversation from now on."""
-        self._names = message_names(messages)
+        self._names = self._naming.of(messages)
         self._callers = _callers(messages)
         # A request is only made once every tool call has ended. A call that
         # these messages do not have was rewound: its entries must not stay.
@@ -127,7 +160,7 @@ class EntryLog:
 
     def view(self, messages: Sequence[Message]) -> list[Entry]:
         """The entries that belong to ``messages``. Changes and stores nothing."""
-        return self._belonging(message_names(messages), _callers(messages), set())
+        return self._belonging(self._naming.of(messages), _callers(messages), set())
 
     def _belonging(
         self, names: Sequence[str], callers: Mapping[str, int], running: set[str]

@@ -164,7 +164,7 @@ function resolveProjectionAndJoin(input: readonly AgentMessage[], ctx: Extension
   const projection = projectSessionManager(ctx.sessionManager);
   if (!projection.ok) return projection;
   const visible = buildProviderVisibleProjection(projection.messages);
-  const incomingFingerprints = fingerprintIncoming(input);
+  const incomingFingerprints = fingerprintIncoming(input, visible.messages);
   const join = joinProjectedMessages(visible.messages, input, incomingFingerprints);
   // Mismatch counting runs only on the rare failure path where the user needs
   // an explanation, and reuses the join's fingerprints.

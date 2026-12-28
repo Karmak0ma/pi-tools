@@ -1,18 +1,35 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { sameContent } from "../util/same-content.ts";
 import { fingerprintMessage } from "./fingerprint.ts";
 import type { ProjectedMessage, JoinResult } from "./types.ts";
 
 /**
- * Fingerprint the `context` input once per request. Pi structured-clones the
- * input before extension handlers run, so these objects are never the
- * projection's objects and must be hashed; the pipeline passes the result to
- * both the join and, on failure, the mismatch diagnostic.
+ * Fingerprint the `context` input once per request; the pipeline passes the
+ * result to both the join and, on failure, the mismatch diagnostic.
+ *
+ * Pi structured-clones the input before extension handlers run, so these are
+ * never the projection's objects. Most still have the content of one, in the
+ * same order, and take its fingerprint. The others are hashed: extras, and
+ * what an earlier handler changed.
  */
-export function fingerprintIncoming(incoming: readonly AgentMessage[]): string[] {
-  return incoming.map(fingerprintMessage);
+export function fingerprintIncoming(incoming: readonly AgentMessage[], expected: readonly ProjectedMessage[] = []): string[] {
+  let next = 0;
+  let positions: Map<string, number> | undefined;
+  return incoming.map((message) => {
+    const candidate = expected[next];
+    if (candidate && sameContent(message, candidate.message)) {
+      next++;
+      return candidate.fingerprint;
+    }
+    const fingerprint = fingerprintMessage(message);
+    // Go on behind the message it is, if any: some before it may be missing.
+    positions ??= new Map(expected.map((item, index) => [item.fingerprint, index]));
+    next = Math.max(next, (positions.get(fingerprint) ?? -1) + 1);
+    return fingerprint;
+  });
 }
 
-export function joinProjectedMessages(expected: readonly ProjectedMessage[], incoming: readonly AgentMessage[], incomingFingerprints: readonly string[] = fingerprintIncoming(incoming)): JoinResult {
+export function joinProjectedMessages(expected: readonly ProjectedMessage[], incoming: readonly AgentMessage[], incomingFingerprints: readonly string[] = fingerprintIncoming(incoming, expected)): JoinResult {
   // Duplicate fingerprints among `expected` are not preemptively rejected:
   // equal-fingerprint messages are content-identical by construction, so any
   // order-preserving pairing between them produces the same labeled output.
@@ -46,7 +63,7 @@ export interface JoinMismatch {
  * messages, but a session message that is absent from its input was changed or
  * removed before DCP saw it - usually by an earlier `context` handler.
  */
-export function describeJoinMismatch(expected: readonly ProjectedMessage[], incoming: readonly AgentMessage[], incomingFingerprints: readonly string[] = fingerprintIncoming(incoming)): JoinMismatch {
+export function describeJoinMismatch(expected: readonly ProjectedMessage[], incoming: readonly AgentMessage[], incomingFingerprints: readonly string[] = fingerprintIncoming(incoming, expected)): JoinMismatch {
   const available = new Map<string, number>();
   for (const fingerprint of incomingFingerprints) available.set(fingerprint, (available.get(fingerprint) || 0) + 1);
   let missingExpected = 0;

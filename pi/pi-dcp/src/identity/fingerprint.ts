@@ -2,10 +2,26 @@ import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { canonicalJson, canonicalPlainObject, isPlainObject } from "../util/canonical-json.ts";
 import { sha256 } from "../util/hash.ts";
+import { copyPlain, sameContent } from "../util/same-content.ts";
 
 export function fingerprintMessage(message: AgentMessage): string {
   const value = fingerprintValue(message);
   return sha256(canonicalJson(value));
+}
+
+const sessionFingerprints = new WeakMap<AgentMessage, { content: unknown; fingerprint: string }>();
+
+/**
+ * The fingerprint of a message that Pi's session holds. Pi projects the same
+ * object at every request, so it is hashed once. An object that was changed in
+ * place no longer equals the copy and is hashed again.
+ */
+export function fingerprintSessionMessage(message: AgentMessage): string {
+  const known = sessionFingerprints.get(message);
+  if (known && sameContent(message, known.content)) return known.fingerprint;
+  const fingerprint = fingerprintMessage(message);
+  sessionFingerprints.set(message, { content: copyPlain(message), fingerprint });
+  return fingerprint;
 }
 
 export function fingerprintValue(message: AgentMessage): unknown {

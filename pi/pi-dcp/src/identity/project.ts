@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
-import { fingerprintMessage } from "./fingerprint.ts";
+import { fingerprintMessage, fingerprintSessionMessage } from "./fingerprint.ts";
 import type { ProjectedMessage } from "./types.ts";
 
 export type ProjectionResult =
@@ -171,7 +171,7 @@ function appendProjectedMessages(target: ProjectedMessage[], entryId: string, pr
     if (!isValidProjectedMessage(message)) return false;
     target.push({
       key: { kind: "entry", entryId, projection }, message,
-      fingerprint: fingerprintMessage(message), toolCallIds: toolIds(message),
+      fingerprint: fingerprintSessionMessage(message), toolCallIds: toolIds(message),
     });
   }
   return true;
