@@ -97,6 +97,8 @@ export interface SidebarSnapshot {
 	limits: LimitsState;
 	usage: TokenUsage;
 	todos: TodoItem[];
+	// Progress of the whole list when `todos` has only a part of it.
+	todoProgress?: { done: number; total: number };
 	subagents: SubagentItem[];
 	diff: DiffSummary | undefined;
 }

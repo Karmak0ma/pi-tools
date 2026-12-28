@@ -1,9 +1,10 @@
 import { normalizeTodoDetails } from "./state.js";
 import type { TodoItem } from "./types.js";
 
-// Age only the sidebar's copy of a completed task. The todo tool still owns
+// Age only the sidebar's copy of a finished list. The todo tool still owns
 // the full task list, including tasks that this panel no longer shows.
 export const COMPLETED_TODO_TURNS = 5;
+export const COMPLETED_TODOS_SHOWN = 2;
 
 export interface TodoDisplayState {
 	turns: number;
@@ -29,19 +30,14 @@ export function applyTodoSnapshot(state: TodoDisplayState, todos: TodoItem[], co
 	state.completedAt = completedAt;
 }
 
+// The last completed tasks, the ongoing ones, then what is to come. Completed
+// tasks stay while the list has open ones; a finished list ages out.
 export function visibleTodos(state: TodoDisplayState): TodoItem[] {
-	const active: TodoItem[] = [];
-	const recent: TodoItem[] = [];
-	for (const todo of state.todos) {
-		if (todo.status !== "completed") {
-			active.push(todo);
-		} else if (state.turns - (state.completedAt.get(todo.id) ?? state.turns) < COMPLETED_TODO_TURNS) {
-			recent.push(todo);
-		}
-	}
-	// The collapsed panel shows the first eight rows. Keep active work ahead
-	// of completed work without changing order inside either group.
-	return [...active, ...recent];
+	const having = (status: TodoItem["status"]): TodoItem[] => state.todos.filter((todo) => todo.status === status);
+	const active = [...having("in_progress"), ...having("pending")];
+	const completed = having("completed").filter((todo) =>
+		active.length > 0 || state.turns - (state.completedAt.get(todo.id) ?? state.turns) < COMPLETED_TODO_TURNS);
+	return [...completed.slice(-COMPLETED_TODOS_SHOWN), ...active];
 }
 
 function branchMessage(entry: unknown): Record<string, unknown> | undefined {

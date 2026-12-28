@@ -214,14 +214,18 @@ function usageRows(snapshot: SidebarSnapshot, theme: SidebarTheme, width: number
 // does not dominate a short terminal. When true, every todo is emitted; the
 // final safeHeight-based clipping in renderSidebar() still protects against
 // overflowing a short terminal, so no extra bookkeeping is needed here.
-function todoRows(todos: readonly TodoItem[], theme: SidebarTheme, width: number, expanded: boolean): string[] {
+function todoRows(snapshot: SidebarSnapshot, theme: SidebarTheme, width: number, expanded: boolean): string[] {
+	const { todos } = snapshot;
 	if (todos.length === 0) return [paint(theme, "dim", "No tasks")];
-	const done = todos.filter((todo) => todo.status === "completed").length;
-	const rows = [paint(theme, "muted", `${done}/${todos.length} done`)];
+	const { done, total } = snapshot.todoProgress ?? {
+		done: todos.filter((todo) => todo.status === "completed").length,
+		total: todos.length,
+	};
+	const rows = [paint(theme, "muted", `${done}/${total} done`)];
 	const visible = expanded ? todos : todos.slice(0, 8);
 	for (const todo of visible) {
-		const role: Role = todo.status === "completed" ? "dim" : todo.status === "in_progress" ? "warning" : "text";
-		const marker = todo.status === "completed" ? "✓" : todo.status === "in_progress" ? "◐" : "○";
+		const role: Role = todo.status === "completed" ? "success" : todo.status === "in_progress" ? "warning" : "text";
+		const marker = todo.status === "completed" ? "☑" : todo.status === "in_progress" ? "▶" : "☐";
 		rows.push(fit(`${paint(theme, role, marker)} ${paint(theme, "accent", `#${todo.id}`)} ${paint(theme, role, safe(todo.subject))}`, width));
 	}
 	if (!expanded && todos.length > 8) rows.push(paint(theme, "dim", `… ${todos.length - 8} more (click to expand)`));
@@ -412,7 +416,7 @@ export function renderSidebar(
 			? [{ id: "limits" as const, title: "Limits", rows: limitsRows(snapshot.limits, theme, panelContentWidth), required: false }]
 			: []),
 		{ id: "usage" as const, title: "Session usage", rows: usageRows(snapshot, theme, panelContentWidth), required: false },
-		{ id: "todos" as const, title: "Todos", rows: todoRows(snapshot.todos, theme, panelContentWidth, expanded.todos === true), required: false },
+		{ id: "todos" as const, title: "Todos", rows: todoRows(snapshot, theme, panelContentWidth, expanded.todos === true), required: false },
 		{ id: "subagents" as const, title: "Subagents", rows: subagentRows(snapshot.subagents, theme, panelContentWidth), required: false },
 		// Last in the list, so it is the first panel dropped on a short terminal
 		// while collapsed. Expansion protects it from omission; lower-priority

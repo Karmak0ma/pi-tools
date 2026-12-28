@@ -118,6 +118,10 @@ function snapshot(runtime: Runtime): SidebarSnapshot {
 		limits: runtime.limits,
 		usage: sumBranchUsage(runtime.ctx.sessionManager.getBranch()),
 		todos: visibleTodos(runtime.todoDisplay),
+		todoProgress: {
+			done: runtime.todoDisplay.todos.filter((todo) => todo.status === "completed").length,
+			total: runtime.todoDisplay.todos.length,
+		},
 		subagents: runtime.subagents,
 		diff: runtime.diff,
 	};

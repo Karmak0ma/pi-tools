@@ -12,34 +12,41 @@ const result = (tasks: TodoItem[], isError = false) => ({
 const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 
 describe("sidebar todo display", () => {
-	it("keeps active work inside the collapsed panel even after eight older tasks", () => {
+	it("shows the last two completed tasks, the ongoing one, then the pending ones", () => {
 		const state = emptyTodoDisplay();
-		applyTodoSnapshot(state, [...Array.from({ length: 8 }, (_, index) => todo(index + 1, "completed")), todo(9, "in_progress")]);
+		applyTodoSnapshot(state, [...Array.from({ length: 8 }, (_, index) => todo(index + 1, "completed")), todo(9, "pending"), todo(10, "in_progress")]);
 		const todos = visibleTodos(state);
 		const { lines } = renderSidebar(
 			{
 				model: undefined, thinkingLevel: undefined, context: undefined, diff: undefined,
 				limits: { buckets: [] }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				todos, subagents: [],
+				todos, todoProgress: { done: 8, total: 10 }, subagents: [],
 			},
 			DEFAULT_CONFIG, theme, 44, 80,
 		);
-		expect(todos.map((item) => item.id)).toEqual([9, 1, 2, 3, 4, 5, 6, 7, 8]);
-		expect(lines.some((line) => line.includes("Task 9"))).toBe(true);
-		expect(lines.some((line) => line.includes("Task 8"))).toBe(false);
+		expect(todos.map((item) => item.id)).toEqual([7, 8, 10, 9]);
+		const shown = lines.flatMap((line) => line.match(/[☑▶☐] #\d+ Task \d+|\d+\/\d+ done/u) ?? []);
+		expect(shown).toEqual(["8/10 done", "☑ #7 Task 7", "☑ #8 Task 8", "▶ #10 Task 10", "☐ #9 Task 9"]);
 	});
 
-	it("hides a completion after five subsequent turns, without deleting the source todo", () => {
+	it("keeps completed tasks while the list has open ones", () => {
 		const state = emptyTodoDisplay();
 		applyTodoSnapshot(state, [todo(1, "completed"), todo(2, "in_progress")]);
+		state.turns = 20;
+		expect(visibleTodos(state).map((item) => item.id)).toEqual([1, 2]);
+	});
+
+	it("hides a finished list after five subsequent turns, without deleting the source todos", () => {
+		const state = emptyTodoDisplay();
+		applyTodoSnapshot(state, [todo(1, "completed"), todo(2, "completed")]);
 		state.turns += 1; // The turn that completed #1 does not count as a subsequent turn.
 		for (let subsequent = 1; subsequent <= 4; subsequent += 1) {
 			state.turns += 1;
-			applyTodoSnapshot(state, [todo(1, "completed"), todo(2, "in_progress")]);
-			expect(visibleTodos(state).map((item) => item.id)).toEqual([2, 1]);
+			applyTodoSnapshot(state, [todo(1, "completed"), todo(2, "completed")]);
+			expect(visibleTodos(state).map((item) => item.id)).toEqual([1, 2]);
 		}
 		state.turns += 1;
-		expect(visibleTodos(state).map((item) => item.id)).toEqual([2]);
+		expect(visibleTodos(state)).toEqual([]);
 		expect(state.todos.map((item) => item.id)).toEqual([1, 2]);
 	});
 
