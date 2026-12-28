@@ -7,7 +7,7 @@ A panel at the right of the conversation, with the sections of
 | --- | --- |
 | model | The model and its thinking level |
 | context | The tokens of the last model call against what the model can take. Yellow from 40 %, red from 60 % |
-| limits | What is left of the month and the week of your Vibe plan, and when they are reset |
+| limits | What is left of the plan that pays for the model, and when it is reset: that of Vibe, or with the [usage](../usage/README.md) extension that of Claude, ChatGPT or Copilot |
 | usage | The tokens of the whole session, without its subagents. `In` is what did not come from the cache |
 | todos | The model's plan, with the marks of Vibe's own: the last 2 completed items, the ongoing one, then what is to come. A finished plan goes after 5 turns, and so does a cancelled item |
 | subagents | Those of the [subagents](../subagents/README.md) extension that this Vibe worked on |
@@ -45,7 +45,8 @@ that changed to the terminal, so this costs next to nothing, and no change can b
 
 - **limits** makes no request of its own. Vibe reads the plan at its start and after turns,
   once a minute at most, and the section shows that. It is empty with an API key that is
-  billed for use and with a model of another provider.
+  billed for use. For models of Claude, ChatGPT and Copilot plans it shows what the
+  [usage](../usage/README.md) extension found, and is empty without that.
 - **diff** runs `git` when a turn ends and every 5 minutes, and only while it is shown. The
   lines of new files are not counted: that would mean to read them all.
 

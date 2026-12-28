@@ -200,6 +200,26 @@ async def test_the_plan_goes_from_the_last_completed_items_to_the_next_ones(
     assert gone == []
 
 
+@pytest.mark.asyncio
+async def test_the_plan_of_another_provider_takes_the_place_of_vibes(
+    tmp_path: Path,
+) -> None:
+    shown: list[Any] = []
+    session = _session(tmp_path, shown, [])
+    session.plan_limits = [PlanLimit("month", 10.0, None)]
+    sidebar = Sidebar(session, Settings(tmp_path / "settings.json"))
+    try:
+        own = _lines(shown[-1])
+        session.shared["usage"] = [PlanLimit("5 hours", 62.0, None)]
+        sidebar.draw()
+        other = _lines(shown[-1])
+    finally:
+        await sidebar.stop()
+
+    assert "Month|90.0% left" in own
+    assert "5 hours|38.0% left" in other and "Month|90.0% left" not in other
+
+
 def test_the_diff_has_each_kind_of_change(tmp_path: Path) -> None:
     def git(*args: str) -> None:
         options = ["-c", "user.name=t", "-c", "user.email=t@example.com"]

@@ -185,7 +185,10 @@ class Sidebar:
         sections: dict[Section, list[Row]] = {
             "model": _model(session.model, session.thinking, paint),
             "context": _context(usage, paint),
-            "limits": _limits(session.plan_limits, time.time(), paint),
+            # Of the plan that pays for the model: the usage extension knows the others.
+            "limits": _limits(
+                session.shared.get("usage") or session.plan_limits, time.time(), paint
+            ),
             "usage": _usage(usage, paint),
             "todos": self._cut(
                 "todos",

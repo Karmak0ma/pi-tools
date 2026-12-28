@@ -93,6 +93,7 @@ fi
 link "$here/dcp-python" "$vibe_home/extensions/dcp"
 link "$here/subagents" "$vibe_home/extensions/subagents"
 link "$here/sidebar" "$vibe_home/extensions/sidebar"
+link "$here/usage" "$vibe_home/extensions/usage"
 link "$here/themes/monokai-vflo.toml" "$vibe_home/themes/monokai-vflo.toml"
 
 if [ -e "$vibe_home/config.toml" ]; then
