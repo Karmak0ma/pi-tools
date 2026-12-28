@@ -3,8 +3,9 @@
 extends = "monokai"
 
 [colors]
-background = "#2c2e34"
-foreground = "#e2e2e3"
+# pi has no background or text color of its own: these two are the terminal's (WezTerm, kitty).
+background = "#272822"
+foreground = "#f8f8f2"
 primary = "#76cce0"
 accent = "#fc5d7c"
 secondary = "#b39df3"
@@ -20,8 +21,7 @@ selection = "#414550"
 [blocks]
 user = "#313b42"
 user_text = "#e2e2e3"
-# Lighter than pi's #595f6f, which is hard to read for whole paragraphs that Vibe keeps open.
-thinking_text = "#7f8490"
+thinking_text = "#595f6f"
 tool = "#3c4c43"
 tool_running = "#3c4052"
 tool_error = "#523c45"
