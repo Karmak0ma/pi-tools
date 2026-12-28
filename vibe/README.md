@@ -10,6 +10,7 @@ Everything needed to have our Mistral Vibe on another computer:
 | [subagents/](subagents/README.md) | [Subagents](#subagents) in Herdr panes |
 | [sidebar/](sidebar/README.md) | [Sidebar](#sidebar) beside the conversation |
 | [usage/](usage/README.md) | [Usage](#usage): what is left of the Claude, ChatGPT and Copilot plans |
+| [advisor/](advisor/README.md) | Advisor: the model asks another model for a second opinion |
 | [themes/](themes) | [Block themes](#block-themes), with `monokai-vflo` as the example |
 | [config.example.toml](config.example.toml) | The settings that go with it |
 

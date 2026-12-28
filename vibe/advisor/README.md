@@ -10,7 +10,7 @@ It is a Python port of the core of
 ## Install
 
 It needs a [fork](../README.md#the-fork) whose extensions can ask a model
-(`session.complete`). Then:
+(`session.complete`). [install.sh](../install.sh) links it, or do it by hand:
 
 ```bash
 ln -s ~/repos/pi-tools/vibe/advisor ~/.vibe/extensions/advisor
