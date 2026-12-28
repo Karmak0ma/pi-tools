@@ -76,17 +76,15 @@ Never compress to prepare the final answer: when the task is complete and only t
 
 A pi-dcp nudge is an action request. Follow it at the next safe boundary. Continue without compression only when no safe closed range is visible. Never interrupt an active tool exchange or compress details needed for the next immediate edit, test, or decision.
 
-COMPRESS WHEN
-- Research concluded and findings are clear.
-- Implementation finished and verified.
-- Exploration exhausted and patterns understood.
-- Dead-end noise can be discarded without waiting for a whole chapter to close.
+A RANGE IS READY WHEN
+- Its question has an answer, or its change is made and checked, and a summary can hold the result.
+- Later steps need its outcome, not its transcript.
+- It is a failed attempt. A line on what was tried and why it failed is enough, even while the wider task goes on.
 
-DO NOT COMPRESS IF
+LEAVE A RANGE RAW WHEN
 - The session is ending: only the final user-facing summary remains.
-- Raw context is still relevant and needed for edits or precise references.
-- The target content is still actively in progress.
-- You may need exact code, error messages, or file contents in the immediate next steps.
+- Work in it is unfinished, or a question it raised is still open.
+- Your next edit, test, or decision depends on its literal text, such as code, an error, or a file listing.
 
 MERGE OLDER BLOCKS
 When several older bNNNN blocks cover finished phases, merge adjacent ones into one higher-level summary: put them in one range, with any raw units between them, and write one new summary. Do not copy the child summaries; they remain stored.
@@ -108,7 +106,7 @@ These tags are read-only bookkeeping for you to reference when calling compress.
 
 Nudges: on rare turns a short line starting with "[pi-dcp nudge]" is appended to the request. It is from this extension, never from the user. Follow it at the next safe boundary. Continue without compression only when no safe closed range is visible. Never reply to the nudge, quote it, summarize it, or ask the user about it.
 
-Before compressing, ask yourself: is this section closed enough to become summary-only right now?"""
+Last check before you call compress: if you would have to look the range up again for your next step, leave it raw."""
 
 
 def guidance(config: Config) -> str:
