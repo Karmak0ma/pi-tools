@@ -35,7 +35,7 @@ from tests.e2e.mock_server import StreamingMockServer
 
 _ROOT = Path(__file__).resolve().parents[1]
 _VIBE = Path.cwd() / ".venv/bin/vibe"
-_EXPLORER = "You are an exploration agent"
+_EXPLORER = "You are a read-only exploration agent"
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("HERDR_ENV") != "1", reason="needs to run inside Herdr"
@@ -250,23 +250,40 @@ def test_subagents_in_panes(story: _Story) -> None:
     story.asked("Background subagents have ended", "Answer to: say two")
     assert "You criticize." in _content(story.given("say two")["messages"][0])
 
+    # Steered while a tool runs, it reads that after the tool and in the same turn.
+    story.call(
+        "subagent", tasks=[{"agent": "explore", "task": _sleeps(12)}], **{"async": True}
+    )
+    story.asked("Started in the background: task-4")
+    story.given(_sleeps(12))
+    _until(lambda: _sleeping(12), "the command runs")
+    story.call("subagent_steer", taskId="task-4", message="look left")
+    story.asked("Sent to task-4")
+    assert _sleeping(12), "steering does not stop the tool"
+    steered = story.asked(
+        "Background subagents have ended", "task-4 [explore] completed"
+    )
+    result = _content(steered["messages"][-1])
+    assert "Answer to: [Message task-4-" in result and "look left" in result
+    assert "ended before it read" not in result
+
     # Paused, it keeps its pane. The next request has the work before it.
     story.call(
         "subagent", tasks=[{"agent": "explore", "task": _sleeps(61)}], **{"async": True}
     )
-    story.asked("Started in the background: task-4")
+    story.asked("Started in the background: task-5")
     story.given(_sleeps(61))
     time.sleep(1)
-    story.call("subagent_cancel", ids=["task-4"])
-    story.asked("Background subagents have ended", "task-4 [explore] paused")
+    story.call("subagent_cancel", ids=["task-5"])
+    story.asked("Background subagents have ended", "task-5 [explore] paused")
     assert len(story.panes()) == 1
     story.say("/subagents")
-    listed = f"task-4 [explore] paused · pane {story.panes()[0]}"
+    listed = f"task-5 [explore] paused · pane {story.panes()[0]}"
     # Each on a line of its own, which can wrap.
     shown = lambda: " ".join(str(_herdr("pane", "read", story.pane)).split())  # noqa: E731
     _until(lambda: f"• {listed}" in shown(), listed)
-    story.call("subagent_continue", taskId="task-4", task=_writes("two.txt"))
-    story.asked("task-5 [explore] completed", "may not use file_system.write_file")
+    story.call("subagent_continue", taskId="task-5", task=_writes("two.txt"))
+    story.asked("task-6 [explore] completed", "may not use file_system.write_file")
     resumed = story.given(_writes("two.txt"))
     assert "sleep 61" in str(resumed["messages"])
     assert _EXPLORER in _content(resumed["messages"][0])
@@ -290,17 +307,17 @@ def test_subagents_in_panes(story: _Story) -> None:
     story.say("what now?")
     now = story.asked("what now?")
     assert "The user interrupted the call" in str(now["messages"])
-    assert "task-6 [build] paused" in str(now["messages"])
+    assert "task-7 [build] paused" in str(now["messages"])
     assert len(story.panes()) == 2
-    story.call("subagent_cancel", ids=["task-6"], kill=True)
-    story.asked("task-6: killed")
+    story.call("subagent_cancel", ids=["task-7"], kill=True)
+    story.asked("task-7: killed")
     assert story.panes() == []
 
     # The user closes the pane.
     story.call("subagent", tasks=[{"agent": "explore", "task": _sleeps(63)}])
     story.given(_sleeps(63))
     _herdr("pane", "close", _until(story.panes, "a pane")[0])
-    story.asked("task-7 [explore] failed", "pane was closed")
+    story.asked("task-8 [explore] failed", "pane was closed")
 
     # Closing the parent ends what runs, and what that started.
     deep = {"tasks": [{"agent": "explore", "task": _sleeps(301)}]}
@@ -314,19 +331,19 @@ def test_subagents_in_panes(story: _Story) -> None:
     _until(lambda: story.panes() == [], "all panes are closed", 20)
     assert not _sleeping(301)
     story.vibe(f"--resume {story.session} 'once more'")
-    story.asked("Background subagents have ended", "task-8 [build] killed")
+    story.asked("Background subagents have ended", "task-9 [build] killed")
 
     # The parent crashes while a subagent works, and gets the result when it is back.
     story.call(
         "subagent", tasks=[{"agent": "explore", "task": _sleeps(15)}], **{"async": True}
     )
-    story.asked("Started in the background: task-9")
+    story.asked("Started in the background: task-10")
     story.given(_sleeps(15))
     story.crash()
     time.sleep(3)
     assert story.children()[_sleeps(15)]["tasks"][0]["state"] == "running"
     story.vibe(f"--resume {story.session} 'back again'")
-    story.asked("Background subagents have ended", "task-9 [explore] completed")
+    story.asked("Background subagents have ended", "task-10 [explore] completed")
     _until(lambda: story.panes() == [], "the last pane is closed")
 
     # Closing the parent's pane gives it no time to clean up: the same as a crash.

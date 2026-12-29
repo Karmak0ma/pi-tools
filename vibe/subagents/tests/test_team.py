@@ -19,6 +19,7 @@ import pytest
 import subagents
 from subagents import parent
 from subagents.agents import Agent, load_agents, project_folder, with_defaults
+from subagents import child as child_side
 from subagents.child import _allowed, register_child
 from subagents.herdr import Herdr, HerdrError
 from subagents.parent import Child, Refused, Task, Team
@@ -222,6 +223,99 @@ def test_stopping(world: _World) -> None:
         world.team.request_stop(deaf, "pause")
         await _until(lambda: deaf.state == "killed")
         assert len(world.herdr.panes) == 1
+
+    asyncio.run(story())
+
+
+def test_steering(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the code of the subagent at the other end, but not its Vibe."""
+    monkeypatch.setattr(child_side, "POLL_S", 0.005)
+
+    async def gone(pid: int, until: float) -> None:
+        """The subagent's process is that of the test, which does not end."""
+
+    monkeypatch.setattr(parent, "_gone", gone)
+    handlers: dict[str, Any] = {}
+
+    def on(event: str) -> Callable[[Any], Any]:
+        return lambda handler: handlers.setdefault(event, handler)
+
+    async def story() -> None:
+        task = world.start("one")
+        # Said in the queue already.
+        assert "soon after it starts" in world.team.steer(task.id, "look left")
+        await _until(lambda: task.state == "running")
+        child = world.child(task)
+        monkeypatch.setenv("VIBE_SUBAGENT_TASK", task.id)
+        facts = json.loads((child.folder / "child.json").read_text())
+        register_child(SimpleNamespace(on=on), child.folder, facts)  # type: ignore[arg-type]
+        got: list[str] = []
+
+        def send(text: str, wake: bool) -> None:
+            assert not wake, "a turn of its own would come after the task's end"
+            got.append(text)
+
+        session = SimpleNamespace(session_id=child.session_id, state={}, send=send)
+
+        async def model_call(*texts: str) -> None:
+            messages = [{"index": 0, "role": "user", "text": text} for text in texts]
+            event = SimpleNamespace(purpose="agent", messages=messages)
+            await handlers["context"](event, session)
+
+        await handlers["session_start"](None, session)
+        await asyncio.sleep(0.03)
+        assert got == [], "there is no turn to join yet"
+        await model_call("one")
+        await _until(lambda: got)
+        assert "look left" in got[0]
+        # Vibe has it, but the model does not.
+        assert "1 message not read yet" in await world.team.status([task])
+        await model_call("one", got[0])
+        assert "not read yet" not in await world.team.status([task])
+
+        # The same words again are another message. This one comes too late.
+        assert "after the tool calls" in world.team.steer(task.id, "look left")
+        await _until(lambda: len(got) == 2)
+        await model_call("one", got[0])
+        world.team.steer(task.id, "look right")
+        await _until(lambda: len(got) == 3)
+        await model_call("one", got[0], got[2])
+        event = SimpleNamespace(outcome="completed", text="found it", error=None)
+        await handlers["turn_settled"](event, session)
+        await _until(lambda: task.ended)
+        assert task.text.startswith("(It ended before it read")
+        assert "found it" in task.text
+        assert "look left" in task.text and "look right" not in task.text
+        assert not list((child.folder / "messages").iterdir())
+        await handlers["session_end"](None, session)
+
+        with pytest.raises(Refused, match="already completed; use subagent_continue"):
+            world.team.steer(task.id, "more")
+        with pytest.raises(Refused, match="there is no task-9"):
+            world.team.steer("task-9", "more")
+
+    asyncio.run(story())
+
+
+def test_steering_one_that_is_stopped(world: _World) -> None:
+    async def story() -> None:
+        task = world.start("one")
+        await _until(lambda: task.state == "running")
+        world.settle(task, "interrupted")
+        await _until(lambda: world.team._work[task.id].interrupted)
+        assert "if the user" in world.team.steer(task.id, "look left")
+        world.team.request_stop(task, "pause")
+        with pytest.raises(Refused, match="being stopped"):
+            world.team.steer(task.id, "look right")
+        await _until(lambda: task.ended)
+        assert "look left" in task.text and "It was paused" in task.text
+
+        # Closing the session takes messages back as well.
+        other = world.start("two")
+        await _until(lambda: other.state == "running")
+        world.team.steer(other.id, "look up")
+        await world.team.kill_all()
+        assert "look up" in other.text and "session closed" in other.text
 
     asyncio.run(story())
 
@@ -991,8 +1085,9 @@ def test_the_tools_say_when_the_extension_did_not_start(
     arguments = {
         "subagent": {"tasks": [{"agent": "explore", "task": "go"}]},
         "subagent_continue": {"taskId": "task-1", "task": "go"},
+        "subagent_steer": {"taskId": "task-1", "message": "go"},
     }
-    assert len(tools) == 5
+    assert len(tools) == 6
     for name, tool in tools.items():
         call = ToolInvocation("call", arguments.get(name, {}))
         with pytest.raises(ToolError, match="did not start"):

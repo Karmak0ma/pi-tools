@@ -29,6 +29,7 @@ The model sees them as `subagents__<name>`.
 | --- | --- |
 | `subagent` | Starts 1 to 8 tasks, 4 at a time. Waits for them, or with `async` returns at once |
 | `subagent_continue` | Gives a subagent its next request. It remembers its work |
+| `subagent_steer` | Says something to a subagent while it works. Returns at once |
 | `subagent_status` | The states, without waiting |
 | `subagent_wait` | Waits for background tasks and returns their results |
 | `subagent_cancel` | Pauses, or with `kill` closes |
@@ -38,6 +39,11 @@ The model sees them as `subagents__<name>`.
 - **Background results** arrive as one message when all tasks of a call have ended.
   Results that `subagent_wait` returned are not sent again. In `vibe -p` and in a
   subagent, `async` waits all the same, and the answer says so.
+- **Steering** does not stop the subagent: it reads the message after its current tool
+  calls and goes on with the same task. One that is still in the queue reads it soon after
+  it starts. If the task ends first, its result quotes what was not read. The parent's model
+  can only do this while no call of its own waits, so start the subagent with `async`. To
+  steer one yourself, type in its pane.
 - **Pause** stops the turn and keeps the pane. A subagent that does not stop within
   10 s is killed. **Kill** closes the pane and those of all subagents below it. The
   session is saved in both cases and can be continued.

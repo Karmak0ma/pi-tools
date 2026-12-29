@@ -8,6 +8,8 @@ A subagent is a Vibe of its own in a pane. Its parent gave it a folder:
                    written by the shell script that ran Vibe
     progress.json  what it does right now, for the parent to show; not needed
     interrupt      there while the parent wants the turn stopped
+    messages/      what the parent says while it works: <task>-<time>.txt, then .sent
+                   when Vibe has it, and gone once a model call had it
 
 Files rather than a socket: they outlast a restart of either side.
 """
@@ -15,7 +17,7 @@ Files rather than a socket: they outlast a restart of either side.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from fnmatch import fnmatchcase
 import json
 import os
@@ -80,7 +82,7 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
     async def start(event: SessionStartEvent, session: SessionContext) -> None:
         if is_it(session):
             tell("started", pid=os.getpid())
-            session.state["obeying"] = asyncio.create_task(_obey(folder, session))
+            session.state["obeying"] = asyncio.create_task(_obey(folder, task, session))
 
     @vibe.on("session_end")
     async def end(event: SessionEndEvent, session: SessionContext) -> None:
@@ -98,6 +100,7 @@ def register_child(vibe: ExtensionAPI, folder: Path, child: Mapping[str, Any]) -
             tell("working")
         if event.purpose == "agent":
             show(session)
+            _forget_read(folder, task, [m["text"] for m in event.messages])
         system = next((m for m in event.messages if m["role"] == "system"), None)
         if system is None or not child["instructions"]:
             return None
@@ -149,11 +152,44 @@ def _allowed(name: str, tools: list[str]) -> bool:
     return any(fnmatchcase(each, pattern) for each in names for pattern in patterns)
 
 
-async def _obey(folder: Path, session: SessionContext) -> None:
+def messages_for(folder: Path, task: str) -> list[Path]:
+    """What the parent said during ``task`` and no model call had yet, oldest first."""
+    return sorted((folder / "messages").glob(f"{task}-*"))
+
+
+def _heading(message: Path) -> str:
+    # The name makes it unique, so that it can be found in a model call.
+    return f"[Message {message.stem} from the agent that gave you this task]"
+
+
+def _forget_read(folder: Path, task: str, texts: Sequence[str]) -> None:
+    for message in messages_for(folder, task):
+        heading = _heading(message)
+        if message.suffix == ".sent" and any(heading in text for text in texts):
+            message.unlink(missing_ok=True)
+
+
+def _pass_on(folder: Path, task: str, session: SessionContext) -> None:
+    for message in messages_for(folder, task):
+        if message.suffix != ".txt":
+            continue
+        try:
+            text = message.read_text(encoding="utf-8")
+            message.rename(message.with_suffix(".sent"))
+        except FileNotFoundError:
+            continue  # The task ended, and the parent took it back.
+        # Not to wake it: if the turn ends right now, so does the task, and nobody
+        # would wait for another turn.
+        session.send(f"{_heading(message)}\n\n{text}", wake=False)
+
+
+async def _obey(folder: Path, task: str, session: SessionContext) -> None:
     order = folder / "interrupt"
     while True:
         # An order that comes before the turn has started waits for it.
         if session.state.get("working") and order.exists():
             order.unlink(missing_ok=True)
             session.interrupt()
+        elif session.state.get("working"):
+            _pass_on(folder, task, session)
         await asyncio.sleep(POLL_S)

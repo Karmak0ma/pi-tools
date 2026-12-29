@@ -40,6 +40,7 @@ _ASYNC = (
     " IDs at once, and the results arrive by themselves as one message when all tasks"
     " of the call have ended. Use true only when the user asks for work in the"
     " background, or when you have other work to do that does not need the results."
+    " Only then can you steer them with subagent_steer."
 )
 _IDS = {"type": "array", "items": {"type": "string"}}
 
@@ -168,6 +169,10 @@ def _register_parent(
         team.show_as_card(call.call_id, [task])
         return await finish([task], batch, bool(call.arguments.get("async")), session)
 
+    async def steer(call: ToolInvocation, session: SessionContext) -> str:
+        message = _prompt(call.arguments.get("message"))
+        return _team(session).steer(str(call.arguments.get("taskId")), message)
+
     async def status(call: ToolInvocation, session: SessionContext) -> str:
         team = _team(session)
         ids = call.arguments.get("ids")
@@ -285,6 +290,17 @@ def _register_parent(
         taskId=text,
         task=text,
         **{"async": {"type": "boolean", "description": _ASYNC}},
+    )
+    tool(
+        "subagent_steer",
+        steer,
+        "Say something to a subagent while it works, such as a correction, a new fact"
+        " or a narrower goal. It goes on with its task and reads the message after the"
+        " tool calls it makes now. Returns at once; the answer is part of the task's"
+        " result. For a task that has ended use subagent_continue.",
+        ["taskId", "message"],
+        taskId=text,
+        message=text,
     )
     tool(
         "subagent_status",

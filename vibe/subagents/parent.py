@@ -35,6 +35,7 @@ from .child import (
     FOLDER_VARIABLE,
     POLL_S,
     TASK_VARIABLE,
+    messages_for,
     tool_lists,
 )
 from .herdr import Herdr, HerdrError
@@ -62,6 +63,8 @@ _STOP_S = 3.0
 MAX_TASK_BYTES = 100_000
 # Of one result, when a call has several. The whole text is in a file.
 _PREVIEW_CHARS = 12_000
+# Of a message that a subagent did not read: enough for the model to know which.
+_QUOTE_CHARS = 200
 
 # In place of a batch: the model was told to get the result with subagent_wait.
 _ON_REQUEST = "subagent_wait"
@@ -274,7 +277,8 @@ class Team:
         # sent, for the session is gone. The tasks report when it resumes.
         for child, task in running:
             task.state = "killed"
-            task.text = "It was killed when the session closed. Its saved work remains."
+            text = "It was killed when the session closed. Its saved work remains."
+            task.text = _with_unread(child, task, text)
             task.ended_at = time.time()
             task.batch = task.batch or task.call or task.id
             child.save()
@@ -367,6 +371,33 @@ class Team:
         child.options = self._limited(child.options)
         child.outer_tools = self._outer_tools
         return self._add(child, prompt, batch)
+
+    def steer(self, task_id: str, text: str) -> str:
+        """Say something to a subagent at work, and tell when it will read that."""
+        child, task = self._find(task_id)
+        if self._stopped:
+            raise Refused("Vibe reloaded its extensions; make this call again")
+        if task.ended:
+            raise Refused(
+                f"{task_id} is already {task.state}; use subagent_continue with"
+                f" {child.tasks[-1].id}"
+            )
+        work = self._work[task.id]
+        if work.stop:
+            raise Refused(f"{task_id} is being stopped; continue it after that")
+        folder = child.folder / "messages"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        _write(folder / f"{task.id}-{time.time_ns()}.txt", text)
+        if task.state == "queued":
+            when = "soon after it starts"
+        elif work.interrupted:
+            when = "if the user, who stopped it in its pane, goes on there"
+        else:
+            when = "after the tool calls it makes now"
+        return (
+            f"Sent to {task_id}, which reads it {when}. If it ends before that, its"
+            " result says so."
+        )
 
     def _limited(self, options: list[str]) -> list[str]:
         return list(dict.fromkeys([*self._outer_options, *options]))
@@ -511,6 +542,8 @@ class Team:
                 parts.append("the user stopped it in its pane and may go on there")
             elif child.pane and await self._herdr.waits_for_user(child.pane):
                 parts.append("waits for the user in its pane")
+        if not task.ended and (unread := len(messages_for(child.folder, task.id))):
+            parts.append(f"{unread} message{'s' if unread > 1 else ''} not read yet")
         if task.ended and task.batch and not task.delivered:
             parts.append("result not delivered yet")
         if panes and child.pane and task is child.tasks[-1]:
@@ -707,6 +740,7 @@ class Team:
             await asyncio.sleep(POLL_S)
 
     def _end(self, child: Child, task: Task, state: State, text: str) -> None:
+        text = _with_unread(child, task, text)
         task.state, task.text, task.ended_at = state, text, time.time()
         child.save()
         self._work[task.id].ended.set()
@@ -870,6 +904,24 @@ class Team:
         return value if value in _CLOSES_AFTER else "never_close"
 
 
+def _with_unread(child: Child, task: Task, text: str) -> str:
+    """Take back what the subagent did not read before it ended, and say so."""
+    unread = []
+    for message in messages_for(child.folder, task.id):
+        # Its Vibe may rename it at this moment; then the other name is there.
+        for path in (message, message.with_suffix(".sent")):
+            with suppress(FileNotFoundError):
+                unread.append(path.read_text(encoding="utf-8"))
+                path.unlink()
+                break
+    if not unread:
+        return text
+    # First, for a long answer is cut at its end.
+    quoted = "\n".join(f"- {_shortened(each)}" for each in unread)
+    note = f"(It ended before it read what you sent it meanwhile:\n{quoted})"
+    return _joined(note, text)
+
+
 def _load_children(folder: Path) -> list[Child]:
     loaded = [Child.load(path) for path in folder.glob("*")]
     return [child for child in loaded if child is not None]
@@ -906,6 +958,11 @@ def _as_prompt(text: str) -> str:
 def _names(settings: dict[str, Any], name: str) -> list[str]:
     value = settings.get(name)
     return [str(each) for each in value] if isinstance(value, list) else []
+
+
+def _shortened(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= _QUOTE_CHARS else f"{line[:_QUOTE_CHARS]}..."
 
 
 def _title(task: Task) -> str:
