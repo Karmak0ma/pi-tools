@@ -16,6 +16,7 @@ surface = "#363944"
 border = "#828a9a"
 input_border = "#76cce0"
 prompt = "#76cce0"
+prompt_mark = false
 selection = "#414550"
 muted = "#7f8490"
 
