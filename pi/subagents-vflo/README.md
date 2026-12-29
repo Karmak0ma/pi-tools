@@ -692,8 +692,7 @@ Structured summaries are stored in the tool call's `details` field for later ref
 
 ### Tool row
 
-`subagent`, `subagent_continue` and `subagent_wait` draw one card with a
-`[subagent]` label. The header shows the task counts per state and the total
+All subagent tools draw one card with a `[subagent]` label. The header shows the task counts per state and the total
 turns, tokens and cost. Each task has one row: a state badge (`DONE`, `FAIL`,
 `RUN` with a spinner, `WAIT`, `STOP`), the agent, the model, a context bar and
 the task's turns, tokens and cost.
@@ -707,6 +706,11 @@ the task's turns, tokens and cost.
 - While a blocking call runs, the row is redrawn every 100 ms so the spinner
   keeps moving during long tool calls. The bar and the numbers change after
   each model turn of the child.
+- `subagent_status`, `subagent_steer` and `subagent_cancel` show the tasks as they
+  were when the call returned, with their ids, and so does a `subagent_wait` that
+  ran out of time before any task finished. These cards do not change later: after
+  a cancel, a task can still show `RUN` with the note that a pause was requested.
+  A line with `!` says what needs attention, such as unread messages.
 
 ## Development
 
@@ -726,7 +730,7 @@ npx tsc --noEmit
 
 ### Test Coverage
 
-- **91 tests** across 14 test files
+- **260 tests** across 27 test files
 - Unit tests per module (types, resolver, tracker, agents, runner, render)
 - Integration tests for the full execution flow
 - Validation matrix for all error scenarios

@@ -317,6 +317,25 @@ export interface PersistedSubagentToolDetails {
   waitNote?: string;
 }
 
+/** A task as subagent_status, _steer, _cancel or a wait without results found it. */
+export interface SnapshotTaskSummary extends Omit<LiveTaskSummary, "latestOutput"> {
+  /** What the user should know of the task beside its state, such as unread messages. */
+  notes: string[];
+}
+
+/**
+ * Details of a call that only looks at tasks or tells them something. Its own
+ * `mode`, so that nobody takes these for the results of the tasks. Pi stores
+ * them for every call, so they hold what the card shows and no more.
+ */
+export interface SnapshotSubagentToolDetails {
+  mode: "snapshot";
+  taskCount: number;
+  summaries: SnapshotTaskSummary[];
+  /** Shown under the tasks. */
+  waitNote?: string;
+}
+
 // ─── Resolution Types ────────────────────────────────────────────────────────
 
 export interface ModelResolutionResult {

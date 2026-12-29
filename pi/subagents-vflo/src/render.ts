@@ -1,6 +1,6 @@
 /**
- * Rendering of the subagent tool rows (subagent, subagent_continue,
- * subagent_wait) and of the pushed background results message.
+ * Rendering of the rows of all subagent tools and of the pushed background
+ * results message.
  *
  * Layout (agreed with mockups docs/mockups/tool-render-v2.html):
  *
@@ -25,6 +25,9 @@
  * - The spinner frame is taken from the clock. The redraws that make it turn
  *   come from a timer in index.ts (deliverTasks), not from here: the render
  *   functions stay pure and own no timers.
+ * - The cards of status, steer and cancel (and of a wait without results) are
+ *   snapshots: Pi has no way to change a row after its call returned. Their
+ *   RUN badge has no spinner, which would promise that it does.
  */
 
 import * as os from "node:os";
@@ -40,6 +43,7 @@ import {
   isTaskFailed,
   type LiveSubagentToolDetails,
   type PersistedSubagentToolDetails,
+  type SnapshotSubagentToolDetails,
   type TaskUsage,
 } from "./types.js";
 
@@ -61,6 +65,8 @@ export interface RenderTheme {
 export interface RenderSlot {
   outputPad?: number;
   executionStarted?: boolean;
+  expanded?: boolean;
+  isError?: boolean;
   // Narrowed to the one binding used here, so Pi's keyof-Keybindings signature fits.
   keyHint?: (keybinding: "app.tools.expand", description: string) => string;
 }
@@ -83,6 +89,8 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 export const SPINNER_MS = 100;
 /** Task previews shown in the call card while the model still streams the arguments. */
 const CALL_PREVIEWS = 4;
+/** Characters of a steering message, until the card is expanded. */
+const MESSAGE_PREVIEW = 300;
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
 
@@ -219,6 +227,9 @@ type Kind = "done" | "fail" | "run" | "wait" | "stop";
 
 /** The fields of a live or persisted summary that the renderer reads. */
 interface TaskView {
+  /** Shown in a snapshot only, whose reader may want to name the task. */
+  id?: string;
+  notes?: string[];
   agent: string;
   task: string;
   model?: string;
@@ -251,8 +262,8 @@ const SHOWS_ACTIVITY: ReadonlySet<Kind> = new Set(["run", "fail", "stop"]);
  * background must be switched on again: `theme.bg` ends with "reset to the
  * terminal default", which would leave the rest of the line uncolored.
  */
-function badge(kind: Kind, theme: RenderTheme): string {
-  const spin = SPINNER[Math.floor(Date.now() / SPINNER_MS) % SPINNER.length];
+function badge(kind: Kind, theme: RenderTheme, still = false): string {
+  const spin = still ? "●" : SPINNER[Math.floor(Date.now() / SPINNER_MS) % SPINNER.length];
   const [bg, fg, text] = {
     done: ["toolSuccessBg", "success", " DONE "],
     fail: ["toolErrorBg", "error", " FAIL "],
@@ -291,7 +302,7 @@ function usageText(usage: TaskUsage, theme: RenderTheme, boldCost: boolean): str
  * tasks, and the full task text is in the expanded view.
  */
 export function renderCall(
-  toolName: "subagent" | "subagent_continue" | "subagent_wait",
+  toolName: "subagent" | "subagent_continue" | "subagent_steer" | "subagent_status" | "subagent_wait" | "subagent_cancel",
   args: any,
   theme: RenderTheme,
   slot: RenderSlot = {},
@@ -300,17 +311,36 @@ export function renderCall(
   box.addChild(new Spacer(1));
   const input = args && typeof args === "object" ? args : {};
   const lines: string[] = [];
+  const target = (all: string) => {
+    const ids = Array.isArray(input.ids) ? input.ids.filter((id: unknown) => typeof id === "string") : [];
+    return ids.length > 0 ? theme.fg("accent", ids.join(", ")) : theme.fg("muted", all);
+  };
 
-  if (toolName === "subagent_continue") {
+  if (toolName === "subagent_steer") {
+    const id = typeof input.taskId === "string" ? input.taskId : "…";
+    const title = `${label(theme)} ${theme.fg("text", "Message to")} ${theme.fg("accent", id)}`;
+    const message = typeof input.message === "string" ? input.message.trim() : "";
+    const short = oneLine(message);
+    const shown = slot.expanded ? message
+      : short.length > MESSAGE_PREVIEW ? `${short.slice(0, MESSAGE_PREVIEW)}…` : short;
+    box.addChild(new Lines(theme, (width) => [
+      title,
+      ...(shown ? wrapIndented(theme.fg("text", shown), width, theme.fg("accent", "→ ")) : []),
+    ]));
+    return box;
+  }
+  if (toolName === "subagent_status") {
+    lines.push(`${label(theme)} ${theme.fg("text", "Status of")} ${target("all tasks")}`);
+  } else if (toolName === "subagent_cancel") {
+    lines.push(`${label(theme)} ${theme.fg("text", input.kill === true ? "Kill" : "Pause")} ${target("…")}`);
+  } else if (toolName === "subagent_continue") {
     const id = typeof input.taskId === "string" ? input.taskId : "…";
     lines.push(`${label(theme)} ${theme.fg("text", "Continue")} ${theme.fg("accent", id)}`);
     if (!slot.executionStarted && typeof input.task === "string") {
       lines.push(`  ${theme.fg("dim", `"${oneLine(input.task)}"`)}`);
     }
   } else if (toolName === "subagent_wait") {
-    const ids = Array.isArray(input.ids) ? input.ids.filter((id: unknown) => typeof id === "string") : [];
-    const target = ids.length > 0 ? theme.fg("accent", ids.join(", ")) : theme.fg("muted", "all background tasks");
-    lines.push(`${label(theme)} ${theme.fg("text", "Wait for")} ${target}`);
+    lines.push(`${label(theme)} ${theme.fg("text", "Wait for")} ${target("all background tasks")}`);
   } else {
     const tasks = Array.isArray(input.tasks) ? input.tasks : [];
     lines.push(`${label(theme)} ${theme.fg("text", "Delegate")} ${theme.fg("muted", `${tasks.length} task${tasks.length === 1 ? "" : "s"}`)}`);
@@ -348,7 +378,8 @@ export function renderResult(
     box.addChild(new Lines(theme, () => [`${label(theme)} ${theme.fg("text", options.title!)}`]));
   }
 
-  const details = result.details as (LiveSubagentToolDetails | PersistedSubagentToolDetails) | undefined;
+  const details = result.details as
+    LiveSubagentToolDetails | PersistedSubagentToolDetails | SnapshotSubagentToolDetails | undefined;
   const text = typeof result.content === "string"
     ? result.content
     : (result.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n");
@@ -356,18 +387,20 @@ export function renderResult(
   // No task summaries: an async call's "started" note, a validation error,
   // or a wait that timed out before any task finished. Show the text as is.
   if (!details || !details.summaries || details.summaries.length === 0) {
-    const failed = !!details && "overallFailed" in details && details.overallFailed;
+    const failed = slot.isError || (!!details && "overallFailed" in details && details.overallFailed);
     box.addChild(new Lines(theme, (width) => wrapTextWithAnsi(theme.fg(failed ? "error" : "muted", text || "(no output)"), width)));
     box.addChild(new Spacer(1));
     return box;
   }
 
   const live = "live" in details && details.live === true;
+  const snapshot = details.mode === "snapshot";
   const tasks = details.summaries as TaskView[];
-  const kinds = tasks.map((task) => kindOf(task, live));
+  const kinds = tasks.map((task) => kindOf(task, live || snapshot));
   const showBar = tasks.some((task) => task.contextWindow && task.contextWindow > 0);
   const agentWidth = Math.min(MAX_AGENT_WIDTH, Math.max(...tasks.map((t) => visibleWidth(t.agent))));
   const modelWidth = Math.min(MAX_MODEL_WIDTH, Math.max(0, ...tasks.map((t) => visibleWidth(shortModel(t.model)))));
+  const idWidth = snapshot ? Math.max(...tasks.map((t) => visibleWidth(t.id ?? ""))) : 0;
   const waitNote = "waitNote" in details ? details.waitNote : undefined;
   const expandHint = !options.expanded && !live && slot.keyHint ? slot.keyHint("app.tools.expand", "to expand") : "";
 
@@ -397,7 +430,8 @@ export function renderResult(
 
       const model = modelWidth > 0 ? ` ${theme.fg("muted", padTo(shortModel(task.model), modelWidth))}` : "";
       const bar = showBar ? ` ${contextBar(task, theme)}` : "";
-      const left = `${badge(kind, theme)} ${theme.fg("accent", theme.bold(padTo(task.agent, agentWidth)))}${model}${bar}`;
+      const id = idWidth > 0 ? ` ${theme.fg("muted", padTo(task.id ?? "", idWidth))}` : "";
+      const left = `${badge(kind, theme, snapshot)} ${theme.fg("accent", theme.bold(padTo(task.agent, agentWidth)))}${id}${model}${bar}`;
       lines.push(leftRight(left, task.usage ? usageText(task.usage, theme, false) : "", width));
 
       if (options.expanded) lines.push(...wrapIndented(theme.fg("text", oneLine(task.task)), width, theme.fg("dim", "task ")));
@@ -428,6 +462,9 @@ export function renderResult(
       for (const warning of task.warnings ?? []) {
         if (options.expanded) lines.push(...wrapIndented(theme.fg("warning", oneLine(warning)), width, theme.fg("warning", "⚠ ")));
         else lines.push(`${INDENT}${theme.fg("warning", `⚠ ${oneLine(warning)}`)}`);
+      }
+      if (task.notes?.length) {
+        lines.push(...wrapIndented(theme.fg("warning", oneLine(task.notes.join(" · "))), width, theme.fg("warning", "! ")));
       }
     });
 

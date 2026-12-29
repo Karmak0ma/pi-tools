@@ -33,6 +33,7 @@ import {
   MAX_TOTAL_TASKS,
   type PersistedSubagentToolDetails,
   type PersistedTaskSummary,
+  type SnapshotSubagentToolDetails,
   type TaskItem,
   THINKING_LEVELS,
   isTaskFailed,
@@ -652,8 +653,15 @@ export default function (pi: ExtensionAPI) {
           : `Not delivered to ${params.taskId} yet: ${outcome.error}. This is tried again when the subagent does something next.`;
       return {
         content: [{ type: "text" as const, text: `${text} If the task ends before that, its result says so.` }],
-        details: undefined,
+        details: snapshotDetails(tracker, [params.taskId], () => [], text),
       };
+    },
+    renderShell: "self",
+    renderCall(args, theme, context) {
+      return renderCall("subagent_steer", args, theme, context);
+    },
+    renderResult(result, options, theme, context) {
+      return renderResult(result, options, theme, context);
     },
   });
 
@@ -670,6 +678,12 @@ export default function (pi: ExtensionAPI) {
       ? `\nUnknown task ids (never started, or from a previous session): ${unknown.join(", ")}`
       : "";
 
+  /** What needs attention, for the cards. The text for the model says more. */
+  const notesOf = (id: string) => {
+    const instance = tracker.get(id);
+    return instance ? statusNotes(instance, deliveries, manager.unreadCount(id)) : [];
+  };
+
   pi.registerTool({
     name: "subagent_status",
     label: "Subagent status",
@@ -685,7 +699,15 @@ export default function (pi: ExtensionAPI) {
         .filter((instance) => instance !== undefined)
         .map((instance) => formatStatusLine(instance, deliveries, manager.unreadCount(instance.id)));
       const text = (lines.length > 0 ? lines.join("\n") : "No subagent tasks in this session.") + unknownIdsNote(unknown);
-      return { content: [{ type: "text" as const, text }], details: undefined };
+      const details = snapshotDetails(tracker, known, notesOf, unknownIdsNote(unknown).trim());
+      return { content: [{ type: "text" as const, text }], details };
+    },
+    renderShell: "self",
+    renderCall(args, theme, context) {
+      return renderCall("subagent_status", args, theme, context);
+    },
+    renderResult(result, options, theme, context) {
+      return renderResult(result, options, theme, context);
     },
   });
 
@@ -734,7 +756,7 @@ export default function (pi: ExtensionAPI) {
       deliveries.markDelivered(doneIds);
 
       const parts: string[] = [];
-      let details: PersistedSubagentToolDetails | undefined;
+      let details: PersistedSubagentToolDetails | SnapshotSubagentToolDetails | undefined;
       if (doneIds.length > 0) {
         const built = buildMultiTaskToolResult(doneIds.map((id) => finished.get(id)!), {
           toolCallId,
@@ -752,7 +774,9 @@ export default function (pi: ExtensionAPI) {
           .map((instance) => formatStatusLine(instance, deliveries, manager.unreadCount(instance.id)));
         parts.push(`${reason}; still running (not cancelled):\n${lines.join("\n")}`);
         // The card shows the finished tasks as rows; this note goes under them.
+        // Without any, the ones that still run are the rows.
         if (details) details.waitNote = parts[parts.length - 1];
+        else details = snapshotDetails(tracker, pendingIds, notesOf, `${reason}; still running (not cancelled)${unknownIdsNote(unknown)}`);
       }
       const text = parts.join("\n\n---\n\n") + unknownIdsNote(unknown);
       return { content: [{ type: "text" as const, text }], details };
@@ -783,7 +807,12 @@ export default function (pi: ExtensionAPI) {
       manager.cancel(active, mode);
       const alreadyDone = known.filter((id) => !active.includes(id));
       const lines: string[] = [];
+      const notes = new Map<string, string>();
       if (active.length > 0) {
+        for (const id of active) {
+          // A queued task has ended already, and its badge says so.
+          if (tracker.get(id)?.status === "running") notes.set(id, `${mode} requested`);
+        }
         lines.push(mode === "kill"
           ? `Kill requested: ${active.join(", ")}`
           : `Pause requested: ${active.join(", ")}. Their results say whether they paused; resume a paused task with subagent_continue.`);
@@ -793,16 +822,27 @@ export default function (pi: ExtensionAPI) {
         // close, so the answer says whether it is really gone.
         const outcomes = await Promise.all(alreadyDone.map(async (id) => ({ id, outcome: await manager.closeIdle(id) })));
         for (const { id, outcome } of outcomes) {
-          if (outcome.kind === "closed") lines.push(`${id}: killed (its idle subagent and nested subagents are closed)`);
-          else if (outcome.kind === "failed") lines.push(`${id}: kill FAILED, it may still be open: ${outcome.error}`);
-          else if (outcome.kind === "busy") lines.push(`${id}: not killed, ${outcome.activeTaskId} of the same conversation is running (cancel that one)`);
-          else lines.push(`${id}: already finished, nothing alive to kill`);
+          const said = outcome.kind === "closed" ? "killed (its idle subagent and nested subagents are closed)"
+            : outcome.kind === "failed" ? `kill FAILED, it may still be open: ${outcome.error}`
+            : outcome.kind === "busy" ? `not killed, ${outcome.activeTaskId} of the same conversation is running (cancel that one)`
+            : "already finished, nothing alive to kill";
+          lines.push(`${id}: ${said}`);
+          notes.set(id, said);
         }
       } else if (alreadyDone.length > 0) {
+        for (const id of alreadyDone) notes.set(id, "already finished");
         lines.push(`Already finished (nothing to cancel): ${alreadyDone.join(", ")}`);
       }
       const text = (lines.length > 0 ? lines.join("\n") : "Nothing to cancel.") + unknownIdsNote(unknown);
-      return { content: [{ type: "text" as const, text }], details: undefined };
+      const details = snapshotDetails(tracker, known, (id) => notes.has(id) ? [notes.get(id)!] : [], unknownIdsNote(unknown).trim());
+      return { content: [{ type: "text" as const, text }], details };
+    },
+    renderShell: "self",
+    renderCall(args, theme, context) {
+      return renderCall("subagent_cancel", args, theme, context);
+    },
+    renderResult(result, options, theme, context) {
+      return renderResult(result, options, theme, context);
     },
   });
 }
@@ -812,13 +852,19 @@ function formatStatusLine(instance: RuntimeSubagentInstance, deliveries: Backgro
   const parts = [`${instance.id} [${instance.agent}] ${instance.status}`];
   const toolCalls = instance.summary.toolCalls.length;
   if (toolCalls > 0) parts.push(`${toolCalls} tool call(s)`);
-  if (unread > 0) parts.push(`${unread} message(s) not read ${instance.status === "queued" || instance.status === "running" ? "yet" : "before it ended"}`);
-  if (instance.pendingUIRequestCount > 0) parts.push("waiting for a user dialog");
-  if (deliveries.isBackground(instance.id)) {
-    parts.push(deliveries.undeliveredIds().includes(instance.id) ? "result not delivered yet" : "result delivered");
-  }
+  parts.push(...statusNotes(instance, deliveries, unread));
+  if (deliveries.isBackground(instance.id) && !deliveries.undeliveredIds().includes(instance.id)) parts.push("result delivered");
   const preview = instance.task.length > 60 ? `${instance.task.slice(0, 60)}...` : instance.task;
   return `${parts.join(" · ")} — "${preview}"`;
+}
+
+/** The parts of a status that ask for attention. */
+function statusNotes(instance: RuntimeSubagentInstance, deliveries: BackgroundDeliveries, unread: number): string[] {
+  const notes: string[] = [];
+  if (unread > 0) notes.push(`${unread} message(s) not read ${instance.status === "queued" || instance.status === "running" ? "yet" : "before it ended"}`);
+  if (instance.pendingUIRequestCount > 0) notes.push("waiting for a user dialog");
+  if (deliveries.isBackground(instance.id) && deliveries.undeliveredIds().includes(instance.id)) notes.push("result not delivered yet");
+  return notes;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -856,6 +902,30 @@ function liveToolUpdate(tracker: SubagentTracker, taskIds: string[]) {
       summaries: liveSummaries,
     } as LiveSubagentToolDetails,
   };
+}
+
+/** Characters of a task text in a snapshot: enough to know which task it is. */
+const SNAPSHOT_TASK_CHARS = 200;
+
+/** How the given tasks are now, for a card that does not change later. Undefined without tasks: the card then shows the text. */
+function snapshotDetails(
+  tracker: SubagentTracker,
+  taskIds: string[],
+  notes: (id: string) => string[],
+  waitNote?: string,
+): SnapshotSubagentToolDetails | undefined {
+  const instances = taskIds.map((id) => tracker.get(id)).filter((i) => i !== undefined);
+  if (instances.length === 0) return undefined;
+  const summaries = instances.map((instance) => {
+    const { latestOutput: _answer, ...summary } = instance.summary;
+    const task = summary.task.length > SNAPSHOT_TASK_CHARS ? `${summary.task.slice(0, SNAPSHOT_TASK_CHARS)}…` : summary.task;
+    // Copied, for the originals change while the tasks go on.
+    return {
+      ...summary, task, notes: notes(instance.id), contextWindow: instance.contextWindow,
+      usage: { ...summary.usage }, warnings: [...summary.warnings], toolCalls: summary.toolCalls.slice(-1),
+    };
+  });
+  return { mode: "snapshot", taskCount: summaries.length, summaries, ...(waitNote ? { waitNote } : {}) };
 }
 
 /** Final tool result for a set of terminal task summaries. */
