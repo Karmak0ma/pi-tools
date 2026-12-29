@@ -294,16 +294,22 @@ class Team:
             self._tasks[task.id][0].save()
         self.show_card(call_id, tasks)
 
-    def show_card(self, call_id: str, tasks: Sequence[Task]) -> None:
+    def show_card(
+        self,
+        call_id: str,
+        tasks: Sequence[Task],
+        what: str = "",
+        notes: Sequence[Sequence[str]] = (),
+    ) -> None:
         """Show ``tasks`` for this tool call until they have ended, also when the call
-        itself ends before."""
+        itself ends before. For the rest see ``cards.card``."""
         if cards is None or call_id in self._drawn:
             return
         self._drawn.add(call_id)
 
         async def follow() -> None:
             while True:
-                self._draw(call_id, tasks)
+                self._draw(call_id, tasks, what, notes)
                 if all(task.ended for task in tasks):
                     self._drawn.discard(call_id)
                     return
@@ -311,11 +317,25 @@ class Team:
 
         self._spawn(follow())
 
-    def _draw(self, call_id: str, tasks: Sequence[Task]) -> None:
+    def show_note(self, call_id: str, text: str) -> None:
+        """Show ``text`` for a tool call that is about no subagent."""
+        if cards is not None:
+            self._session.ui.show_call(call_id, cards.note(text))
+
+    def _draw(
+        self,
+        call_id: str,
+        tasks: Sequence[Task],
+        what: str = "",
+        notes: Sequence[Sequence[str]] = (),
+        *,
+        brief: bool = False,
+    ) -> None:
         if cards is None:
             return
         rows = [(self._tasks[task.id][0], task) for task in tasks]
-        self._session.ui.show_call(call_id, cards.card(rows))
+        card = cards.card(rows, what, notes, brief=brief)
+        self._session.ui.show_call(call_id, card)
 
     # What the tools do
 
@@ -372,8 +392,9 @@ class Team:
         child.outer_tools = self._outer_tools
         return self._add(child, prompt, batch)
 
-    def steer(self, task_id: str, text: str) -> str:
-        """Say something to a subagent at work, and tell when it will read that."""
+    def steer(self, task_id: str, text: str, *, call_id: str | None = None) -> str:
+        """Say something to a subagent at work, and tell when it will read that, also
+        as the card of the call with this ID."""
         child, task = self._find(task_id)
         if self._stopped:
             raise Refused("Vibe reloaded its extensions; make this call again")
@@ -394,6 +415,9 @@ class Team:
             when = "if the user, who stopped it in its pane, goes on there"
         else:
             when = "after the tool calls it makes now"
+        if cards is not None and call_id is not None:
+            card = cards.message(child, task, text, when)
+            self._session.ui.show_call(call_id, card)
         return (
             f"Sent to {task_id}, which reads it {when}. If it ends before that, its"
             " result says so."
@@ -529,15 +553,31 @@ class Team:
             parts.append(f"## {task.id} [{child.agent}] {task.state}\n\n{text}")
         return "\n\n".join(parts)
 
-    async def status(self, tasks: Sequence[Task], *, panes: bool = False) -> str:
-        return "\n".join([await self._status(task, panes=panes) for task in tasks])
+    async def status(
+        self, tasks: Sequence[Task], *, panes: bool = False, call_id: str | None = None
+    ) -> str:
+        """The states, also as the card of the call with this ID."""
+        notes = [await self._notes(task) for task in tasks]
+        if call_id is not None:
+            self._draw(call_id, tasks, "status of ", notes, brief=True)
+        lines = []
+        for task, said in zip(tasks, notes, strict=True):
+            child, _ = self._tasks[task.id]
+            parts = [f"{task.id} [{child.agent}] {task.state}"]
+            if task.state == "running":
+                minutes = int((time.time() - (task.started_at or time.time())) / 60)
+                parts.append(f"for {minutes} min")
+            parts += said
+            if panes and child.pane and task is child.tasks[-1]:
+                parts.append(f"pane {child.pane}")
+            lines.append(f"{' · '.join(parts)}: {_title(task)}")
+        return "\n".join(lines)
 
-    async def _status(self, task: Task, *, panes: bool) -> str:
+    async def _notes(self, task: Task) -> list[str]:
+        """What there is to say of a task beside its state."""
         child, _ = self._tasks[task.id]
-        parts = [f"{task.id} [{child.agent}] {task.state}"]
+        parts = []
         if task.state == "running":
-            minutes = int((time.time() - (task.started_at or time.time())) / 60)
-            parts.append(f"for {minutes} min")
             if self._work[task.id].interrupted:
                 parts.append("the user stopped it in its pane and may go on there")
             elif child.pane and await self._herdr.waits_for_user(child.pane):
@@ -546,9 +586,7 @@ class Team:
             parts.append(f"{unread} message{'s' if unread > 1 else ''} not read yet")
         if task.ended and task.batch and not task.delivered:
             parts.append("result not delivered yet")
-        if panes and child.pane and task is child.tasks[-1]:
-            parts.append(f"pane {child.pane}")
-        return f"{' · '.join(parts)}: {_title(task)}"
+        return parts
 
     # One task, from the queue to its end
 

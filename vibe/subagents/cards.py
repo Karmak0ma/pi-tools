@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import time
 from typing import TYPE_CHECKING, Any
 
-from vibe.extensions import Card, CardRow, Line, Span, bar
+from vibe.extensions import Card, CardRow, Line, Markdown, Span, bar
 
 if TYPE_CHECKING:
     from .parent import Child, Task
@@ -23,28 +23,69 @@ _BADGES = {
     "failed": (" FAIL ", "bold #ffffff on error", "failed", "error"),
     "killed": (" STOP ", "bold text on track", "killed", "muted"),
 }
+_LABEL = Span("[subagent]", "bold accent")
 _INDENT = " " * 7
 _BAR = 10
 # Of the message of a failed task.
 _MAX_ERROR_CHARS = 300
+# Of a message to a subagent, until a click shows all of it.
+_MAX_MESSAGE_CHARS = 300
 
 
-def card(tasks: Sequence[tuple[Child, Task]]) -> Card:
-    count = f"{len(tasks)} subagent{'s' if len(tasks) != 1 else ''}"
-    title: list[str | Span] = [Span("[subagent]", "bold accent"), f" {count}"]
+def card(
+    tasks: Sequence[tuple[Child, Task]],
+    what: str = "",
+    notes: Sequence[Sequence[str]] = (),
+    *,
+    brief: bool = False,
+) -> Card:
+    """A row for each task, with its ``notes`` if there are any.
+
+    ``what`` the call does stands before the number of tasks. ``brief`` is for a call
+    that can be about all tasks of a session: Vibe cuts a card at 200 rows, so a click
+    shows the first line of each prompt and not all of it.
+    """
+    width = max((len(child.agent) for child, _ in tasks), default=0)
+    rows: list[CardRow] = []
+    expanded: list[CardRow] = []
+    for index, (child, task) in enumerate(tasks):
+        shown = _rows(child, task, width)
+        if notes and notes[index]:
+            said = " · ".join(notes[index])
+            shown.append(Line(Span(f"{_INDENT}! {said}", "warning")))
+        rows += shown
+        lines = [_title(task)] if brief else task.prompt.strip().splitlines()
+        prompt = [Line([_INDENT, line]) for line in lines]
+        expanded += ["", shown[0], *prompt, *shown[1:]]
+    return Card(_heading(tasks, what), rows, expanded, background="surface")
+
+
+def message(child: Child, task: Task, text: str, when: str) -> Card:
+    """What was said to a subagent at work, and ``when`` it reads that."""
+    row = _rows(child, task, len(child.agent))[0]
+    short = " ".join(text.split())
+    if len(short) > _MAX_MESSAGE_CHARS:
+        short = f"{short[:_MAX_MESSAGE_CHARS]}…"
+    said = Line([Span(f"{_INDENT}→ ", "accent"), short])
+    reads = Line(Span(f"{_INDENT}it reads this {when}", "muted"))
+    title = _heading([(child, task)], "message to ")
+    expanded = [row, "", Markdown(text), "", reads]
+    return Card(title, [row, said, reads], expanded, background="surface")
+
+
+def note(text: str) -> Card:
+    """Of a call that is about no subagent."""
+    return Card([_LABEL, Span(f" {text}", "muted")], background="surface")
+
+
+def _heading(tasks: Sequence[tuple[Child, Task]], what: str) -> list[str | Span]:
+    count = f"{what}{len(tasks)} subagent{'s' if len(tasks) != 1 else ''}"
+    title: list[str | Span] = [_LABEL, f" {count}"]
     states = [task.state for _, task in tasks]
     for state, (_, _, word, style) in _BADGES.items():
         if number := states.count(state):
             title += [Span(" · ", "muted"), Span(f"{number} {word}", style)]
-    width = max((len(child.agent) for child, _ in tasks), default=0)
-    rows: list[CardRow] = []
-    expanded: list[CardRow] = []
-    for child, task in tasks:
-        shown = _rows(child, task, width)
-        rows += shown
-        prompt = [Line([_INDENT, line]) for line in task.prompt.strip().splitlines()]
-        expanded += ["", shown[0], *prompt, *shown[1:]]
-    return Card(title, rows, expanded, background="surface")
+    return title
 
 
 def _rows(child: Child, task: Task, width: int) -> list[CardRow]:

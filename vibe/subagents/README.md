@@ -53,6 +53,10 @@ The model sees them as `subagents__<name>`.
   is, its tool calls, tokens and time, and what it does now. It goes on after an `async`
   call returned. A click shows the tasks in full. The answers are not there, as in the pi
   extension: they are for the model. It needs a Vibe with cards.
+  `subagent_status` shows the same rows as they were at the time of the call, and what
+  else it told the model: unread messages, a result that is not delivered yet, a
+  subagent that waits for you. `subagent_steer` shows the message and when the subagent
+  reads it. `subagent_cancel` shows its tasks until they have stopped.
 - **Esc in the parent** pauses the subagents it waits for, and theirs.
 - **Esc in a subagent's pane** does not end its task. Go on there; the next turn that
   ends well is the result. What you ask in a pane after that is yours alone.

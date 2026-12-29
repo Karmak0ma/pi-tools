@@ -171,36 +171,45 @@ def _register_parent(
 
     async def steer(call: ToolInvocation, session: SessionContext) -> str:
         message = _prompt(call.arguments.get("message"))
-        return _team(session).steer(str(call.arguments.get("taskId")), message)
+        task_id = str(call.arguments.get("taskId"))
+        return _team(session).steer(task_id, message, call_id=call.call_id)
 
     async def status(call: ToolInvocation, session: SessionContext) -> str:
         team = _team(session)
         ids = call.arguments.get("ids")
         tasks = team.all if ids is None else team.find(ids)
-        return await team.status(tasks) or "There are no subagents in this session."
+        text = await team.status(tasks, call_id=call.call_id)
+        return text or "There are no subagents in this session."
 
     async def wait(call: ToolInvocation, session: SessionContext) -> str:
         team = _team(session)
         ids = call.arguments.get("ids")
         tasks = team.undelivered if ids is None else team.find(ids)
         if not tasks:
+            team.show_note(call.call_id, "no background results are due")
             return "No background results are due."
-        team.show_card(call.call_id, tasks)
+        team.show_card(call.call_id, tasks, "wait for ")
         limit = min(float(call.arguments.get("timeoutSeconds") or _WAIT_S), _MAX_WAIT_S)
         return await team.wait(tasks, limit)
 
     async def cancel(call: ToolInvocation, session: SessionContext) -> str:
         team = _team(session)
         kill = bool(call.arguments.get("kill"))
+        tasks = team.find(call.arguments.get("ids") or [])
         lines = []
-        for task in team.find(call.arguments.get("ids") or []):
+        # For the card, which shows by itself how a task ends that still runs.
+        notes: list[list[str]] = []
+        for task in tasks:
             if not task.ended:
                 team.request_stop(task, "kill" if kill else "pause")
                 lines.append(f"{task.id}: {'kill' if kill else 'pause'} requested")
-            elif kill:
-                lines.append(f"{task.id}: {await team.close_idle(task)}")
-            else:
-                lines.append(f"{task.id}: already {task.state}")
+                notes.append([])
+                continue
+            said = await team.close_idle(task) if kill else f"already {task.state}"
+            lines.append(f"{task.id}: {said}")
+            notes.append([said])
+        if tasks:
+            team.show_card(call.call_id, tasks, "kill " if kill else "pause ", notes)
         return "\n".join(lines) or "There is nothing to cancel."
 
     async def show(args: str, session: SessionContext) -> CommandResult:

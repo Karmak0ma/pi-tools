@@ -579,6 +579,105 @@ def test_a_card_follows_its_tasks_over_a_restart(world: _World) -> None:
     asyncio.run(story())
 
 
+def _text(row: Any) -> str:
+    spans = getattr(row, "text", row)
+    spans = spans if isinstance(spans, list) else [spans]
+    return "".join(getattr(span, "text", span) for span in spans)
+
+
+def test_the_other_tools_have_cards(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools: dict[str, Any] = {}
+    vibe: Any = SimpleNamespace(
+        data_dir=world.path / "data",
+        on=lambda event: lambda handler: handler,
+        register_tool=lambda tool: tools.setdefault(tool.name, tool),
+        register_command=lambda command: None,
+    )
+    monkeypatch.delenv("VIBE_SUBAGENT_DIR", raising=False)
+    monkeypatch.delenv("VIBE_SUBAGENT_DEPTH", raising=False)
+    monkeypatch.setattr(Herdr, "around", lambda: world.herdr)
+    monkeypatch.setattr(parent, "_REDRAW_S", 0.01)
+    subagents.extension(vibe)
+    world.session.state = {"team": world.team}
+
+    async def call(name: str, **arguments: Any) -> str:
+        return await tools[name].run(ToolInvocation(name, arguments), world.session)
+
+    def shown(name: str) -> str:
+        card = world.cards[name]
+        return "\n".join([_text(card.title), *map(_text, card.rows)])
+
+    async def story() -> None:
+        answer = await call("subagent_wait")
+        assert answer == "No background results are due."
+        assert shown("subagent_wait") == "[subagent] no background results are due"
+        assert world.cards["subagent_wait"].background == "surface"
+
+        done, busy = world.start("one"), world.start("two")
+        await _until(lambda: busy.state == "running" and done.state == "running")
+        await call("subagent_wait", timeoutSeconds=0.05)
+        assert "wait for 2 subagents · 2 running" in shown("subagent_wait")
+        world.settle(done)
+        await _until(lambda: done.ended)
+
+        long = "look left\n" + "x" * 400
+        await call("subagent_steer", taskId=busy.id, message=long)
+        steer = world.cards["subagent_steer"]
+        assert "message to 1 subagent · 1 running" in shown("subagent_steer")
+        assert "→ look left xxx" in shown("subagent_steer")
+        assert "after the tool calls" in shown("subagent_steer")
+        assert long not in shown("subagent_steer")
+        assert long in [_text(row) for row in steer.expanded]
+
+        world.tell(busy, "working")
+        answer = await call("subagent_cancel", ids=[done.id, busy.id])
+        assert answer == f"{done.id}: already completed\n{busy.id}: pause requested"
+        await _until(lambda: "subagent_cancel" in world.cards)
+        assert "pause 2 subagents · 1 running · 1 done" in shown("subagent_cancel")
+        assert shown("subagent_cancel").count("! already completed") == 1
+        # It goes on after the call, until the subagent has stopped.
+        await _until(lambda: busy.ended)
+        await _until(lambda: "running" not in shown("subagent_cancel"))
+        assert " STOP " in shown("subagent_cancel")
+
+    asyncio.run(story())
+
+
+def test_the_status_has_a_card_of_that_moment(world: _World) -> None:
+    async def story() -> None:
+        done = world.start("one\nin detail")
+        busy = world.start("two")
+        await _until(lambda: busy.state == "running")
+        world.settle(done)
+        await _until(lambda: done.ended)
+        world.team.steer(busy.id, "look left")
+
+        answer = await world.team.status([done, busy], call_id="call")
+        assert answer == await world.team.status([done, busy])
+        card = world.cards["call"]
+        assert card.background == "surface"
+        title = "".join(getattr(span, "text", span) for span in card.title)
+        assert title == "[subagent] status of 2 subagents · 1 running · 1 done"
+        rows = [_text(row) for row in card.rows]
+        assert " DONE " in rows[0] and "result not delivered yet" in rows[1]
+        assert " RUN " in rows[2] and "1 message not read yet" in rows[-1]
+        expanded = [_text(row) for row in card.expanded]
+        assert any(row.strip() == "one" for row in expanded)
+        assert not any("in detail" in row for row in expanded)
+
+        # What happens later is not what the call told.
+        world.settle(busy)
+        await _until(lambda: busy.ended)
+        assert world.cards["call"] is card
+
+        await world.team.status([], call_id="none")
+        assert world.cards["none"].rows == []
+
+    asyncio.run(story())
+
+
 def test_an_answer_outlives_a_pane_that_does_not_close(world: _World) -> None:
     async def fails(pane: str) -> None:
         raise HerdrError("timeout", "herdr did not answer")
