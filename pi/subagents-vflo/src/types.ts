@@ -286,6 +286,8 @@ export interface PersistedTaskSummary {
    * task id. Always set together with cancelledByParent.
    */
   pausedByParent?: boolean;
+  /** Messages of subagent_steer that the child had not read when the task ended. */
+  unreadMessages?: string[];
 }
 
 export interface LiveSubagentToolDetails {

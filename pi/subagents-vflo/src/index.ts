@@ -108,6 +108,11 @@ const SubagentWaitParams = Type.Object({
   ),
 });
 
+const SubagentSteerParams = Type.Object({
+  taskId: Type.String({ description: 'A queued or running task (for example "task-3").' }),
+  message: Type.String({ description: "What the subagent must know now. It keeps its task and its context.", minLength: 1 }),
+});
+
 const SubagentCancelParams = Type.Object({
   ids: Type.Array(Type.String(), { description: 'Task ids to cancel (for example "task-3").', minItems: 1 }),
   kill: Type.Optional(
@@ -447,7 +452,7 @@ export default function (pi: ExtensionAPI) {
           type: "text" as const,
           text: `Started ${taskIds.length} subagent task(s) in the background: ${listing}.\n` +
             `The results will arrive as one message when all of them have finished. Continue with other work. ` +
-            `Use subagent_status, subagent_wait or subagent_cancel with these ids if needed.`,
+            `Use subagent_status, subagent_steer, subagent_wait or subagent_cancel with these ids if needed.`,
         }],
         details: {
           mode: "tasks",
@@ -622,6 +627,36 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerTool({
+    name: "subagent_steer",
+    label: "Steer subagent",
+    description:
+      "Say something to a subagent while it works, such as a correction, a new fact or a narrower goal. It goes on with the same task and reads the message after the tool calls it makes now. Returns at once; the answer is part of the task's result.",
+    promptSnippet: "Send a message to a subagent while it works",
+    promptGuidelines: [
+      "Use subagent_steer when you learn something that a running background subagent must know, not to ask for progress. You can only call it while no blocking call waits, so start work you may want to steer with async: true. For a task that has ended use subagent_continue.",
+    ],
+    parameters: SubagentSteerParams,
+    async execute(_toolCallId, params) {
+      // It throws for a task that cannot be steered; Pi reports that as an error.
+      const outcome = await manager.steer(params.taskId, params.message);
+      const when = {
+        starting: "soon after it starts",
+        blocked: "after the user answered the dialog it shows",
+        interrupted: "if the user, who stopped it in its pane, goes on there",
+      };
+      const text = outcome.kind === "sent"
+        ? `Sent to ${params.taskId}, which reads it after the tool calls it makes now.`
+        : outcome.kind === "held"
+          ? `Kept for ${params.taskId}, which gets it ${when[outcome.why]}.`
+          : `Not delivered to ${params.taskId} yet: ${outcome.error}. This is tried again when the subagent does something next.`;
+      return {
+        content: [{ type: "text" as const, text: `${text} If the task ends before that, its result says so.` }],
+        details: undefined,
+      };
+    },
+  });
+
   // ─── Monitoring tools for async calls ────────────────────────────────────
 
   /** Split ids into known tasks of this session and unknown ones. */
@@ -648,7 +683,7 @@ export default function (pi: ExtensionAPI) {
       const lines = known
         .map((id) => tracker.get(id))
         .filter((instance) => instance !== undefined)
-        .map((instance) => formatStatusLine(instance, deliveries));
+        .map((instance) => formatStatusLine(instance, deliveries, manager.unreadCount(instance.id)));
       const text = (lines.length > 0 ? lines.join("\n") : "No subagent tasks in this session.") + unknownIdsNote(unknown);
       return { content: [{ type: "text" as const, text }], details: undefined };
     },
@@ -714,7 +749,7 @@ export default function (pi: ExtensionAPI) {
         const lines = pendingIds
           .map((id) => tracker.get(id))
           .filter((instance) => instance !== undefined)
-          .map((instance) => formatStatusLine(instance, deliveries));
+          .map((instance) => formatStatusLine(instance, deliveries, manager.unreadCount(instance.id)));
         parts.push(`${reason}; still running (not cancelled):\n${lines.join("\n")}`);
         // The card shows the finished tasks as rows; this note goes under them.
         if (details) details.waitNote = parts[parts.length - 1];
@@ -773,10 +808,11 @@ export default function (pi: ExtensionAPI) {
 }
 
 /** One line per task for status reports: id, agent, state, activity, task preview. */
-function formatStatusLine(instance: RuntimeSubagentInstance, deliveries: BackgroundDeliveries): string {
+function formatStatusLine(instance: RuntimeSubagentInstance, deliveries: BackgroundDeliveries, unread: number): string {
   const parts = [`${instance.id} [${instance.agent}] ${instance.status}`];
   const toolCalls = instance.summary.toolCalls.length;
   if (toolCalls > 0) parts.push(`${toolCalls} tool call(s)`);
+  if (unread > 0) parts.push(`${unread} message(s) not read ${instance.status === "queued" || instance.status === "running" ? "yet" : "before it ended"}`);
   if (instance.pendingUIRequestCount > 0) parts.push("waiting for a user dialog");
   if (deliveries.isBackground(instance.id)) {
     parts.push(deliveries.undeliveredIds().includes(instance.id) ? "result not delivered yet" : "result delivered");

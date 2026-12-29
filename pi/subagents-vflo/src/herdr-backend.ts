@@ -425,7 +425,13 @@ class HerdrChildMonitor {
         this.sessionBytes = endOffset;
         this.observeAssistantMessage(m);
       },
-      onContinuationEntry: () => this.observeContinuationEntry(),
+      onContinuationEntry: (entry) => {
+        this.observeContinuationEntry();
+        // Tells the manager which steering messages the child has read.
+        if (entry?.message?.role === "user") {
+          this.spec.onEvent?.({ type: "subagent_user_message", content: entry.message.content });
+        }
+      },
     });
     this.startupActivityDeadline = new StartupActivityDeadline(
       this.timings.startupActivityTimeoutMs,
@@ -460,10 +466,46 @@ class HerdrChildMonitor {
           throw error;
         }
       },
+      steer: (message: string) => this.steer(message),
       // No mode = kill: a caller that does not choose (session cleanup) must
       // stop everything. The manager passes "pause" explicitly.
       abort: (mode?: CancelMode) => this.abort(mode ?? "kill"),
     };
+  }
+
+  /**
+   * sendMessage for the parent model. A person who steers from the inspector
+   * sees a failure and the pane; the model may do this at any moment, also
+   * when Herdr refuses because the child just opened a dialog. That must not
+   * fail a task whose child works on, so a failure restores what was known.
+   */
+  private async steer(message: string): Promise<void> {
+    // Typing into a pane that is being paused would start it again.
+    if (this.settled || this.abortedByParent) throw new Error("The subagent is ending");
+    const before = {
+      lifecycle: this.lifecycle,
+      pendingOutcome: this.pendingOutcome,
+      stopReason: this.lastStopReason,
+      error: this.lastError,
+    };
+    // Before the send, as in sendMessage: an observation of the old turn must
+    // not settle the task while the message is on its way.
+    this.transitionLifecycle("running", true);
+    const generation = this.turnGeneration;
+    try {
+      await this.cli.agentPrompt(this.agentName, message);
+    } catch (error) {
+      // Not when the child reported a turn end in the meantime: that is newer.
+      const unchanged = generation === this.turnGeneration
+        && this.lifecycle === "running" && this.lastStopReason === undefined;
+      if (!this.settled && !this.abortedByParent && unchanged) {
+        this.lastStopReason = before.stopReason;
+        this.lastError = before.error;
+        this.transitionLifecycle(before.lifecycle);
+        if (before.pendingOutcome) this.markPending(before.pendingOutcome);
+      }
+      throw error;
+    }
   }
 
   /** Begin observing: wire the tool signal and start the poll loop. */

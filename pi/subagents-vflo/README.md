@@ -12,6 +12,7 @@ A pi extension that enables delegating tasks to specialized subagents running in
 - **Live usage header** — Track input, output, cached tokens, and context-window utilization while each subagent works
 - **Persistent child history** — Store each child session as an isolated JSONL file below the parent Pi session directory
 - **Context-preserving follow-ups** — Continue completed subagent conversations with blocking or async requests
+- **Steering** — The parent model can tell a running background subagent something with `subagent_steer`. See [Steering a running subagent](#steering-a-running-subagent)
 - **Pause or kill** — Stopping a subagent pauses it by default (its turn stops, its work is kept, `subagent_continue` resumes it); kill ends it and its nested subagents. See [Stopping subagents](#stopping-subagents-pause-or-kill)
 - **Agent discovery** — Built-in, user, and project agents with clear override precedence
 - **Child extension UI bridge** — Blocking RPC dialogs are presented as parent-side modals with FIFO ownership and fail-closed cancellation
@@ -57,6 +58,25 @@ The extension registers a `subagent` tool that accepts a `tasks` array:
 | `task` | Yes | The prompt/instruction for the subagent |
 | `model` | No | Override the model for this task |
 | `cwd` | No | Working directory for the subagent |
+
+### Steering a running subagent
+
+`subagent_steer({ taskId, message })` tells a subagent something while it works,
+such as a correction or a narrower goal. The subagent is not stopped: it reads
+the message after its current tool calls and goes on with the same task, whose
+result arrives as usual. The call returns at once.
+
+- The parent model can only do this while no blocking call of its own waits, so
+  it is for tasks started with `async: true`.
+- A message is held while the subagent cannot take one, and sent when it works
+  again: before it started (also in the queue), while its Herdr pane shows a
+  dialog, and after you pressed Escape in its pane. A message from the parent
+  never restarts a turn that you stopped there.
+- A message counts as read when it is in the child's session. If the task ends
+  before that, the result quotes it; `subagent_status` counts the unread ones.
+- A message that cannot be delivered does not fail the task.
+
+To steer one yourself, type in its Herdr pane, or use the inspector's message mode.
 
 ### Stopping subagents: pause or kill
 
@@ -729,6 +749,7 @@ src/
 ├── path-utils.ts      — Shared filesystem-path canonicalization helpers
 ├── herdr-backend.ts   — Herdr pane backend (spawn, JSONL observation, lifecycle)
 ├── session-watcher.ts — Incremental session-JSONL scanner used by the Herdr backend
+├── steering.ts        — Messages to a running subagent: held, sent, read
 ├── tracker.ts         — SubagentTracker class, runtime instance management
 ├── render.ts          — Tool-row rendering (renderCall/renderResult, formatUsage)
 └── tui.ts             — TUI inspector mode (component, manager, keyboard handling)

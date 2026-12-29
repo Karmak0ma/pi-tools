@@ -9,6 +9,7 @@
  *
  *   start(tasks, context) -> ids   resolve + spawn under a global limit
  *   wait(ids)                      terminal summaries, in id order
+ *   steer(id, text)                say something to a queued/running task
  *   cancel(ids, mode)              pause (default) or kill queued/running tasks
  *   closeIdle(id)                  kill a settled task whose child stays alive
  *   onChange(listener)             one notification source for every UI
@@ -39,6 +40,7 @@ import {
   resolveModel,
   resolveTools,
 } from "./resolver.js";
+import { SteeringQueue, type SteeringHold } from "./steering.js";
 import { applyChildEvent, type ChangeUrgency } from "./task-events.js";
 import { createInstance, setInstanceStatus, type RuntimeSubagentInstance, type SubagentTracker } from "./tracker.js";
 import {
@@ -135,7 +137,16 @@ interface TaskRecord {
   /** Kills the child that outlives this settled request (see closeIdle). */
   close?: SubagentHandle["close"];
   settled?: boolean;
+  /** What the parent says while the task runs. */
+  steering: SteeringQueue;
 }
+
+/** What became of a steering message; see SteeringQueue for why it can wait. */
+export type SteerOutcome =
+  | { kind: "sent" }
+  | { kind: "held"; why: SteeringHold }
+  /** Tried again when the child does something next. */
+  | { kind: "failed"; error: string };
 
 /** Outcome of closeIdle for one task id. */
 export type CloseIdleOutcome =
@@ -268,7 +279,16 @@ export class SubagentTaskManager {
   }
 
   /** Register a record and mark it settled when its summary is final. */
-  private addRecord(id: string, record: TaskRecord): void {
+  private addRecord(id: string, started: Omit<TaskRecord, "steering">): void {
+    const steering = new SteeringQueue(id);
+    const record: TaskRecord = {
+      ...started,
+      steering,
+      result: started.result.then((summary) => {
+        const unreadMessages = steering.unread;
+        return unreadMessages.length > 0 ? { ...summary, unreadMessages } : summary;
+      }),
+    };
     this.records.set(id, record);
     record.result.then((summary) => {
       record.settled = true;
@@ -315,6 +335,7 @@ export class SubagentTaskManager {
         conversation,
         continuation: continuation && { ...continuation, spec: { ...continuation.spec, ...current } },
         settled: true,
+        steering: new SteeringQueue(id),
       });
       // The model still knows the old ids, so none may name a new task.
       this.taskSequence = Math.max(this.taskSequence, Number(id.replace("task-", "")) || 0);
@@ -337,6 +358,44 @@ export class SubagentTaskManager {
         return record ? record.result : Promise.reject(new Error(`Unknown subagent task id: ${id}`));
       }),
     );
+  }
+
+  /**
+   * Say something to a subagent while it works. It goes on with the same task
+   * and reads the message after its current tool calls. Throws when the task
+   * cannot take one any more.
+   */
+  async steer(id: string, text: string): Promise<SteerOutcome> {
+    const record = this.records.get(id);
+    if (!record) throw new Error(`Unknown subagent task id: ${id}`);
+    if (!text.trim()) throw new Error("The message must not be empty");
+    const instance = this.deps.tracker.get(id);
+    const active = instance?.status === "queued" || instance?.status === "running";
+    if (record.settled || !active) {
+      throw new Error(`Task ${id} has already ended. Use subagent_continue with ${record.conversation.latestTaskId}`);
+    }
+    if (record.controller.signal.aborted) throw new Error(`Task ${id} is being stopped. Continue it after that`);
+    const { steering } = record;
+    steering.add(text);
+    try {
+      await steering.flush(instance?.control);
+    } catch (error) {
+      return { kind: "failed", error: error instanceof Error ? error.message : String(error) };
+    }
+    const why = steering.hold ?? (instance?.control ? undefined : "starting");
+    return why ? { kind: "held", why } : { kind: "sent" };
+  }
+
+  /** How many steering messages the child has not read yet. */
+  unreadCount(id: string): number {
+    return this.records.get(id)?.steering.unread.length ?? 0;
+  }
+
+  /** Pass on what was held, now that the child may be able to listen. */
+  private sendHeld(record: TaskRecord, instance: RuntimeSubagentInstance): void {
+    // A message during a pause would start the child again.
+    if (record.controller.signal.aborted || record.steering.unread.length === 0) return;
+    record.steering.flush(instance.control).catch(() => { /* the next event tries again */ });
   }
 
   /**
@@ -561,7 +620,9 @@ export class SubagentTaskManager {
         ...spec,
         signal,
         onEvent: (event) => {
+          record.steering.observe(event);
           this.notify(id, applyChildEvent(instance, event));
+          this.sendHeld(record, instance);
         },
         onExtensionUIRequest: (request, channel) => {
           const owner = { instanceId: instance.id, agent: instance.agent, task: instance.task, cwd: instance.cwd };
@@ -586,6 +647,7 @@ export class SubagentTaskManager {
       // still routes abort/steer through the backend.
       instance.process = handle.process;
       instance.control = handle.control;
+      this.sendHeld(record, instance);
 
       const childResult = await handle.result;
       releaseChildRuntime(broker, instance);

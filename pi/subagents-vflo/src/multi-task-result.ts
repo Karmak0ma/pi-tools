@@ -6,6 +6,9 @@ import { isTaskFailed, type PersistedSubagentToolDetails, type PersistedTaskSumm
  */
 export const MULTI_TASK_OUTPUT_LIMIT = 12_000;
 
+/** Characters of an unread steering message: enough for the parent to know which. */
+const UNREAD_QUOTE_LIMIT = 200;
+
 /**
  * Where the full output of a result can be found again in the session log.
  * A normal call stores it in its tool result; a background call's push is a
@@ -42,6 +45,7 @@ export function buildMultiTaskToolResult(
     } else if (result.errorMessage) {
       parts.push(`Error: ${result.errorMessage}`);
     }
+    if (result.unreadMessages?.length) parts.push(unreadNote(result.unreadMessages));
     if (result.finalOutput) {
       parts.push(formatFinalOutputPreview(result.finalOutput, taskIndex, options));
     } else if (!result.errorMessage) {
@@ -92,6 +96,7 @@ export function buildSingleTaskToolResult(
     if (result.stderrPreview) outputText += `\nstderr: ${result.stderrPreview}`;
   }
   if (!outputText) outputText = "(no output)";
+  if (result.unreadMessages?.length) outputText = `${unreadNote(result.unreadMessages)}\n\n${outputText}`;
   return {
     content: [{ type: "text", text: outputText }],
     details: {
@@ -101,6 +106,15 @@ export function buildSingleTaskToolResult(
       overallFailed: isFailed,
     },
   };
+}
+
+/** Before the answer: it changes how the parent must read it. */
+function unreadNote(messages: string[]): string {
+  const quoted = messages.map((message) => {
+    const line = message.replace(/\s+/g, " ").trim();
+    return `- ${line.length > UNREAD_QUOTE_LIMIT ? `${line.slice(0, UNREAD_QUOTE_LIMIT)}...` : line}`;
+  });
+  return `Note: the subagent ended before it read what you sent it with subagent_steer:\n${quoted.join("\n")}`;
 }
 
 function formatFinalOutputPreview(

@@ -825,6 +825,50 @@ describe("HerdrBackend interruption semantics", () => {
     expect(result.errorMessage).toContain("transport failed");
   });
 
+  it("a message of the model that Herdr refuses leaves a working child's task alone", async () => {
+    const fake = new FakeHerdr();
+    const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "" }));
+    fake.agentPromptError = new Error("agent_blocked");
+
+    await expect(handle.control!.steer!("look left")).rejects.toThrow("agent_blocked");
+    // Longer than errorSettleGraceMs, after which sendMessage fails the task.
+    expect(await settleRace(handle, 150)).toBe("pending");
+    expect(fake.closedPanes).toEqual([]);
+    appendAssistant(sessionDirOf(fake), { content: [{ type: "text", text: "done" }], stopReason: "stop" });
+    expect((await handle.result).finalOutput).toBe("done");
+  });
+
+  it("a refused message does not lose an answer that waits for the child to be idle", async () => {
+    const fake = new FakeHerdr();
+    const events: any[] = [];
+    const handle = await makeBackend(fake, 200).spawn(makeSpec({ agentPrompt: "", onEvent: (event) => events.push(event) }));
+    appendAssistant(sessionDirOf(fake), { content: [{ type: "text", text: "the answer" }], stopReason: "stop" });
+    await until(() => events.some((event) => event.type === "message_end"));
+    fake.agentPromptError = new Error("agent_blocked");
+
+    await expect(handle.control!.steer!("look left")).rejects.toThrow("agent_blocked");
+    const result = await handle.result;
+    expect(result.lifecycle).toBe("completed");
+    expect(result.finalOutput).toBe("the answer");
+  });
+
+  it("a message after the answer goes on with the task, and what the child read is reported", async () => {
+    const fake = new FakeHerdr();
+    const events: any[] = [];
+    const handle = await makeBackend(fake, 60).spawn(makeSpec({ agentPrompt: "", onEvent: (event) => events.push(event) }));
+    const sessionDir = sessionDirOf(fake);
+    appendAssistant(sessionDir, { content: [{ type: "text", text: "too early" }], stopReason: "stop" });
+    await until(() => events.some((event) => event.type === "message_end"));
+
+    await handle.control!.steer!("look left");
+    expect(await settleRace(handle, 150)).toBe("pending");
+    appendEntry(sessionDir, { type: "message", message: { role: "user", content: [{ type: "text", text: "look left" }] } });
+    appendAssistant(sessionDir, { content: [{ type: "text", text: "looked left" }], stopReason: "stop" });
+    expect((await handle.result).finalOutput).toBe("looked left");
+    expect(events).toContainEqual({ type: "subagent_user_message", content: [{ type: "text", text: "look left" }] });
+    await expect(handle.control!.steer!("more")).rejects.toThrow("ending");
+  });
+
   it("resolves aborted — never completed — when the parent aborts a running child", async () => {
     const fake = new FakeHerdr();
     const handle = await makeBackend(fake).spawn(makeSpec({ agentPrompt: "" }));

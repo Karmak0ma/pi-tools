@@ -524,7 +524,9 @@ export async function runChild(options: RunChildOptions): Promise<ChildRunResult
     sendRpc({ type: commandName(delivery), message });
 
   const sendRpc = (body: Record<string, unknown>): Promise<void> => {
-    if (processExited || !proc.stdin || proc.stdin.destroyed) {
+    // Not writable: the run settled and stdin was ended. A write would raise
+    // an error event on the stream, not an exception here.
+    if (processExited || !proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) {
       return Promise.reject(new Error("Subagent process is no longer running"));
     }
 

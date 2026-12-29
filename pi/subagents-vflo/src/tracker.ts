@@ -22,6 +22,11 @@ export type ChildMessageDelivery = "prompt" | "steer";
 export interface SubagentProcessControl {
   sendMessage(message: string, delivery: ChildMessageDelivery): Promise<void>;
   /**
+   * Like sendMessage with "steer", but a failure leaves the task as it was.
+   * Only for backends whose sendMessage fails the task then (Herdr).
+   */
+  steer?(message: string): Promise<void>;
+  /**
    * Stop the running request. Without a mode this means kill: callers that
    * do not choose (session cleanup) must stop everything. A kill after a
    * pause that is still in progress escalates that pause.
