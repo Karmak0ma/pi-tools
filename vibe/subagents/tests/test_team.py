@@ -506,6 +506,59 @@ def test_a_wrong_default_is_told(tmp_path: Path, settings: str, problem: str) ->
 def test_the_tool_starts_with_the_default(
     world: _World, monkeypatch: pytest.MonkeyPatch, asked: dict[str, str], options: Any
 ) -> None:
+    started, told = _start_builds(world, monkeypatch, [asked], ["large", "other"])
+    assert "enough" in told
+    assert (
+        f"--model={started[0].model}",
+        f"--thinking={started[0].thinking}",
+    ) == options
+
+
+@pytest.mark.parametrize(
+    ("asked", "models", "problem"),
+    [
+        (
+            {"model": "default"},
+            ["small", "large"],
+            "no model 'default'; leave model out for the default, or use one of:"
+            " large, small",
+        ),
+        (
+            {},
+            ["small"],
+            "agent build is set to the model 'large', which does not exist",
+        ),
+    ],
+)
+def test_an_unknown_model_is_refused_before_anything_starts(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, str],
+    models: list[str],
+    problem: str,
+) -> None:
+    good = {"model": "small"}
+    started, told = _start_builds(world, monkeypatch, [good, asked], models)
+    assert problem in told and started == []
+
+
+def test_a_vibe_that_lists_no_models_starts_any(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, _ = _start_builds(world, monkeypatch, [{"model": "any"}], None)
+    assert started[0].model == "any"
+
+
+def _start_builds(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: list[dict[str, str]],
+    models: list[str] | None,
+) -> tuple[list[Agent], str]:
+    """Call the tool for a build with each of ``asked``, in a Vibe with ``models``.
+
+    Returns the first agent that started, if any, and the error of the call.
+    """
     tools: dict[str, Any] = {}
     vibe: Any = SimpleNamespace(
         data_dir=world.path / "data",
@@ -532,12 +585,14 @@ def test_the_tool_starts_with_the_default(
     session: Any = SimpleNamespace(
         state={"team": team}, cwd=world.path, folder_trust=lambda folder: "trusted"
     )
-    task = {"agent": "build", "task": "go", **asked}
-    with pytest.raises(ToolError, match="enough"):
+    if models is not None:
+        session.models = [SimpleNamespace(alias=alias) for alias in models]
+    tasks = [{"agent": "build", "task": "go", **each} for each in asked]
+    with pytest.raises(ToolError) as refused:
         asyncio.run(
-            tools["subagent"].run(ToolInvocation("call", {"tasks": [task]}), session)
+            tools["subagent"].run(ToolInvocation("call", {"tasks": tasks}), session)
         )
-    assert (f"--model={started[0].model}", f"--thinking={started[0].thinking}") == options
+    return started, str(refused.value)
 
 
 def test_a_list_of_tools_allows_only_those() -> None:

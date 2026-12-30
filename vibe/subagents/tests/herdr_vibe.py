@@ -219,6 +219,13 @@ def test_subagents_in_panes(story: _Story) -> None:
     story.vibe(f"--model other --session-id {story.session} 'hello'")
     story.asked("hello")
 
+    # Its Vibe would show the error in a pane and stay there, with nobody to read it.
+    wrong = {"agent": "explore", "task": "say never", "model": "default"}
+    story.call("subagent", tasks=[wrong])
+    refusal = _content(story.asked("there is no model 'default'")["messages"][-1])
+    assert "other" in refusal
+    assert story.panes() == [] and story.children() == {}
+
     # Two at once, one with a subagent of its own. The call waits for all.
     deep = {"tasks": [{"agent": "explore", "task": "say deep"}], "async": True}
     nested = f"call subagents__subagent {json.dumps(deep)}"

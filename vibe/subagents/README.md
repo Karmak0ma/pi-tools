@@ -99,6 +99,10 @@ Others are Markdown files:
 
 A project's agent takes the place of yours with that name, and yours of a built-in one.
 
+With a model that the parent's Vibe does not have, no task of the call starts, and the
+answer lists the models there are. That holds for a model from the call, from an agent's
+file and from the [settings](#settings).
+
 ```markdown
 ---
 name: reviewer

@@ -368,7 +368,30 @@ def _checked(
         model=task.get("model") or agent.model,
         thinking=task.get("thinking") or agent.thinking,
     )
+    _check_model(agent, bool(task.get("model")), session)
     return agent, _prompt(task.get("task")), folder
+
+
+def _check_model(agent: Agent, asked: bool, session: SessionContext) -> None:
+    """Refuse a model that Vibe does not have. ``asked``: the task named it.
+
+    The subagent's Vibe would only show the error in its pane and stay open, and the
+    parent would wait for it.
+    """
+    # A Vibe from before extensions could ask a model does not list them.
+    known = [model.alias for model in getattr(session, "models", ())]
+    if not agent.model or not known or agent.model in known:
+        return
+    names = ", ".join(sorted(known))
+    if asked:
+        raise Refused(
+            f"there is no model {agent.model!r}; leave model out for the default, or"
+            f" use one of: {names}"
+        )
+    raise Refused(
+        f"the agent {agent.name} is set to the model {agent.model!r}, which does not"
+        f" exist. Tell the user to correct that. Available: {names}"
+    )
 
 
 def _prompt(text: Any) -> str:
