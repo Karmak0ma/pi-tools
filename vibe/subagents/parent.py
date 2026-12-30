@@ -51,6 +51,8 @@ type Stop = Literal["pause", "kill"]
 MAX_AT_ONCE = 4
 _PANE_CHECK_S = 2.0
 _REDRAW_S = 1.0
+# How long a subagent's Vibe may take to say that its session started.
+_START_S = 60.0
 # How long a paused child may take to end its turn before it is killed.
 _PAUSE_S = 10.0
 # How long the Vibe of a closed pane may take to save its session and end.
@@ -700,6 +702,9 @@ class Team:
             DEPTH_VARIABLE: str(self._depth + 1),
             # Nobody may look at the pane, and the parent waits for it.
             "VIBE_NO_TRUST_PROMPT": "1",
+            # So that an error ends the script. An older Vibe stays open with it, which
+            # `_follow` notices when the time to start is up.
+            "VIBE_EXIT_ON_FAILURE": "1",
         }
         for name in ("PATH", "VIBE_HOME", *_names(self._settings(), "environment")):
             if name in os.environ:
@@ -770,6 +775,14 @@ class Team:
                 return "failed", _joined("Its Vibe ended.", screen[-2000:])
             if gone:
                 return "failed", "Its pane was closed."
+            # By the clock, for a reload of this extension must not start it anew.
+            if not events and time.time() - (task.started_at or 0) > _START_S:
+                screen = await self._herdr.screen(child.pane) if child.pane else ""
+                # Whatever the setting: one that is only slow would work unnoticed.
+                await self._close(child)
+                return "failed", _joined(
+                    f"Its Vibe did not start within {_START_S:.0f} s.", screen[-2000:]
+                )
             if time.monotonic() > next_check:
                 gone = child.pane is None or not await self._herdr.exists(child.pane)
                 if gone:

@@ -103,6 +103,11 @@ With a model that the parent's Vibe does not have, no task of the call starts, a
 answer lists the models there are. That holds for a model from the call, from an agent's
 file and from the [settings](#settings).
 
+When a subagent's Vibe cannot start for another reason, such as a mistake in the folder's
+configuration, its task fails with the error. With a Vibe that does not know
+`VIBE_EXIT_ON_FAILURE`, and for a start that hangs, that takes 60 s; the pane is then
+closed whatever the settings say.
+
 ```markdown
 ---
 name: reviewer

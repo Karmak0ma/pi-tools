@@ -33,6 +33,7 @@ class _Herdr:
         self.panes: set[str] = set()
         self.folders: dict[str, str] = {}
         self.scripts: list[str] = []
+        self.shown = ""
         self._count = 0
         self.answers, self.runs = asyncio.Event(), asyncio.Event()
         self.answers.set()
@@ -67,7 +68,7 @@ class _Herdr:
         self.panes.discard(pane)
 
     async def screen(self, pane: str) -> str:
-        return ""
+        return self.shown
 
     async def waits_for_user(self, pane: str) -> bool:
         return False
@@ -223,6 +224,35 @@ def test_stopping(world: _World) -> None:
         world.team.request_stop(deaf, "pause")
         await _until(lambda: deaf.state == "killed")
         assert len(world.herdr.panes) == 1
+
+    asyncio.run(story())
+
+
+def test_one_that_never_starts_fails_with_what_its_pane_shows(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(parent, "_START_S", 0.1)
+    # The pane is closed all the same: a slow one would work with nobody to wait for it.
+    (world.path / "data").mkdir(exist_ok=True)
+    settings = world.path / "data/settings.json"
+    settings.write_text('{"keep_subagent_panes_open": "never_close"}')
+
+    async def story() -> None:
+        world.herdr.shown = "Failed to initialize: no such thing"
+        stuck, slow = world.start("stuck"), world.start("slow")
+        await _until(lambda: len(world.herdr.scripts) == 2)
+        assert "export VIBE_EXIT_ON_FAILURE=1" in world.herdr.scripts[0]
+        world.tell(slow, "started", pid=0)
+        await _until(lambda: stuck.ended)
+        assert stuck.state == "failed"
+        assert "did not start" in stuck.text and "no such thing" in stuck.text
+        assert world.child(stuck).pane is None
+        # One that started may take as long as it wants.
+        await asyncio.sleep(0.2)
+        assert slow.state == "running"
+        world.settle(slow)
+        await _until(lambda: slow.ended)
+        assert slow.state == "completed"
 
     asyncio.run(story())
 
